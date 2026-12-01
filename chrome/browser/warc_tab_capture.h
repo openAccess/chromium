@@ -8,22 +8,33 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <list>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
+#include <vector>
 
 #include "base/containers/circular_deque.h"
 #include "base/files/file_path.h"
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list_types.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "base/unguessable_token.h"
+#include "chrome/browser/warc_page_scroller.h"
 #include "content/public/browser/storage_partition_config.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "services/network/public/mojom/network_service.mojom.h"
 #include "url/gurl.h"
+
+class ScopedKeepAlive;
+
+namespace network {
+class SimpleURLLoader;
+}  // namespace network
 
 // Archives one tab to a WARC capture of its own, without --warc-output and
 // without recording anything else the browser does.
@@ -40,9 +51,13 @@
 // loaded in it.
 //
 // Each capture gets a directory of its own, named as a --warc-output capture
-// is, holding its archive and the pages.jsonl that turns it into a WACZ. It
-// goes inside the --warc-output directory when one was given, and otherwise in
-// a "WARC" directory under the default downloads directory.
+// is, holding its archive and its page list while it runs. It goes inside the
+// --warc-output directory when one was given, and otherwise in a "WARC"
+// directory under the default downloads directory. When the capture stops --
+// or the tab closes, or the browser does -- the archive is packaged as a WACZ
+// in that directory, named for it, and the loose archive removed (see
+// warc::PackageCapture()). The browser stays up until that is done, so that
+// quitting in the middle of a capture still leaves a WACZ.
 //
 // A capture starts from nothing: the tab is replaced by one in a storage
 // partition of its own, in memory and empty -- no cookies, no site storage, no
@@ -75,6 +90,9 @@ class WarcTabCapture : public content::WebContentsObserver,
     uint64_t body_bytes = 0;
     bool truncated = false;
     base::Time time;
+    // The origin of the page it was made for (see
+    // network::mojom::WarcRecordedExchange).
+    std::string browsing_context;
   };
 
   // Told about every tab's capture, on the UI thread. A tab's WebContents is
@@ -89,7 +107,30 @@ class WarcTabCapture : public content::WebContentsObserver,
     // The capture of `web_contents` wrote `exchange`.
     virtual void OnExchangeRecorded(content::WebContents* web_contents,
                                     const Exchange& exchange) {}
+
+    // A capture that stopped was saved: what was in `directory` is now in
+    // `saved_directory` -- renamed for the capture's name, if it was given
+    // one -- and packaged as `wacz`, which is empty if the capture had to be
+    // left as loose files. The tab may be gone by now.
+    virtual void OnCaptureSaved(const base::FilePath& directory,
+                                const base::FilePath& saved_directory,
+                                const base::FilePath& wacz) {}
   };
+
+  // How long Visit() waits for a page to finish loading before it reads what
+  // there is, and how long it waits once it has read to the end.
+  static constexpr base::TimeDelta kVisitLoadTimeout = base::Seconds(30);
+  static constexpr base::TimeDelta kVisitSettleTime = base::Seconds(3);
+
+  // A page reached within the document -- YouTube's next video -- was never
+  // fetched as a document, so a replay could not be opened at it, only clicked
+  // through to from the page it began on. Once the tab has stayed at such an
+  // address for kDocumentFetchDelay -- long enough to be a page rather than a
+  // passing state of one -- its document is fetched in the tab's partition,
+  // and so archived, as it would have been had it been navigated to. At most
+  // kMaxDocumentFetches times a capture, each address once.
+  static constexpr base::TimeDelta kDocumentFetchDelay = base::Seconds(2);
+  static constexpr size_t kMaxDocumentFetches = 200;
 
   // How many of the most recent exchanges a capture keeps to show. The count
   // and size below cover every exchange, kept or not.
@@ -109,8 +150,22 @@ class WarcTabCapture : public content::WebContentsObserver,
   // A tab showing a page that is not on the web -- a new tab page, say -- is
   // replaced all the same, so that whatever is browsed to from it starts
   // empty too.
+  //
+  // `signed_in` starts it with the person's archiving sign-ins instead (see
+  // warc_signins): signed in to the sites they signed in to for archiving,
+  // and to nothing else.
   static std::unique_ptr<content::WebContents> StartInEmptyState(
-      content::WebContents* web_contents);
+      content::WebContents* web_contents,
+      bool signed_in = false);
+
+  // Makes the tab, as StartInEmptyState() does, that archives a list of
+  // pages: it visits `urls` in turn (see Visit()), and once it has visited
+  // the last, stops archiving and saves the archive. `urls` must not be
+  // empty.
+  static std::unique_ptr<content::WebContents> StartVisiting(
+      content::WebContents* web_contents,
+      std::vector<GURL> urls,
+      bool signed_in = false);
 
   // Stops archiving `web_contents` and closes its archive, if it is being
   // archived.
@@ -137,6 +192,21 @@ class WarcTabCapture : public content::WebContentsObserver,
   static void AddObserver(Observer* observer);
   static void RemoveObserver(Observer* observer);
 
+  // Renames a capture already saved -- its WACZ at `wacz`, in `directory` --
+  // as SetName() names one being made: the WACZ's title becomes `name`, and
+  // it and its directory are renamed for it. Observers hear OnCaptureSaved()
+  // once it is done, with where the capture is now, which is where it was if
+  // it could not be renamed.
+  static void RenameSaved(const base::FilePath& directory,
+                          const base::FilePath& wacz,
+                          const std::string& name);
+
+  // `name` as the name of a file or a directory: trimmed, cut short, and with
+  // what a file system refuses -- a path separator above all -- replaced, nor
+  // beginning with a dot, which would hide it. Empty if nothing usable is
+  // left.
+  static std::string FileNameForName(const std::string& name);
+
   // Different for each capture the browser starts, so that something showing
   // one can tell when it has been replaced by another.
   int serial() const { return serial_; }
@@ -147,6 +217,37 @@ class WarcTabCapture : public content::WebContentsObserver,
   // Whether the network service is recording yet. Until it is, the tab waits
   // to load what it was started on.
   bool started() const { return started_; }
+
+  // Pauses archiving, or resumes it. While paused, the tab browses as before,
+  // in its own partition, but what it loads is not written -- only what was
+  // already loading -- and the pages it goes to are not listed. The archive
+  // stays open, and resuming carries on in it.
+  void SetPaused(bool paused);
+  bool paused() const { return paused_; }
+
+  // Visits `urls` in turn, after any it was given before, as a reader would:
+  // loads each, waits for it to finish loading -- or kVisitLoadTimeout --
+  // scrolls down it a screen at a time to its end, so that what a page loads
+  // only as it is read is loaded and archived too, scrolls back to the top,
+  // and waits kVisitSettleTime for what it loads late before going on. While
+  // archiving is paused it goes on to no other page.
+  void Visit(std::vector<GURL> urls);
+
+  // Of the pages Visit() was given: how many it has finished with, how many
+  // there are, and the one it is on -- empty between pages and once done.
+  bool visiting_list() const { return visit_phase_ != VisitPhase::kIdle; }
+
+  // Whether it was started with the archiving sign-ins.
+  bool signed_in() const { return signed_in_; }
+  size_t visits_done() const { return visits_done_; }
+  size_t visit_total() const { return visit_total_; }
+  const GURL& visiting() const { return visiting_; }
+
+  // What the archive is to be called: the WACZ's title, and the name of it
+  // and of its directory once packaged. Empty until given one, which leaves
+  // both named as the directory was made, "chrdl-<time>".
+  void SetName(const std::string& name);
+  const std::string& name() const { return name_; }
 
   // The most recent exchanges, oldest first.
   const base::circular_deque<Exchange>& exchanges() const {
@@ -181,10 +282,41 @@ class WarcTabCapture : public content::WebContentsObserver,
   // still is.
   void LoadInitialUrl();
 
-  // Writes the page waiting for its title, and closes the archive.
+  // Makes the tab a capture starts in, in a partition of its own and its
+  // first SiteInstance's site fixed for `url`, the first page it is to show.
+  static std::unique_ptr<content::WebContents> MakeCaptureTab(
+      content::WebContents* web_contents,
+      const GURL& url,
+      bool signed_in);
+
+  // The sign-ins are in the tab's partition: it can load once recording has
+  // begun too.
+  void OnSignInsCopied();
+
+  // Loads what the tab is to show first -- the page it was started on, or the
+  // first of a list -- once both recording has begun and any sign-ins are in.
+  void BeginLoading();
+
+  // The steps of Visit(): on to the next page, or done; the page has loaded,
+  // or given up waiting, and is read to its end; and once it has been, a
+  // moment's wait.
+  void VisitNext();
+  void OnVisitLoaded();
+  void OnVisitScrolled(PageScroller::Result result);
+
+  // Writes the page waiting for its title, closes the archive, and packages
+  // it once it is closed.
   void Finish();
 
+  // Fetches the document of the page at `address`, reached within the
+  // document, if the tab is still on it (see kDocumentFetchDelay).
+  void FetchDocument(const GURL& address);
+  void OnDocumentFetched(network::SimpleURLLoader* loader,
+                         std::optional<std::string> body);
+
   // content::WebContentsObserver:
+  void DidFinishNavigation(content::NavigationHandle* handle) override;
+  void DidStopLoading() override;
   void WebContentsDestroyed() override;
 
   // network::mojom::WarcCaptureObserver:
@@ -201,6 +333,16 @@ class WarcTabCapture : public content::WebContentsObserver,
 
   bool started_ = false;
   bool finished_ = false;
+  bool signed_in_ = false;
+  // Started signed in, and the sign-ins are still being given to the tab.
+  bool awaiting_signins_ = false;
+  bool paused_ = false;
+  std::string name_;
+
+  // Keeps the browser running from the start of the capture until it is
+  // packaged, should the last window close first. Handed on when the capture
+  // stops, to be let go once the WACZ is written.
+  std::unique_ptr<ScopedKeepAlive> keep_alive_;
 
   base::circular_deque<Exchange> exchanges_;
   size_t exchange_count_ = 0;
@@ -212,6 +354,36 @@ class WarcTabCapture : public content::WebContentsObserver,
   // The page the tab is to load, which it does not until its requests will be
   // recorded. Empty for a tab that had nothing to show.
   std::optional<GURL> initial_url_;
+
+  // Where Visit() is with a page.
+  enum class VisitPhase {
+    kIdle,
+    // Paused before the next page.
+    kWaiting,
+    kLoading,
+    kScrolling,
+    kSettling,
+  };
+  VisitPhase visit_phase_ = VisitPhase::kIdle;
+  base::circular_deque<GURL> to_visit_;
+  size_t visits_done_ = 0;
+  size_t visit_total_ = 0;
+  GURL visiting_;
+  // The page being visited has been navigated to, so that its loading
+  // stopping is its own and not the page before's.
+  bool visit_navigated_ = false;
+  std::unique_ptr<PageScroller> scroller_;
+  // Made by StartVisiting(): stops once the last page is visited.
+  bool stop_when_visited_ = false;
+  base::OneShotTimer visit_timer_;
+
+  // The address, without its fragment, the tab is at; and the documents of
+  // pages reached within a document, waiting to be fetched, being fetched
+  // and fetched.
+  GURL current_address_;
+  base::OneShotTimer document_fetch_timer_;
+  std::list<std::unique_ptr<network::SimpleURLLoader>> document_loaders_;
+  std::set<GURL> documents_fetched_;
 
   base::WeakPtrFactory<WarcTabCapture> weak_factory_{this};
 

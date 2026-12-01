@@ -73,6 +73,12 @@ CONTENT_EXPORT net::NetworkChangeNotifier* GetNetworkChangeNotifier();
 // worked out again by whoever needs it.
 CONTENT_EXPORT base::FilePath GetWarcCaptureDirectory();
 
+// Stops the --warc-output capture, and runs `done` once its last archive is
+// written, flushed and closed: the point at which the capture can be read,
+// indexed or packaged. Requests made afterwards are not archived. Runs `done`
+// at once if nothing is being captured.
+CONTENT_EXPORT void StopWarcRecording(base::OnceClosure done);
+
 // Call |FlushForTesting()| on cached |mojo::Remote<NetworkService>|. For
 // testing only. Must only be called on the UI thread.
 CONTENT_EXPORT void FlushNetworkServiceInstanceForTesting();

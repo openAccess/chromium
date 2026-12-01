@@ -59,6 +59,15 @@ struct CdxjEntry {
   std::string status;
   std::string mime;
   std::string digest;
+
+  // For a POST or PUT, what its body added to its key, as the index records
+  // it ("requestBody"): cut short as the key is.
+  std::string request_body;
+
+  // For a POST or PUT whose body the key holds only the start of, the whole
+  // of what the body adds to the key (see FullRequestBodyQuery()); empty
+  // otherwise, and in an index made by tools that do not write it.
+  std::string request_body_full;
 };
 
 // "20260910201354" -- an index's capture time -- as a time. Returns the null
@@ -149,6 +158,21 @@ const CdxjEntry* FindClosestCapture(
 // be what chose the page: a site that fetches the parts of its pages by their
 // UUIDs is asking for another part when it asks with another one.
 const CdxjEntry* FindCaptureIgnoringVisitValues(
+    base::span<const CdxjEntry> entries,
+    std::string_view key,
+    std::string_view timestamp,
+    base::FunctionRef<bool(const CdxjEntry&)> accept);
+
+// Returns the capture of `key`'s URL path, by the same method, whose query
+// parameters are all among `key`'s, each with the same value: the address
+// the request added to. Of those, the one sharing the most with it, and the
+// nearest `timestamp` of those that share as many. Null if there is none.
+//
+// A page that adds to its own address and reloads -- YouTube adding
+// "themeRefresh=1" to render again in the theme the browser prefers -- asks
+// for an address that was never asked for while it was captured, though what
+// it was added to was.
+const CdxjEntry* FindCaptureWithFewerParameters(
     base::span<const CdxjEntry> entries,
     std::string_view key,
     std::string_view timestamp,

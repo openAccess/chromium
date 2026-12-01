@@ -14,6 +14,17 @@ source_set("partition") {
   public_deps = [ "//content/public/browser" ]
 }
 
+# Opening an archive to replay, for the UI that offers it, which cannot depend
+# on //chrome/browser; see replay_opener.h.
+source_set("opener") {
+  sources = [
+    "replay_opener.cc",
+    "replay_opener.h",
+  ]
+
+  public_deps = [ "//base" ]
+}
+
 # What each replay tab asked its archive for and what became of it, apart from
 # the rest of replay so that the UI showing it need not depend on
 # //chrome/browser.

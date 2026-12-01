@@ -1044,6 +1044,17 @@ base::FilePath GetWarcCaptureDirectory() {
   return WarcCaptureDirectory();
 }
 
+void StopWarcRecording(base::OnceClosure done) {
+  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
+          network::switches::kWarcOutput)) {
+    std::move(done).Run();
+    return;
+  }
+  // A null file stops recording; the reply waits for the archive to close.
+  GetNetworkService()->RotateWarcOutput(base::File(), std::string(),
+                                        std::move(done));
+}
+
 #if BUILDFLAG(IS_CHROMEOS)
 net::NetworkChangeNotifier* GetNetworkChangeNotifier() {
   return BrowserMainLoop::GetInstance()->network_change_notifier();

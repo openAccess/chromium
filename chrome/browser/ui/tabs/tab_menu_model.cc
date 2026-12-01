@@ -576,15 +576,9 @@ void TabMenuModel::Build(tabs::TabHandle context_tab) {
             ui::kColorMenuIcon, ui::SimpleMenuModel::kDefaultIconSize));
   }
 
-  // Archiving records what a tab loads from now on into a WARC capture of its
-  // own; see WarcTabCapture.
-  AddItem(TabStripModel::CommandToggleWarcCapture,
-          l10n_util::GetPluralStringFUTF16(
-              tab_strip_->WillContextMenuStartWarcCapture(context_tab)
-                  ? IDS_TAB_CXMENU_START_WARC_CAPTURE
-                  : IDS_TAB_CXMENU_STOP_WARC_CAPTURE,
-              num_tabs));
-  // What a tab is archiving shows in a side panel of its own.
+  // Archiving a tab, and opening an archive to replay, are done from a side
+  // panel of the tab's own, which also shows what the tab is archiving or
+  // replaying; see WarcTabCapture.
   if (num_tabs == 1) {
     AddItemWithStringId(TabStripModel::CommandShowArchivePanel,
                         IDS_TAB_CXMENU_SHOW_ARCHIVE_PANEL);

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "base/base64.h"
+#include "base/containers/span.h"
 #include "base/json/json_reader.h"
 #include "base/strings/escape.h"
 #include "base/strings/strcat.h"
@@ -22,6 +23,7 @@
 #include "base/strings/stringprintf.h"
 #include "base/values.h"
 #include "components/warc/surt.h"
+#include "third_party/zlib/google/compression_utils.h"
 
 namespace warc {
 
@@ -164,9 +166,46 @@ std::string Base64Query(std::string_view body) {
   return base::StrCat({"__wb_post_data=", base::Base64Encode(body)});
 }
 
-// What the indexer adds to the key for a body, before the key is made.
-std::string BodyQuery(std::string_view content_type, std::string_view body) {
+// The most a compressed body is inflated to for its key; one that says it
+// holds more is keyed as the bytes it is.
+constexpr uint32_t kMaxInflatedBodyBytes = 8 * 1024 * 1024;
+
+// `body` inflated, where it is gzipped -- a page may compress what it sends,
+// as YouTube does what it asks its API with, and say so in the request's
+// Content-Encoding -- or nullopt.
+//
+// Told by the bytes rather than the header: the header is not to hand where a
+// key is made, and no form, JSON or text body begins with gzip's magic.
+std::optional<std::string> InflateIfGzipped(std::string_view body) {
+  if (body.size() < 18 || static_cast<unsigned char>(body[0]) != 0x1f ||
+      static_cast<unsigned char>(body[1]) != 0x8b) {
+    return std::nullopt;
+  }
+  const base::span<const uint8_t> bytes = base::as_byte_span(body);
+  if (compression::GetUncompressedSize(bytes) > kMaxInflatedBodyBytes) {
+    return std::nullopt;
+  }
+  std::string inflated;
+  if (!compression::GzipUncompress(bytes, &inflated)) {
+    return std::nullopt;
+  }
+  return inflated;
+}
+
+// What the indexer adds to the key for a body, before the key is made: cut
+// short as the indexer cuts it, unless `whole`.
+std::string BodyQuery(std::string_view content_type,
+                      std::string_view body,
+                      bool whole = false) {
+  const auto cut = [whole](std::string query) {
+    return whole ? query : Truncate(std::move(query));
+  };
   const std::string type = base::ToLowerASCII(content_type);
+  // Keyed by what it says, as a reader that decodes the record reads it.
+  const std::optional<std::string> inflated = InflateIfGzipped(body);
+  if (inflated) {
+    body = *inflated;
+  }
 
   if (type.starts_with("application/x-www-form-urlencoded")) {
     if (!base::IsStringUTF8(body)) {
@@ -179,7 +218,7 @@ std::string BodyQuery(std::string_view content_type, std::string_view body) {
     // here too.
     std::string decoded = base::UnescapeBinaryURLComponent(
         body, base::UnescapeRule::REPLACE_PLUS_WITH_SPACE);
-    decoded = Truncate(std::move(decoded));
+    decoded = cut(std::move(decoded));
     std::string escaped;
     for (unsigned char c : decoded) {
       if (base::IsAsciiAlphaNumeric(c) || c == '&' || c == '=' || c == '#') {
@@ -193,18 +232,17 @@ std::string BodyQuery(std::string_view content_type, std::string_view body) {
   if (type.starts_with("multipart/")) {
     // Without a boundary the parts cannot be told apart, and the indexer
     // keys the body as bytes, as here.
-    return type.find("boundary=") == std::string::npos
-               ? Truncate(Base64Query(body))
-               : std::string();
+    return type.find("boundary=") == std::string::npos ? cut(Base64Query(body))
+                                                       : std::string();
   }
   if (type.starts_with("application/json")) {
-    return Truncate(JsonQuery(body).value_or(std::string()));
+    return cut(JsonQuery(body).value_or(std::string()));
   }
   if (type.starts_with("text/plain")) {
     std::optional<std::string> json = JsonQuery(body);
-    return Truncate(json ? std::move(*json) : Base64Query(body));
+    return cut(json ? std::move(*json) : Base64Query(body));
   }
-  return Truncate(Base64Query(body));
+  return cut(Base64Query(body));
 }
 
 }  // namespace
@@ -227,6 +265,117 @@ std::string RequestKey(const GURL& url,
     }
   }
   return ToSurt(GURL(spec));
+}
+
+std::string RequestBodyQuery(std::string_view content_type,
+                             std::string_view body) {
+  return BodyQuery(content_type, body);
+}
+
+std::string FullRequestBodyQuery(std::string_view content_type,
+                                 std::string_view body) {
+  return BodyQuery(content_type, body, /*whole=*/true);
+}
+
+namespace {
+
+// The leaves of `bytes` read as a protobuf message, or false if they are not
+// one: every field well formed, and the message ending where the bytes do. A
+// length-delimited field is read as a message within it where it is one, and
+// as its bytes where it is not.
+bool ProtobufLeaves(base::span<const uint8_t> bytes,
+                    const std::string& path,
+                    int depth,
+                    std::vector<std::string>& leaves) {
+  constexpr int kMaxDepth = 8;
+  constexpr size_t kMaxLeaves = 4000;
+  const auto varint = [&](size_t& at, uint64_t& value) {
+    value = 0;
+    for (int shift = 0; shift < 64; shift += 7) {
+      if (at >= bytes.size()) {
+        return false;
+      }
+      const uint8_t byte = bytes[at++];
+      value |= static_cast<uint64_t>(byte & 0x7f) << shift;
+      if (!(byte & 0x80)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  size_t at = 0;
+  bool any = false;
+  while (at < bytes.size()) {
+    uint64_t tag = 0;
+    if (!varint(at, tag) || tag >> 3 == 0 || leaves.size() > kMaxLeaves) {
+      return false;
+    }
+    const std::string name = base::StrCat(
+        {path, path.empty() ? "" : ".", base::NumberToString(tag >> 3)});
+    uint64_t value = 0;
+    switch (tag & 7) {
+      case 0:
+        if (!varint(at, value)) {
+          return false;
+        }
+        leaves.push_back(
+            base::StrCat({name, "=", base::NumberToString(value)}));
+        break;
+      case 1:
+      case 5: {
+        const size_t width = (tag & 7) == 1 ? 8 : 4;
+        if (bytes.size() - at < width) {
+          return false;
+        }
+        leaves.push_back(base::StrCat(
+            {name, "=", base::HexEncode(bytes.subspan(at, width))}));
+        at += width;
+        break;
+      }
+      case 2: {
+        if (!varint(at, value) || value > bytes.size() - at) {
+          return false;
+        }
+        const base::span<const uint8_t> inner =
+            bytes.subspan(at, static_cast<size_t>(value));
+        at += static_cast<size_t>(value);
+        std::vector<std::string> nested;
+        if (depth < kMaxDepth && !inner.empty() &&
+            ProtobufLeaves(inner, name, depth + 1, nested)) {
+          leaves.insert(leaves.end(), std::make_move_iterator(nested.begin()),
+                        std::make_move_iterator(nested.end()));
+        } else {
+          leaves.push_back(base::StrCat({name, "=", base::HexEncode(inner)}));
+        }
+        break;
+      }
+      default:
+        return false;
+    }
+    any = true;
+  }
+  return any;
+}
+
+}  // namespace
+
+std::vector<std::string> BodyFields(std::string_view body_query) {
+  constexpr std::string_view kBytes = "__wb_post_data=";
+  if (body_query.starts_with(kBytes)) {
+    std::string bytes;
+    std::vector<std::string> leaves;
+    if (base::Base64Decode(body_query.substr(kBytes.size()), &bytes) &&
+        ProtobufLeaves(base::as_byte_span(bytes), std::string(), 0, leaves)) {
+      return leaves;
+    }
+    return {std::string(body_query)};
+  }
+  std::vector<std::string> fields;
+  for (std::string_view field : base::SplitStringPiece(
+           body_query, "&", base::KEEP_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
+    fields.emplace_back(field);
+  }
+  return fields;
 }
 
 }  // namespace warc

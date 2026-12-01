@@ -112,6 +112,55 @@ TEST_F(WarcPageRecorderTest, APageIsListedUnderItsOwnTitle) {
   EXPECT_EQ("Checking your browser", *pages[0].FindString("title"));
 }
 
+// Paused, the capture holds nothing of the pages gone to, so its list names
+// none of them; the page loaded before the pause is still listed, and so are
+// those after it.
+TEST_F(WarcPageRecorderTest, APausedCaptureListsNoPages) {
+  WarcPageRecorder* recorder =
+      WarcPageRecorder::FromWebContents(web_contents());
+  Land(GURL("https://before.test/"));
+  recorder->SetPaused(true);
+  Land(GURL("https://private.test/"));
+  Land(GURL("https://also-private.test/"));
+  recorder->SetPaused(false);
+  Land(GURL("https://after.test/"));
+  Land(GURL("https://next.test/"));
+
+  std::vector<base::DictValue> pages = Pages();
+  ASSERT_EQ(2u, pages.size());
+  EXPECT_EQ("https://before.test/", *pages[0].FindString("url"));
+  EXPECT_EQ("https://after.test/", *pages[1].FindString("url"));
+}
+
+// A site that runs as one document goes from page to page without loading
+// one -- YouTube, from video to video. Each address is listed; a jump to an
+// anchor is not.
+TEST_F(WarcPageRecorderTest, APageReachedWithinTheDocumentIsListed) {
+  Land(GURL("https://video.test/"));
+  for (const char* address :
+       {"https://video.test/watch?v=one", "https://video.test/watch?v=one#t=5",
+        "https://video.test/", "https://video.test/watch?v=two"}) {
+    std::unique_ptr<content::NavigationSimulator> navigation =
+        content::NavigationSimulator::CreateRendererInitiated(GURL(address),
+                                                              main_rfh());
+    navigation->CommitSameDocument();
+  }
+  // Each titled as the site titled it, after it got there.
+  SetTitle(u"Video two");
+  Land(GURL("https://elsewhere.test/"));
+
+  // The front page gone back to is listed once.
+  std::vector<base::DictValue> pages = Pages();
+  ASSERT_EQ(3u, pages.size());
+  EXPECT_EQ("https://video.test/", *pages[0].FindString("url"));
+  EXPECT_EQ("https://video.test/watch?v=one", *pages[1].FindString("url"));
+  EXPECT_EQ("https://video.test/watch?v=two", *pages[2].FindString("url"));
+  EXPECT_EQ("Video two", *pages[2].FindString("title"));
+  // Each with the document it was reached within, where a replay begins.
+  EXPECT_FALSE(pages[0].Find("documentUrl"));
+  EXPECT_EQ("https://video.test/", *pages[2].FindString("documentUrl"));
+}
+
 // What a bot check reloads into, once it is satisfied, is the page the visitor
 // came for, and it is listed as well as the check was -- though it takes the
 // check's place in the tab's history rather than a place of its own.

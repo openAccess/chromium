@@ -4,6 +4,7 @@
 
 #include "chrome/browser/wacz_replay.h"
 
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -20,15 +21,20 @@
 #include "base/no_destructor.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/thread_pool.h"
 #include "base/unguessable_token.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/tab_page_log.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ui/simple_message_box.h"
 #include "chrome/browser/wacz_replay/replay_log.h"
+#include "chrome/browser/wacz_replay/replay_opener.h"
 #include "chrome/common/chrome_switches.h"
+#include "chrome/grit/generated_resources.h"
 #include "components/warc/cdxj.h"
 #include "components/warc/wacz_collection.h"
 #include "components/warc/wacz_url_loader_factory.h"
@@ -43,6 +49,8 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_switches.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
+#include "ui/base/base_window.h"
+#include "ui/base/l10n/l10n_util.h"
 #include "ui/base/page_transition_types.h"
 #include "url/gurl.h"
 
@@ -54,17 +62,59 @@ namespace {
 // contain it: one is hex and the other digits.
 constexpr char kMomentSeparator = '-';
 
+// The archive --wacz-replay named, if it named one.
 base::FilePath ArchivePath() {
   return base::CommandLine::ForCurrentProcess()->GetSwitchValuePath(
       switches::kWaczReplay);
 }
 
-// The archive this browser is replaying, opened once. Shared by every factory,
-// whatever moment it serves, so that the container is read, and its index
-// parsed, once rather than once per frame or per tab.
-scoped_refptr<warc::WaczArchive>& Archive() {
-  static base::NoDestructor<scoped_refptr<warc::WaczArchive>> archive;
-  return *archive;
+// Every archive opened so far, by its path. Shared by every factory and every
+// tab that replays it, whatever moment they serve, so that a container is
+// read, and its index parsed, once rather than once per frame or per tab.
+std::map<base::FilePath, scoped_refptr<warc::WaczArchive>>& OpenArchives() {
+  static base::NoDestructor<
+      std::map<base::FilePath, scoped_refptr<warc::WaczArchive>>>
+      archives;
+  return *archives;
+}
+
+// The archive at `path`, opened if it has not been. Nothing is opened or read
+// here: the archive opens itself on the sequence that may block, so the first
+// request does not wait on a file open on this one. An archive that turns out
+// to be unreadable still has a factory, which answers every request with a
+// miss -- better a tab that plainly has nothing than one that quietly goes to
+// the network.
+scoped_refptr<warc::WaczArchive> ArchiveAt(const base::FilePath& path) {
+  scoped_refptr<warc::WaczArchive>& archive = OpenArchives()[path];
+  if (!archive) {
+    archive = warc::WaczArchive::Open(path);
+  }
+  return archive;
+}
+
+// Which archive each replay tab replays, by the tab's token: the first half
+// of its partition's name (see ReplayPartition()). A window the tab opens is
+// in the tab's partition, so it replays the same archive.
+std::map<std::string, scoped_refptr<warc::WaczArchive>>& TabArchives() {
+  static base::NoDestructor<
+      std::map<std::string, scoped_refptr<warc::WaczArchive>>>
+      archives;
+  return *archives;
+}
+
+// The archive replayed in the partition `config`, if it is a replay tab's.
+scoped_refptr<warc::WaczArchive> ArchiveOf(
+    const content::StoragePartitionConfig* config) {
+  if (config && IsReplayPartition(*config)) {
+    const std::string& name = config->partition_name();
+    auto it = TabArchives().find(name.substr(0, name.find(kMomentSeparator)));
+    if (it != TabArchives().end()) {
+      return it->second;
+    }
+  }
+  // A partition no tab was opened in with an archive of its own: one the
+  // browser was started for answers, and otherwise nothing does.
+  return ArchiveAt(IsEnabled() ? ArchivePath() : base::FilePath());
 }
 
 base::File OpenArchiveFile(const base::FilePath& path) {
@@ -166,26 +216,22 @@ void BindArchiveFactory(
     Reporter report,
     mojo::PendingReceiver<network::mojom::URLLoaderFactory> receiver,
     mojo::PendingRemote<network::mojom::URLLoaderFactory> passthrough) {
-  if (!Archive()) {
-    // Nothing is opened or read here: the archive opens itself on the sequence
-    // that may block, so the first request does not wait on a file open on
-    // this one. An archive that turns out to be unreadable still has a
-    // factory, which answers every request with a miss -- better a browser
-    // that plainly has nothing than one that quietly goes to the network.
-    Archive() = warc::WaczArchive::Open(ArchivePath());
-  }
+  scoped_refptr<warc::WaczArchive> archive = ArchiveOf(config);
   const base::Time clock_start =
       config ? ReplayClockStart(*config).value_or(base::Time()) : base::Time();
-  Archive()->BindFactory(
+  archive->BindFactory(
       config ? ReplayMoment(*config) : std::string(), std::move(receiver),
       std::move(passthrough),
-      base::BindRepeating(std::move(report), Archive(), clock_start));
+      base::BindRepeating(std::move(report), archive, clock_start));
 }
 
 void OpenReplayTab(BrowserWindowInterface* browser,
                    const GURL& url,
-                   const std::string& moment) {
+                   const std::string& moment,
+                   scoped_refptr<warc::WaczArchive> archive) {
   Profile* profile = browser->GetProfile();
+  const base::UnguessableToken tab = base::UnguessableToken::Create();
+  TabArchives()[tab.ToString()] = std::move(archive);
 
   // Fixed, rather than chosen again at each navigation: the tab keeps the
   // partition wherever the archived pages lead it, which is what makes a
@@ -196,9 +242,9 @@ void OpenReplayTab(BrowserWindowInterface* browser,
   std::unique_ptr<content::WebContents> contents =
       content::WebContents::Create(content::WebContents::CreateParams(
           profile, content::SiteInstance::CreateForFixedStoragePartition(
-                       profile, url,
-                       ReplayPartition(profile, moment,
-                                       base::UnguessableToken::Create()))));
+                       profile, url, ReplayPartition(profile, moment, tab))));
+  // So that what the tab asks its archive for can be shown page by page.
+  TabPageLog::Start(contents.get());
   contents->GetController().LoadURL(url, content::Referrer(),
                                     ui::PAGE_TRANSITION_AUTO_TOPLEVEL,
                                     std::string());
@@ -290,13 +336,34 @@ class VisitThrottle : public content::NavigationThrottle {
 };
 
 void OpenTabs(base::WeakPtr<BrowserWindowInterface> browser,
+              const base::FilePath& path,
               std::vector<Landing> landings) {
+  if (!browser || landings.empty()) {
+    return;
+  }
+  scoped_refptr<warc::WaczArchive> archive = ArchiveAt(path);
+  for (const auto& [url, moment] : landings) {
+    OpenReplayTab(browser.get(), url, moment, archive);
+  }
+}
+
+// As OpenTabs(), for an archive the person chose: one that opens nothing is
+// said to, rather than left to look as though the button did nothing.
+void OpenChosenArchive(base::WeakPtr<BrowserWindowInterface> browser,
+                       const base::FilePath& path,
+                       std::vector<Landing> landings) {
   if (!browser) {
     return;
   }
-  for (const auto& [url, moment] : landings) {
-    OpenReplayTab(browser.get(), url, moment);
+  if (landings.empty()) {
+    chrome::ShowWarningMessageBoxAsync(
+        browser->GetWindow()->GetNativeWindow(),
+        l10n_util::GetStringUTF16(IDS_OPEN_WEB_ARCHIVE_FAILED_TITLE),
+        l10n_util::GetStringFUTF16(IDS_OPEN_WEB_ARCHIVE_FAILED,
+                                   path.BaseName().LossyDisplayName()));
+    return;
   }
+  OpenTabs(browser, path, std::move(landings));
 }
 
 }  // namespace
@@ -374,7 +441,18 @@ void OpenReplayTabs(BrowserWindowInterface* browser, std::vector<GURL> urls) {
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
       base::BindOnce(&ReadLandings, ArchivePath(), std::move(urls)),
-      base::BindOnce(&OpenTabs, browser->GetWeakPtr()));
+      base::BindOnce(&OpenTabs, browser->GetWeakPtr(), ArchivePath()));
+}
+
+void OpenArchive(BrowserWindowInterface* browser, const base::FilePath& path) {
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
+      base::BindOnce(&ReadLandings, path, std::vector<GURL>()),
+      base::BindOnce(&OpenChosenArchive, browser->GetWeakPtr(), path));
+}
+
+void InstallArchiveOpener() {
+  SetArchiveOpener(base::BindRepeating(&OpenArchive));
 }
 
 void BindFactory(
@@ -396,7 +474,8 @@ void BindFactory(
 }
 
 void ResetArchiveForTesting() {
-  Archive() = nullptr;
+  OpenArchives().clear();
+  TabArchives().clear();
 }
 
 void BindFactoryForPartition(

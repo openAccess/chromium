@@ -97,6 +97,7 @@
 #include "services/network/public/cpp/cors/cors.h"
 #include "services/network/public/cpp/cors/origin_access_list.h"
 #include "services/network/public/cpp/cross_origin_resource_policy.h"
+#include "services/network/public/cpp/data_element.h"
 #include "services/network/public/cpp/empty_url_loader_client.h"
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/header_util.h"
@@ -107,6 +108,7 @@
 #include "services/network/public/cpp/orb/orb_api.h"
 #include "services/network/public/cpp/parsed_headers.h"
 #include "services/network/public/cpp/resource_request.h"
+#include "services/network/public/cpp/resource_request_body.h"
 #include "services/network/public/cpp/sri_message_signatures.h"
 #include "services/network/public/cpp/synthetic_response_util.h"
 #include "services/network/public/cpp/trust_token_http_headers.h"
@@ -143,6 +145,37 @@
 namespace network {
 
 namespace {
+
+// The largest request body a capture keeps. What a page's script sends to ask
+// for something is small; a larger body is an upload, which is not what
+// chooses the answer and not what an archive is for.
+constexpr size_t kMaxWarcRequestBodyBytes = 1024 * 1024;
+
+// The body `request` sends, as its request record is to hold it, or nullopt.
+//
+// Only a request a page's script made -- fetch, XHR, a beacon -- whose body is
+// all in memory. Such a request is often keyed by its body (see
+// WarcExchangeRecorder::SetRequestBody()). A navigation's body is a form
+// submitted, the way a sign-in form sends a password, and is left out; replay
+// does not submit forms.
+std::optional<std::string> WarcRequestBody(const ResourceRequest& request) {
+  if (!request.request_body || request.mode == mojom::RequestMode::kNavigate) {
+    return std::nullopt;
+  }
+  std::string body;
+  for (const DataElement& element : *request.request_body->elements()) {
+    if (element.type() != DataElement::Tag::kBytes) {
+      return std::nullopt;
+    }
+    const std::string_view bytes =
+        element.As<DataElementBytes>().AsStringView();
+    if (body.size() + bytes.size() > kMaxWarcRequestBodyBytes) {
+      return std::nullopt;
+    }
+    body.append(bytes);
+  }
+  return body;
+}
 
 BASE_FEATURE(kDelayedCookieNotification, base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -550,6 +583,7 @@ URLLoader::URLLoader(
   // isolation info, which ConfigureUrlRequest above is what populates.
   if (warc_recorder_factory_) {
     warc_recorder_ = warc_recorder_factory_.Run(WarcBrowsingContext());
+    warc_request_body_ = WarcRequestBody(request);
   }
 
   // What the HTTP cache answers never crosses the wire, so it never reaches
@@ -2305,6 +2339,12 @@ void URLLoader::SetRawRequestHeadersAndNotify(
   if (warc_recorder_) {
     warc_recorder_->SetTargetUrl(url_request_->url());
     warc_recorder_->SetRequestHeaders(headers, url_request_->method());
+    // Not once a redirect has turned the request into a GET, which sends
+    // none.
+    if (warc_request_body_ && url_request_->method() != "GET" &&
+        url_request_->method() != "HEAD") {
+      warc_recorder_->SetRequestBody(*warc_request_body_);
+    }
   }
 
   raw_request_line_size_ = headers.request_line().size();

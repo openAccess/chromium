@@ -38,6 +38,11 @@ struct Exchange {
   bool truncated;
   // When the exchange began, in milliseconds since the Unix epoch.
   double time_ms;
+  // The serialized origin of the page it was made for -- the top frame's,
+  // whichever frame asked -- or empty when that is not known. A page still
+  // unloading asks as itself, so this is what tells what it sends then from
+  // what the page replacing it asks for. A replay leaves it empty.
+  string browsing_context;
 
   // The rest says how a replay answered; a capture leaves it empty.
   //
@@ -61,11 +66,68 @@ struct Exchange {
   double captured_ms;
 };
 
+// How a page was arrived at, as far as the panel says.
+enum Arrival {
+  kOther,
+  // Its address was typed, or chosen from what the address bar suggested.
+  kTyped,
+  kLink,
+  kForm,
+  kReload,
+  kBackForward,
+  kBookmark,
+  // The page before it sent the tab on, by script or a refresh.
+  kRedirect,
+  // The page archiving or replaying began with.
+  kStart,
+};
+
+// A page the tab went to while it was archived or replayed -- an address
+// typed, a link followed -- as against the resources it loaded. What the tab
+// asks for belongs to the latest page committed to; before a page is, only
+// its own navigation's requests are its, and the rest the page before's.
+struct VisitedPage {
+  // Counts the tab's pages from 1, in the order they began.
+  uint32 number;
+  string url;
+  // Empty until the page sets one.
+  string title;
+  // When its navigation began, and when the tab was told to commit to it, in
+  // milliseconds since the Unix epoch, on the clock exchanges are dated by.
+  double start_ms;
+  double committed_ms;
+  // What the navigation asked for: the addresses it was redirected from, and
+  // the page's own, without fragments.
+  array<string> addresses;
+  Arrival arrival;
+  // It showed an error page rather than the site's.
+  bool error_page;
+};
+
+// A page an archive holds, as its page list names it: one a replay can be
+// opened at.
+struct ArchivedPage {
+  string url;
+  // Empty where the page had none.
+  string title;
+  // When it was captured, in milliseconds since the Unix epoch; 0 if the
+  // list does not say.
+  double captured_ms;
+  // For a page the site reached within a document, that document, which a
+  // replay loads to reach it from; empty for a page loaded on its own.
+  string document_url;
+  // "dark" or "light", the color scheme it was captured in; empty if the
+  // archive does not say.
+  string color_scheme;
+};
+
 enum CaptureState {
   kNotArchiving,
   // The capture's files are being opened; nothing is recorded yet.
   kStarting,
   kArchiving,
+  // Archiving, but recording nothing until resumed.
+  kPaused,
   // The tab is answered out of an archive rather than the web.
   kReplaying,
 };
@@ -75,8 +137,20 @@ struct CaptureStatus {
   // Changes with each capture the tab starts; 0 when not archiving.
   int32 capture_number;
   // Where the archive and its page list are written; empty until known. For
-  // a replay, the archive replayed.
+  // a replay, the archive replayed. Not archiving, where the tab's last
+  // capture was saved, if it made one.
   string directory;
+  // What the archive is to be called, empty until it is given a name.
+  string name;
+  // Visiting a list of pages: how many of them are done, how many there are,
+  // and the one being visited -- empty between pages. 0 and 0 without a list.
+  uint32 visits_done;
+  uint32 visit_total;
+  string visiting;
+  // The capture was started with the archiving sign-ins.
+  bool signed_in;
+  // Not archiving, the tab is one for signing in to sites for archiving.
+  bool sign_in_tab;
   // Every exchange written, including those no longer kept to show. For a
   // replay, every request answered or not.
   uint32 exchange_count;
@@ -115,19 +189,63 @@ interface PageHandler {
   // The page is ready to be shown.
   ShowUI();
 
-  // The capture as it stands, with the exchanges it still keeps, oldest
-  // first.
-  GetCapture() => (CaptureStatus status, array<Exchange> exchanges);
+  // The capture as it stands, with the exchanges it still keeps and the pages
+  // it went to, oldest first.
+  GetCapture() => (CaptureStatus status, array<Exchange> exchanges,
+                   array<VisitedPage> pages);
 
-  // Archives the tab from an empty state, as "Archive tab" does.
-  StartArchiving();
+  // Archives the tab from an empty state, as "Archive tab" does, into an
+  // archive called `name` -- or by its directory, if `name` is empty.
+  StartArchiving(string name, bool signed_in);
+
+  // Archives the pages `urls` names -- web addresses as a person writes them,
+  // one to a line -- visiting each in turn. If the tab is archiving, they are
+  // added to its archive; if not, a new archive called `name` is started,
+  // and stopped and saved once the last is visited. Says how many addresses
+  // it found, which is 0 if it found none and archives nothing.
+  // `signed_in` starts a new archive with the archiving sign-ins.
+  ArchiveUrls(string name, string urls, bool signed_in) => (uint32 accepted);
+
+  // The sites signed in to for archiving, each a registrable domain.
+  GetSignInSites() => (array<string> sites);
+
+  // Opens the site `url` names -- an address as a person writes it -- in a
+  // tab for signing in to it for archiving. False if it names none.
+  OpenSignInTab(string url) => (bool opened);
+
+  // Forgets the archiving sign-ins.
+  ClearSignIns() => ();
 
   // Stops archiving the tab and closes its archive.
   StopArchiving();
 
+  // Pauses archiving the tab, or resumes it: while paused, nothing it loads
+  // is recorded, but the archive stays open.
+  SetArchivingPaused(bool paused);
+
+  // Names the archive being made: its title, and the name of its file and
+  // directory once it is saved.
+  SetArchiveName(string name);
+
   // Opens the capture's directory in the file manager, or for a replay, the
   // directory holding the archive.
   ShowDirectory();
+
+  // Asks which web archive to open, and opens it in a new tab to replay.
+  OpenArchive();
+
+  // Ends a replay tab's replay: the tab becomes an ordinary one, loading the
+  // page it was replaying from the web.
+  GoLive();
+
+  // The pages the archive a replay tab replays holds, in the order its page
+  // list names them; none for a tab that is not replaying.
+  GetArchivedPages() => (array<ArchivedPage> pages);
+
+  // Opens the archived page at `url` in the replay tab: reached within
+  // `document_url`, if it is not empty, as the capture reached it.
+  // It is shown in `color_scheme`, if that is not empty.
+  OpenArchivedPage(string url, string document_url, string color_scheme);
 
   // Asks the assistant about the tab, starting it if it is not running.
   AskAgent(string question);
@@ -143,6 +261,10 @@ interface Page {
 
   // The tab's capture wrote `exchange`.
   OnExchangeRecorded(Exchange exchange);
+
+  // The tab went to `page`, or `page` changed: one with the same number
+  // replaces it.
+  OnPageVisited(VisitedPage page);
 
   // The assistant said or did something.
   OnAgentEvent(AgentEvent event);

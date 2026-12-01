@@ -22,6 +22,8 @@
 
 namespace warc {
 
+struct ParsedRecord;
+
 // An archived response, as it was stored.
 struct ArchivedResponse {
   ArchivedResponse();
@@ -141,6 +143,14 @@ struct PageEntry {
   std::string url;
   std::string timestamp;
   std::string title;
+  // For a page a site reached within a document -- YouTube going from video
+  // to video -- the address of the document it was reached within, which is
+  // where a replay has to begin to reach it as the capture did; empty for a
+  // page loaded as a document of its own.
+  std::string document_url;
+  // "dark" or "light": the color scheme it was captured in, or empty where
+  // the list does not say.
+  std::string color_scheme;
 };
 
 // The pages a WACZ says it captured, or an empty list if it names none or
@@ -194,6 +204,10 @@ class WaczCollection {
   // the same moment, and given the same refusal would reload without end. A
   // page the site only ever refused is served as refused, and anything else
   // it said about a page -- a 404 above all -- as it said it.
+  //
+  // A revisit record -- a capture that found a payload the archive already
+  // held -- is answered with its own headers and that payload. One whose
+  // payload the archive does not hold answers nothing.
   std::optional<ArchivedResponse> Lookup(const GURL& url,
                                          std::string_view timestamp);
 
@@ -232,14 +246,87 @@ class WaczCollection {
   // visit is the page it let the browser into, at that page's time.
   std::string LandingMoment(const GURL& url) const;
 
+  // pages(), with each page reached within a document given the document it
+  // was reached within (PageEntry::document_url): as the list says, or for a
+  // list made before it said, as the index shows. Such a page's own document
+  // was fetched on its own, two seconds after the page was reached, where a
+  // page loaded as a document was fetched as it was reached; so a page whose
+  // document is that much later than it was reached within the last page of
+  // its origin that was loaded as a document.
+  std::vector<PageEntry> PagesWithDocuments() const;
+
   // Every entry in the index, sorted as the index is.
   const std::vector<CdxjEntry>& index() const { return index_; }
 
  private:
   WaczCollection();
 
-  // The response `entry` points at, read out of its archive.
+  // Of the captures of `key`'s path by the same method -- a POST or PUT's --
+  // the one whose body, and address, agree most with `request`'s, field by
+  // field (see BodyFields()), a field counting the more the fewer captures
+  // share it; the nearest `moment` of those that agree as well. Null where
+  // the request has no body, or no capture says what its body was; and,
+  // `only_if_cut`, where the request's body was not cut short in its key.
+  //
+  // What a page sends differs in more than what it asks for -- the window's
+  // size, the time -- so a request answered by its body is seldom answered
+  // by its key alone. YouTube asks for its video by POSTing where its player
+  // is and what it has buffered; field by field, each request finds the one
+  // the capture made in the same place, and the player goes on.
+  //
+  // A request of a stream (see NextInStream()) is answered in the stream's
+  // order; `stream_ended` is set when the stream has had all the capture had,
+  // and nothing more is to answer it.
+  const CdxjEntry* FindByBody(const ReplayRequest& request,
+                              std::string_view key,
+                              std::string_view moment,
+                              bool only_if_cut,
+                              bool& stream_ended);
+
+  // The fields of `capture`'s body and address, read once.
+  const std::vector<std::string>& CapturedFields(const CdxjEntry& capture);
+
+  // Of `candidates`, those of the stream `request` is part of -- the same
+  // address but for a count, one request after another -- the next of them
+  // in the order the capture made them; null when it has had them all.
+  // Sets `is_stream` when there is such a stream.
+  //
+  // A stream's requests ask for what follows what came before, and each says
+  // what the player has, in more fields than can be matched one by one: the
+  // player is never quite where it was. But what follows the response the
+  // capture had is the response the capture had next, and a player given the
+  // same responses asks in the same order. YouTube streams its video so,
+  // counting each request ("rn").
+  const CdxjEntry* NextInStream(const ReplayRequest& request,
+                                std::string_view key,
+                                const std::vector<const CdxjEntry*>& candidates,
+                                bool& is_stream);
+
+  // The response `entry` points at, read out of its archive. A revisit is
+  // answered by the response it refers to (see ReadRevisit()).
   std::optional<ArchivedResponse> Read(const CdxjEntry& entry);
+
+  // The record `entry` points at, out of its gzip member where the archive is
+  // gzipped.
+  std::optional<std::vector<uint8_t>> ReadRecordBytes(const CdxjEntry& entry);
+
+  // The response a revisit record stands for: its own headers, with the
+  // payload of the response it says was the same.
+  //
+  // A capture that meets a payload it already holds -- a crawler revisiting
+  // an unchanged page, a browser fetching one file under two URLs -- writes a
+  // revisit, the headers the site sent this time and a pointer to the record
+  // holding the payload, rather than store it twice. Webrecorder's tools do
+  // it whenever they see the same bytes again.
+  std::optional<ArchivedResponse> ReadRevisit(const CdxjEntry& entry,
+                                              const ParsedRecord& revisit);
+
+  // The capture holding the payload of the revisit at `entry`: one of the
+  // URL the revisit names, failing that its own URL, nearest the time it
+  // names and with its payload digest; failing those, any response in the
+  // archive with that digest. Null where the archive holds none.
+  const CdxjEntry* FindRevisited(const CdxjEntry& entry,
+                                 const ParsedRecord& revisit) const;
 
   std::optional<WaczReader> reader_;
   std::vector<CdxjEntry> index_;
@@ -248,6 +335,17 @@ class WaczCollection {
   // The archives by the name the index calls them, so an entry's `filename`
   // finds the container entry holding it.
   std::map<std::string, const WaczReader::Entry*, std::less<>> archives_;
+
+  // CapturedFields(), by entry.
+  std::map<const CdxjEntry*, std::vector<std::string>> captured_fields_;
+
+  // Where each stream is (see NextInStream()): the count the last request
+  // gave, and the next of its captures to answer with.
+  struct StreamPosition {
+    int64_t last_count = -1;
+    size_t next = 0;
+  };
+  std::map<std::string, StreamPosition> streams_;
 };
 
 }  // namespace warc

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "base/json/json_reader.h"
+#include "base/strings/escape.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
@@ -317,6 +318,8 @@ std::optional<CdxjEntry> ParseCdxjLine(std::string_view line) {
   entry.status = StringField(dict, "status");
   entry.mime = StringField(dict, "mime");
   entry.digest = StringField(dict, "digest");
+  entry.request_body = StringField(dict, "requestBody");
+  entry.request_body_full = StringField(dict, "requestBodyFull");
   entry.offset = NumberField(dict, "offset");
   entry.length = NumberField(dict, "length");
   return entry;
@@ -461,6 +464,70 @@ const CdxjEntry* FindCaptureIgnoringVisitValues(
     const base::TimeDelta distance = (captured_at - target).magnitude();
     if (!found || distance < found_distance) {
       found = &entry;
+      found_distance = distance;
+    }
+  });
+  return found;
+}
+
+// A query value as it reads: "+" a space, and escapes undone.
+std::string Unescaped(std::string_view value) {
+  return base::UnescapeURLComponent(
+      value, base::UnescapeRule::REPLACE_PLUS_WITH_SPACE |
+                 base::UnescapeRule::SPACES |
+                 base::UnescapeRule::PATH_SEPARATORS |
+                 base::UnescapeRule::URL_SPECIAL_CHARS_EXCEPT_PATH_SEPARATORS);
+}
+
+const CdxjEntry* FindCaptureWithFewerParameters(
+    base::span<const CdxjEntry> entries,
+    std::string_view key,
+    std::string_view timestamp,
+    base::FunctionRef<bool(const CdxjEntry&)> accept) {
+  const size_t query_start = key.find('?');
+  const std::string_view path = key.substr(0, query_start);
+  const std::string method = KeyMethod(key);
+  const KeyParameters wanted = ParseKeyParameters(
+      query_start == std::string_view::npos ? std::string_view()
+                                            : key.substr(query_start + 1));
+  const base::Time target = ParseIndexTimestamp(timestamp);
+
+  const CdxjEntry* found = nullptr;
+  size_t found_shared = 0;
+  base::TimeDelta found_distance;
+  ForEachCaptureOfPath(entries, key, [&](const CdxjEntry& entry) {
+    if (!accept(entry) || KeyMethod(entry.key) != method) {
+      return;
+    }
+    const KeyParameters captured = ParseKeyParameters(
+        entry.key.size() > path.size()
+            ? std::string_view(entry.key).substr(path.size() + 1)
+            : std::string_view());
+    // Every one of the capture's, with its value, is the request's too --
+    // the value as it reads, however it was escaped: a page that adds to its
+    // own address writes it out again, and "prof+g" comes back "prof%20g".
+    size_t shared = 0;
+    for (const auto& [name, values] : captured) {
+      const auto it = wanted.find(name);
+      if (it == wanted.end()) {
+        return;
+      }
+      for (std::string_view value : values) {
+        const std::string reads = Unescaped(value);
+        if (std::ranges::none_of(it->second, [&](std::string_view asked) {
+              return Unescaped(asked) == reads;
+            })) {
+          return;
+        }
+        ++shared;
+      }
+    }
+    const base::TimeDelta distance =
+        (ParseIndexTimestamp(entry.timestamp) - target).magnitude();
+    if (!found || shared > found_shared ||
+        (shared == found_shared && distance < found_distance)) {
+      found = &entry;
+      found_shared = shared;
       found_distance = distance;
     }
   });

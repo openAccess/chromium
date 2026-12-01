@@ -23,12 +23,126 @@
   padding: 8px 12px 10px;
 }
 
+#topline {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+}
+
 #state {
   align-items: center;
   display: flex;
   font-size: 13px;
   font-weight: 500;
   gap: 8px;
+}
+
+#controls {
+  align-items: center;
+  display: flex;
+  gap: 2px;
+}
+
+#menuButton {
+  --cr-icon-button-size: 32px;
+  margin-inline-start: 4px;
+}
+
+/* Asking what to call the archive about to be made. */
+#namePrompt {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+#namePrompt label {
+  font-weight: 500;
+}
+
+#listPrompt {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+#listPrompt label {
+  font-weight: 500;
+}
+
+#listUrls,
+#listName {
+  background: var(--cr-input-background-color, transparent);
+  border: 1px solid var(--cr-separator-color);
+  border-radius: 4px;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  padding: 4px 6px;
+}
+
+#listUrls {
+  font-family: monospace;
+  resize: vertical;
+}
+
+#listUrls:focus,
+#listName:focus {
+  border-color: var(--cr-focus-outline-color, rgb(26, 115, 232));
+  outline: none;
+}
+
+#signInPrompt {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+#signInPrompt label {
+  font-weight: 500;
+}
+
+#signInSite {
+  background: var(--cr-input-background-color, transparent);
+  border: 1px solid var(--cr-separator-color);
+  border-radius: 4px;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  padding: 4px 6px;
+}
+
+#signInSite:focus {
+  border-color: var(--cr-focus-outline-color, rgb(26, 115, 232));
+  outline: none;
+}
+
+.signin-choice {
+  align-items: center;
+  display: flex;
+  font-weight: normal !important;
+  gap: 6px;
+}
+
+#signedIn {
+  color: var(--cr-secondary-text-color);
+}
+
+.prompt-error {
+  color: var(--cr-fallback-color-error, rgb(217, 48, 37));
+}
+
+.prompt-buttons {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+#visits {
+  color: var(--cr-secondary-text-color);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 #dot {
@@ -43,7 +157,8 @@
   background: rgb(217, 48, 37);
 }
 
-:host([state_='starting']) #dot {
+:host([state_='starting']) #dot,
+:host([state_='paused']) #dot {
   background: rgb(242, 153, 0);
 }
 
@@ -55,12 +170,21 @@
   50% { opacity: 0.35; }
 }
 
+/* Cut short at the start rather than the end: the end is what names the
+ * capture, and what changes when it is saved under the name it was given. */
 #directory {
   color: var(--cr-secondary-text-color);
+  direction: rtl;
   font-family: monospace;
   overflow: hidden;
+  text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+#directory bdi {
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 
 #totals,
@@ -68,9 +192,84 @@
   color: var(--cr-secondary-text-color);
 }
 
-#buttons {
+#draftName {
+  background: var(--cr-input-background-color, transparent);
+  border: 1px solid var(--cr-separator-color);
+  border-radius: 4px;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  padding: 4px 6px;
+}
+
+/* The archive's name, shown as its title: it reads as text, and edits as a
+ * field once clicked. */
+#name {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: inherit;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 500;
+  margin-inline-start: -5px;
+  padding: 2px 4px;
+  text-overflow: ellipsis;
+}
+
+#name:hover {
+  border-color: var(--cr-separator-color);
+}
+
+#draftName:focus,
+#name:focus {
+  border-color: var(--cr-focus-outline-color, rgb(26, 115, 232));
+  outline: none;
+}
+
+/* The record, pause and stop controls, round as DevTools' and a player's
+ * are. */
+
+.transport {
+  align-items: center;
+  background: none;
+  border: none;
+  border-radius: 50%;
+  color: var(--cr-secondary-text-color);
+  cursor: pointer;
   display: flex;
-  gap: 8px;
+  height: 32px;
+  justify-content: center;
+  padding: 0;
+  width: 32px;
+}
+
+.transport:hover {
+  background: var(--cr-hover-background-color, rgba(0, 0, 0, 0.06));
+}
+
+.transport:focus-visible {
+  outline: 2px solid var(--cr-focus-outline-color, rgb(26, 115, 232));
+}
+
+.transport svg {
+  fill: currentColor;
+  height: 24px;
+  width: 24px;
+}
+
+/* Red, as DevTools shows recording: the dot to start it, and the stop while
+ * it runs. */
+#record,
+:host([state_='archiving']) #stop {
+  color: rgb(217, 48, 37);
+}
+
+@media (prefers-color-scheme: dark) {
+  #record,
+  :host([state_='archiving']) #stop {
+    color: rgb(242, 139, 130);
+  }
 }
 
 #views {
@@ -220,4 +419,98 @@
 
 .hint {
   padding: 4px 12px;
+}
+
+/* A page the tab went to, over what it loaded; clicked to show or hide that. */
+.page {
+  background: var(--cr-hover-background-color, rgba(128, 128, 128, 0.08));
+  border-bottom: 1px solid var(--cr-separator-color);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 12px;
+}
+
+/* The page's name, and under it its address; each gives what room is left
+ * to what follows it on the line. */
+.page-line {
+  align-items: baseline;
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.page:focus-visible {
+  outline: 2px solid var(--cr-focus-outline-color, rgb(26, 115, 232));
+  outline-offset: -2px;
+}
+
+.chevron {
+  color: var(--cr-secondary-text-color);
+  cursor: pointer;
+  flex: none;
+  width: 10px;
+}
+
+.page-name {
+  flex: 1;
+  font-weight: 500;
+}
+
+.arrival {
+  border: 1px solid var(--cr-separator-color);
+  border-radius: 8px;
+  color: var(--cr-secondary-text-color);
+  flex: none;
+  font-size: 11px;
+  padding: 0 6px;
+}
+
+.page-url {
+  color: var(--cr-secondary-text-color);
+  flex: 1;
+  padding-inline-start: 16px;
+}
+
+.page-totals {
+  color: var(--cr-secondary-text-color);
+  flex: none;
+  white-space: nowrap;
+}
+
+.page-totals.error {
+  color: rgb(217, 48, 37);
+}
+
+.page-name,
+.page-url {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* What a page loaded, set off from the pages around it. */
+.row.in-page {
+  box-shadow: inset 3px 0 var(--cr-separator-color);
+}
+
+/* The page's own document among its resources. */
+.row.page-itself {
+  box-shadow: inset 3px 0 var(--cr-checked-color, rgb(26, 115, 232));
+  font-weight: 500;
+}
+
+/* Replaying, a page of the archive opens when clicked: its name reads as a
+ * link. The page the tab is on is marked. */
+.page.archived .page-name {
+  color: var(--cr-link-color, rgb(26, 115, 232));
+}
+
+.page.archived:hover .page-name {
+  text-decoration: underline;
+}
+
+.page.current {
+  box-shadow: inset 3px 0 var(--cr-checked-color, rgb(26, 115, 232));
 }

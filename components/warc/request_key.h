@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "url/gurl.h"
 
@@ -44,6 +45,33 @@ std::string RequestKey(const GURL& url,
                        std::string_view method,
                        std::string_view content_type,
                        const std::optional<std::string>& body);
+
+// A gzipped body -- a page may compress what it sends -- is keyed by what it
+// inflates to.
+//
+// What a POST or PUT's `body` adds to its key, which an index also records on
+// its own, in a "requestBody" field: "q=x" in the example above. Empty when
+// the body adds nothing.
+std::string RequestBodyQuery(std::string_view content_type,
+                             std::string_view body);
+
+// What `body` would add to its key were the key not cut short, which is what
+// tells apart two bodies that differ only past the cut: YouTube's request for
+// a video names it after four thousand characters of who is asking. The same
+// as RequestBodyQuery() for a body short enough.
+std::string FullRequestBodyQuery(std::string_view content_type,
+                                 std::string_view body);
+
+// The fields of a body query -- what RequestBodyQuery() or
+// FullRequestBodyQuery() made, or an index recorded -- each as
+// "name=value", for telling bodies apart field by field.
+//
+// A form's or JSON body's are its fields. One kept as bytes
+// ("__wb_post_data=") is read as protobuf where it is protobuf -- YouTube asks
+// for its video that way, saying where the player is and what it has
+// buffered -- each leaf named by the path of field numbers to it,
+// "1.38.4.1=249"; anything else is the one field it is.
+std::vector<std::string> BodyFields(std::string_view body_query);
 
 }  // namespace warc
 

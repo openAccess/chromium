@@ -1506,7 +1506,7 @@ void NetworkService::StartWarcCapture(const base::UnguessableToken& capture_id,
           (*observer)->OnExchangeRecorded(mojom::WarcRecordedExchange::New(
               summary.url, summary.method, summary.status_code,
               summary.mime_type, summary.body_bytes, summary.truncated,
-              summary.time));
+              summary.time, summary.browsing_context));
         },
         base::Owned(std::make_unique<mojo::Remote<mojom::WarcCaptureObserver>>(
             std::move(observer)))));
@@ -1545,6 +1545,15 @@ void NetworkService::StopWarcCapture(const base::UnguessableToken& capture_id,
                     std::move(callback).Run();
                   },
                   std::move(recorder), std::move(callback)));
+}
+
+void NetworkService::SetWarcCapturePaused(
+    const base::UnguessableToken& capture_id,
+    bool paused) {
+  auto it = warc_captures_.find(capture_id);
+  if (it != warc_captures_.end()) {
+    it->second->SetPaused(paused);
+  }
 }
 
 WarcRecorder* NetworkService::GetWarcRecorder(

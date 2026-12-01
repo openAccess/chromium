@@ -4,6 +4,7 @@
 
 #include "components/warc/wacz_collection.h"
 
+#include <array>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -15,8 +16,10 @@
 #include "base/functional/bind.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
 #include "components/warc/gzip_member_writer.h"
+#include "components/warc/request_key.h"
 #include "components/warc/surt.h"
 #include "components/warc/warc_record.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -89,10 +92,14 @@ class WaczCollectionTest : public testing::Test {
 
   // Adds a response for `url`, captured at `timestamp`. `head` begins with a
   // status line, whose code the index carries as the tooling's does.
+  //
+  // `digest`, when given, is the payload's digest as the index gives it, which
+  // is what a revisit is matched to its payload by.
   void AddResponse(std::string_view url,
                    std::string_view timestamp,
                    std::string_view head,
-                   std::string_view body) {
+                   std::string_view body,
+                   std::string_view digest = "") {
     RecordHeader header;
     header.type = RecordType::kResponse;
     header.target_uri = std::string(url);
@@ -101,19 +108,60 @@ class WaczCollectionTest : public testing::Test {
     const std::vector<uint8_t> body_bytes = ToBytes(body);
     block.insert(block.end(), body_bytes.begin(), body_bytes.end());
 
-    const std::vector<uint8_t> member = AsMember(
-        SerializeRecord(header, block, head.size(), DigestAlgorithm::kSha1));
+    AddMember(url, timestamp, head.substr(9, 3), "", digest,
+              AsMember(SerializeRecord(header, block, head.size(),
+                                       DigestAlgorithm::kSha1)));
+    pages_ += base::StrCat({"{\"url\": \"", url, "\", \"ts\": \"", timestamp,
+                            "\", \"title\": \"Page ", url, "\"}\n"});
+  }
 
+  // Adds a revisit of `url`, captured at `timestamp`: `head`, a status line
+  // and headers with no body, as a capture that found the payload already
+  // held writes them -- with the blank line that ends them, or, as some
+  // writers leave it, without. `refers_to` is the WARC fields saying where --
+  // each ending in CRLF -- and `digest` the payload's, which the index carries
+  // too.
+  void AddRevisit(std::string_view url,
+                  std::string_view timestamp,
+                  std::string_view head,
+                  std::string_view digest,
+                  std::string_view refers_to) {
+    const std::string record = base::StrCat(
+        {"WARC/1.1\r\n"
+         "WARC-Type: revisit\r\n"
+         "WARC-Record-ID: <urn:uuid:7f4b2f8e-0d1c-4c55-9a1e-3b3f5d0c2a11>\r\n"
+         "WARC-Date: 2026-01-01T12:00:00Z\r\n"
+         "WARC-Target-URI: ",
+         url,
+         "\r\n"
+         "WARC-Profile: "
+         "http://netpreserve.org/warc/1.1/revisit/identical-payload-digest\r\n"
+         "WARC-Payload-Digest: ",
+         digest, "\r\n", refers_to,
+         "Content-Type: application/http; msgtype=response\r\n"
+         "Content-Length: ",
+         base::NumberToString(head.size()), "\r\n\r\n", head, "\r\n\r\n"});
+    AddMember(url, timestamp, head.substr(9, 3), "warc/revisit", digest,
+              AsMember(ToBytes(record)));
+  }
+
+  // Appends a gzip member holding one record, and its line in the index.
+  void AddMember(std::string_view url,
+                 std::string_view timestamp,
+                 std::string_view status,
+                 std::string_view mime,
+                 std::string_view digest,
+                 const std::vector<uint8_t>& member) {
     // The index records where the member sits, which is only knowable while
     // the archive is being assembled.
     index_ += base::StrCat(
         {ToSurt(GURL(std::string(url))), " ", timestamp, " {\"url\": \"", url,
-         "\", \"status\": \"", head.substr(9, 3), "\", \"length\": \"",
+         "\", \"status\": \"", status, "\", \"length\": \"",
          base::NumberToString(member.size()), "\", \"offset\": \"",
-         base::NumberToString(archive_.size()),
-         "\", \"filename\": \"test.warc.gz\"}\n"});
-    pages_ += base::StrCat({"{\"url\": \"", url, "\", \"ts\": \"", timestamp,
-                            "\", \"title\": \"Page ", url, "\"}\n"});
+         base::NumberToString(archive_.size()), "\", ",
+         mime.empty() ? "" : base::StrCat({"\"mime\": \"", mime, "\", "}),
+         digest.empty() ? "" : base::StrCat({"\"digest\": \"", digest, "\", "}),
+         "\"filename\": \"test.warc.gz\"}\n"});
     archive_.insert(archive_.end(), member.begin(), member.end());
   }
 
@@ -650,6 +698,351 @@ TEST_F(WaczCollectionTest, AContainerWithNoIndexCannotBeServed) {
   // container -- which is the work the index exists to avoid, and not work a
   // page load can wait for.
   EXPECT_FALSE(Build(/*with_index=*/false).has_value());
+}
+
+// The same stylesheet under two URLs, as ArchiveWeb.page writes it: the first
+// stored, the second a revisit pointing back at it.
+TEST_F(WaczCollectionTest, ARevisitIsAnsweredWithThePayloadItRefersTo) {
+  AddResponse("https://cdn.example.org/fonts.c851.css", "20260101120000",
+              "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\n\r\n",
+              "@font-face{}", "sha-256:e7a90e");
+  AddRevisit("https://cdn.example.org/fonts.css", "20260101120005",
+             "HTTP/1.1 200 OK\r\n"
+             "Content-Type: text/css; charset=utf-8\r\n"
+             "Access-Control-Allow-Origin: *\r\n"
+             "Content-Length: 0\r\n\r\n",
+             "sha-256:e7a90e",
+             "WARC-Refers-To-Target-URI: https://cdn.example.org/fonts.c851.css"
+             "\r\n"
+             "WARC-Refers-To-Date: 2026-01-01T12:00:00.123Z\r\n");
+
+  std::optional<WaczCollection> collection = Build();
+  ASSERT_TRUE(collection.has_value());
+  std::optional<ArchivedResponse> response = collection->Lookup(
+      GURL("https://cdn.example.org/fonts.css"), "20260101120005");
+
+  ASSERT_TRUE(response.has_value());
+  EXPECT_EQ(200, response->headers->response_code());
+  EXPECT_EQ("@font-face{}", ToString(response->body));
+  // The revisit's own headers, which for another URL may allow what the
+  // original's did not; but the length is the body's, whatever it said.
+  EXPECT_EQ("*", response->headers->GetNormalizedHeader(
+                     "Access-Control-Allow-Origin"));
+  EXPECT_EQ("text/css; charset=utf-8",
+            response->headers->GetNormalizedHeader("Content-Type"));
+  EXPECT_EQ("12", response->headers->GetNormalizedHeader("Content-Length"));
+  // And it is the revisit's capture that answered.
+  EXPECT_EQ("https://cdn.example.org/fonts.css", response->url);
+  EXPECT_EQ("20260101120005", response->timestamp);
+}
+
+// A crawler that finds a page unchanged since it last came writes a revisit
+// of the same URL, and need say no more about where the payload is.
+TEST_F(WaczCollectionTest, ARevisitOfItsOwnURLNeedsNoTarget) {
+  AddResponse("https://example.org/page", "20260101120000",
+              "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n",
+              "<html>first</html>", "sha1:AAAA");
+  AddRevisit("https://example.org/page", "20260201120000",
+             "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n", "sha1:AAAA", "");
+
+  std::optional<WaczCollection> collection = Build();
+  ASSERT_TRUE(collection.has_value());
+  std::optional<ArchivedResponse> response =
+      collection->Lookup(GURL("https://example.org/page"), "20260201120000");
+
+  ASSERT_TRUE(response.has_value());
+  EXPECT_EQ("<html>first</html>", ToString(response->body));
+  EXPECT_EQ("20260201120000", response->timestamp);
+}
+
+TEST_F(WaczCollectionTest, ARevisitsBodyIsTheOriginalDecoded) {
+  const std::vector<uint8_t> gzipped =
+      AsMember(ToBytes("<html>gzipped</html>"));
+  AddResponse("https://example.org/z", "20260101120000",
+              "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"
+              "Content-Encoding: gzip\r\n\r\n",
+              std::string(gzipped.begin(), gzipped.end()), "sha1:GZ");
+  AddRevisit("https://example.org/z", "20260101120009",
+             "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"
+             "Content-Encoding: gzip\r\nContent-Length: 0\r\n",
+             "sha1:GZ", "");
+
+  std::optional<WaczCollection> collection = Build();
+  ASSERT_TRUE(collection.has_value());
+  std::optional<ArchivedResponse> response =
+      collection->Lookup(GURL("https://example.org/z"), "20260101120009");
+
+  ASSERT_TRUE(response.has_value());
+  EXPECT_EQ("<html>gzipped</html>", ToString(response->body));
+  EXPECT_FALSE(response->headers->HasHeader("Content-Encoding"));
+  EXPECT_EQ("20", response->headers->GetNormalizedHeader("Content-Length"));
+}
+
+// "Not modified" was said to a browser that had the page in its cache; the
+// page it went on to show is the original.
+TEST_F(WaczCollectionTest, ANotModifiedRevisitIsAnsweredAsTheOriginal) {
+  AddResponse("https://example.org/page", "20260101120000",
+              "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n",
+              "<html>cached</html>", "sha1:CC");
+  AddRevisit("https://example.org/page", "20260101130000",
+             "HTTP/1.1 304 Not Modified\r\nETag: \"1\"\r\n", "sha1:CC",
+             "WARC-Refers-To-Target-URI: https://example.org/page\r\n"
+             "WARC-Refers-To-Date: 2026-01-01T12:00:00Z\r\n");
+
+  std::optional<WaczCollection> collection = Build();
+  ASSERT_TRUE(collection.has_value());
+  std::optional<ArchivedResponse> response =
+      collection->Lookup(GURL("https://example.org/page"), "20260101130000");
+
+  ASSERT_TRUE(response.has_value());
+  EXPECT_EQ(200, response->headers->response_code());
+  EXPECT_EQ("text/html",
+            response->headers->GetNormalizedHeader("Content-Type"));
+  EXPECT_EQ("<html>cached</html>", ToString(response->body));
+}
+
+// The digest says which capture holds the payload, over the time the revisit
+// gives: a capture nearer that time with other bytes is another payload.
+TEST_F(WaczCollectionTest, ARevisitIsAnsweredOnlyByItsOwnPayload) {
+  AddResponse("https://example.org/a.js", "20260101120000",
+              "HTTP/1.1 200 OK\r\n\r\n", "same", "sha1:SAME");
+  AddResponse("https://example.org/a.js", "20260101120100",
+              "HTTP/1.1 200 OK\r\n\r\n", "changed", "sha1:CHANGED");
+  AddRevisit("https://example.org/b.js", "20260101120100",
+             "HTTP/1.1 200 OK\r\n", "sha1:SAME",
+             "WARC-Refers-To-Target-URI: https://example.org/a.js\r\n"
+             "WARC-Refers-To-Date: 2026-01-01T12:01:00Z\r\n");
+
+  std::optional<WaczCollection> collection = Build();
+  ASSERT_TRUE(collection.has_value());
+  EXPECT_EQ("same", ToString(collection
+                                 ->Lookup(GURL("https://example.org/b.js"),
+                                          "20260101120100")
+                                 ->body));
+}
+
+// An older crawler deduplicated across URLs and kept only the digest.
+TEST_F(WaczCollectionTest, ARevisitNamingNoTargetIsFoundByItsDigest) {
+  AddResponse("https://example.org/logo.png", "20260101120000",
+              "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n", "PNG",
+              "sha1:LOGO");
+  AddRevisit("https://mirror.example.net/logo.png", "20260301120000",
+             "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n", "sha1:LOGO", "");
+
+  std::optional<WaczCollection> collection = Build();
+  ASSERT_TRUE(collection.has_value());
+  std::optional<ArchivedResponse> response = collection->Lookup(
+      GURL("https://mirror.example.net/logo.png"), "20260301120000");
+
+  ASSERT_TRUE(response.has_value());
+  EXPECT_EQ("PNG", ToString(response->body));
+}
+
+TEST_F(WaczCollectionTest, ARevisitWhosePayloadIsNotHeldAnswersNothing) {
+  AddResponse("https://example.org/other", "20260101120000",
+              "HTTP/1.1 200 OK\r\n\r\n", "other", "sha1:OTHER");
+  AddRevisit("https://example.org/gone", "20260101120000",
+             "HTTP/1.1 200 OK\r\n", "sha1:GONE",
+             "WARC-Refers-To-Target-URI: https://example.org/elsewhere\r\n"
+             "WARC-Refers-To-Date: 2026-01-01T12:00:00Z\r\n");
+
+  std::optional<WaczCollection> collection = Build();
+  ASSERT_TRUE(collection.has_value());
+  EXPECT_FALSE(
+      collection->Lookup(GURL("https://example.org/gone"), "20260101120000")
+          .has_value());
+}
+
+// Two requests to one API, alike for longer than a key holds and differing
+// only after -- YouTube asking for two videos -- share a key; replay tells
+// them apart by the whole of what each sent.
+TEST_F(WaczCollectionTest, CapturesSharingACutKeyAreToldApartByTheirBodies) {
+  std::string context;
+  for (int i = 0; context.size() < 8000; ++i) {
+    base::StrAppend(&context,
+                    {"\"field", base::NumberToString(i), "\":\"value\","});
+  }
+  const auto body = [&](std::string_view video) {
+    return base::StrCat({"{", context, "\"videoId\":\"", video, "\"}"});
+  };
+  const GURL url("https://www.youtube.com/youtubei/v1/get_watch");
+  const std::string key =
+      RequestKey(url, "POST", "application/json", body("first"));
+  ASSERT_EQ(key, RequestKey(url, "POST", "application/json", body("second")));
+
+  for (std::string_view video : {"first", "second"}) {
+    const std::string response = base::StrCat({"video ", video});
+    RecordHeader header;
+    header.type = RecordType::kResponse;
+    header.target_uri = url.spec();
+    const std::string head = "HTTP/1.1 200 OK\r\n\r\n";
+    std::vector<uint8_t> block = ToBytes(head);
+    const std::vector<uint8_t> response_bytes = ToBytes(response);
+    block.insert(block.end(), response_bytes.begin(), response_bytes.end());
+    const std::vector<uint8_t> member = AsMember(
+        SerializeRecord(header, block, head.size(), DigestAlgorithm::kSha1));
+    index_ += base::StrCat(
+        {key, " 2026010112000", video == "first" ? "0" : "5", " {\"url\": \"",
+         url.spec(),
+         "\", \"status\": \"200\", "
+         "\"method\": \"POST\", \"requestBodyFull\": \"",
+         FullRequestBodyQuery("application/json", body(video)),
+         "\", \"length\": \"", base::NumberToString(member.size()),
+         "\", \"offset\": \"", base::NumberToString(archive_.size()),
+         "\", \"filename\": \"test.warc.gz\"}\n"});
+    archive_.insert(archive_.end(), member.begin(), member.end());
+  }
+
+  std::optional<WaczCollection> collection = Build();
+  ASSERT_TRUE(collection.has_value());
+  for (std::string_view video : {"first", "second"}) {
+    ReplayRequest request;
+    request.url = url;
+    request.method = "POST";
+    request.content_type = "application/json";
+    // Sent from a replay, the start differs from both captures' -- another
+    // window, another time -- so the key matches neither.
+    std::string replayed = body(video);
+    constexpr std::string_view kStart = "\"field0\":\"value\"";
+    replayed.replace(replayed.find(kStart), kStart.size(),
+                     "\"field0\":\"other\"");
+    request.body = replayed;
+    // Nearer the other's capture, so time alone would choose wrongly once.
+    std::optional<ArchivedResponse> response = collection->Lookup(
+        request, video == "first" ? "20260101120004" : "20260101120001");
+    ASSERT_TRUE(response.has_value());
+    EXPECT_EQ(base::StrCat({"video ", video}), ToString(response->body));
+  }
+}
+
+// A page that adds to its own address and reloads -- YouTube re-rendering in
+// the theme the browser prefers -- is answered by the capture of the address
+// it added to; but not by one of another page, nor by a redirect.
+TEST_F(WaczCollectionTest, APageThatAddsToItsAddressIsAnsweredByWhatItAddedTo) {
+  AddResponse("https://video.test/watch?v=abc", "20260101120000",
+              "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n",
+              "<html>abc</html>");
+  AddResponse("https://video.test/results?q=prof+g", "20260101120000",
+              "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n",
+              "<html>results</html>");
+  AddResponse("https://video.test/moved?v=abc", "20260101120000",
+              "HTTP/1.1 302 Found\r\nLocation: /moved?v=abc&x=1\r\n\r\n", "");
+
+  std::optional<WaczCollection> collection = Build();
+  ASSERT_TRUE(collection.has_value());
+  ReplayRequest added;
+  added.url = GURL("https://video.test/watch?v=abc&themeRefresh=1");
+  std::optional<ArchivedResponse> response =
+      collection->Lookup(added, "20260101120000");
+  ASSERT_TRUE(response.has_value());
+  EXPECT_EQ("<html>abc</html>", ToString(response->body));
+
+  // Written out again by the page, its values escaped another way.
+  ReplayRequest rewritten;
+  rewritten.url = GURL("https://video.test/results?q=prof%20g&themeRefresh=1");
+  response = collection->Lookup(rewritten, "20260101120000");
+  ASSERT_TRUE(response.has_value());
+  EXPECT_EQ("<html>results</html>", ToString(response->body));
+
+  ReplayRequest another;
+  another.url = GURL("https://video.test/watch?v=xyz&themeRefresh=1");
+  EXPECT_FALSE(collection->Lookup(another, "20260101120000").has_value());
+
+  ReplayRequest past_redirect;
+  past_redirect.url = GURL("https://video.test/moved?v=abc&x=1");
+  EXPECT_FALSE(collection->Lookup(past_redirect, "20260101120000").has_value());
+}
+
+namespace {
+
+std::string Varint(uint64_t value) {
+  std::string out;
+  do {
+    uint8_t byte = value & 0x7f;
+    value >>= 7;
+    out.push_back(static_cast<char>(value ? byte | 0x80 : byte));
+  } while (value);
+  return out;
+}
+
+// A protobuf field: `number` with a varint, or with a message.
+std::string Field(int number, uint64_t value) {
+  return Varint(static_cast<uint64_t>(number) << 3) + Varint(value);
+}
+std::string Field(int number, const std::string& message) {
+  return Varint((static_cast<uint64_t>(number) << 3) | 2) +
+         Varint(message.size()) + message;
+}
+
+// As YouTube's player asks for its video: the format it wants, where it is,
+// and the segment it has buffered to.
+std::string StreamRequest(int format, int position_ms, int buffered_to) {
+  return Field(1, Field(28, position_ms) +
+                      Field(38, Field(4, Field(1, format))) +
+                      Field(3, Field(1, format) + Field(5, buffered_to)));
+}
+
+}  // namespace
+
+// The player asks one URL again and again, counting its requests, its body
+// saying what it has in more ways than ever match exactly. Each request is
+// answered by the next response the capture had, in order; and a player begun
+// again, counting from lower, begins again.
+TEST_F(WaczCollectionTest, AStreamIsFollowedRequestByRequest) {
+  // Each playback numbered anew by its player ("cpn"), the capture's one way
+  // and the replay's another.
+  const auto url = [](int count, std::string_view playback = "AbCdEf012345") {
+    return GURL(base::StringPrintf(
+        "https://rr1.googlevideo.test/videoplayback?cpn=%s&id=x&rn=%d&ump=1",
+        std::string(playback).c_str(), count));
+  };
+  const std::array<std::string_view, 3> answers = {"chunk 0", "chunk 1",
+                                                   "chunk 2"};
+  for (int i = 0; i < 3; ++i) {
+    const std::string body = StreamRequest(251, i * 5000, i);
+    RecordHeader header;
+    header.type = RecordType::kResponse;
+    header.target_uri = url(62 + i).spec();
+    const std::string head = "HTTP/1.1 200 OK\r\n\r\n";
+    std::vector<uint8_t> block = ToBytes(head);
+    const std::vector<uint8_t> answer = ToBytes(answers[i]);
+    block.insert(block.end(), answer.begin(), answer.end());
+    const std::vector<uint8_t> member = AsMember(
+        SerializeRecord(header, block, head.size(), DigestAlgorithm::kSha1));
+    index_ += base::StrCat(
+        {RequestKey(url(62 + i), "POST", "application/x-protobuf", body), " ",
+         base::StringPrintf("2026010112000%d", i), " {\"url\": \"",
+         url(62 + i).spec(),
+         "\", \"status\": \"200\", "
+         "\"method\": \"POST\", \"requestBody\": \"",
+         RequestBodyQuery("application/x-protobuf", body), "\", \"length\": \"",
+         base::NumberToString(member.size()), "\", \"offset\": \"",
+         base::NumberToString(archive_.size()),
+         "\", \"filename\": \"test.warc.gz\"}\n"});
+    archive_.insert(archive_.end(), member.begin(), member.end());
+  }
+  std::optional<WaczCollection> collection = Build();
+  ASSERT_TRUE(collection.has_value());
+
+  const auto answer = [&](int count, int position) {
+    ReplayRequest request;
+    request.url = url(count, "zYxWvU987654");
+    request.method = "POST";
+    request.content_type = "application/x-protobuf";
+    // Never what the capture sent: the player has nothing buffered in the
+    // way it had, and is never quite where it was.
+    request.body = StreamRequest(251, position + 37, 0);
+    std::optional<ArchivedResponse> response =
+        collection->Lookup(request, "20260101120000");
+    return response ? ToString(response->body) : std::string("none");
+  };
+  EXPECT_EQ("chunk 0", answer(5, 0));
+  EXPECT_EQ("chunk 1", answer(6, 4000));
+  EXPECT_EQ("chunk 2", answer(7, 9000));
+  // Past what the capture had: nothing, not the last again.
+  EXPECT_EQ("none", answer(8, 14000));
+  // The page opened again: its player counts from the start.
+  EXPECT_EQ("chunk 0", answer(1, 0));
 }
 
 }  // namespace

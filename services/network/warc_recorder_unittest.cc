@@ -29,6 +29,7 @@
 #include "net/http/http_response_headers.h"
 #include "net/http/http_util.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/zlib/google/compression_utils.h"
 #include "url/gurl.h"
 
 namespace network {
@@ -204,6 +205,116 @@ TEST_F(WarcRecorderTest, WritesRequestThenResponseRecord) {
   EXPECT_NE(archive.find("WARC-Protocol: http/1.1"), std::string::npos);
   EXPECT_NE(archive.find("<html>hi</html>"), std::string::npos);
   EXPECT_NE(archive.find("GET /page HTTP/1.1"), std::string::npos);
+}
+
+// What a page's script POSTs is what an API answers by, and the request
+// record keeps it, after the headers, as the record's payload.
+TEST_F(WarcRecorderTest, ARequestBodyIsWrittenAfterTheRequestHeaders) {
+  auto recorder = MakeRecorder();
+  {
+    auto exchange = recorder->CreateExchangeRecorder("https://www.youtube.com");
+    exchange->SetTargetUrl(
+        GURL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false"));
+    net::HttpRawRequestHeaders request_headers;
+    request_headers.set_request_line(
+        "POST /youtubei/v1/player?prettyPrint=false HTTP/1.1\r\n");
+    request_headers.Add("Content-Type", "application/json");
+    exchange->SetRequestHeaders(request_headers, "POST");
+    exchange->SetRequestBody(R"({"videoId":"dQw4w9WgXcQ"})");
+    exchange->SetResponseHeaders(MakeResponseHeaders("HTTP/1.1 200 OK\n\n"));
+    exchange->Finish();
+  }
+  const std::string archive = FinishAndRead(std::move(recorder));
+  const size_t request = archive.find("WARC-Type: request");
+  ASSERT_NE(std::string::npos, request);
+  const size_t headers_end =
+      archive.find("Content-Type: application/json\r\n\r\n", request);
+  ASSERT_NE(std::string::npos, headers_end);
+  EXPECT_EQ(
+      headers_end +
+          std::string_view("Content-Type: application/json\r\n\r\n").size(),
+      archive.find(R"({"videoId":"dQw4w9WgXcQ"})", request));
+  // A request with a payload says what it digests to.
+  EXPECT_NE(std::string::npos, archive.substr(request, headers_end - request)
+                                   .find("WARC-Payload-Digest:"));
+}
+
+TEST_F(WarcRecorderTest, CredentialFieldsOfARequestBodyAreRedacted) {
+  using R = WarcExchangeRecorder;
+  EXPECT_EQ("user=bob&password=[redacted]&next=%2F",
+            R::RedactCredentialFields("application/x-www-form-urlencoded",
+                                      "user=bob&password=hunter2&next=%2F"));
+  EXPECT_EQ("login_pwd=[redacted]&pin=[redacted]&pinned=1",
+            R::RedactCredentialFields(
+                "application/x-www-form-urlencoded; charset=UTF-8",
+                "login_pwd=x&pin=1234&pinned=1"));
+  EXPECT_EQ(
+      R"({"auth":{"client_secret":"[redacted]","user":"bob"},"videoId":"v"})",
+      R::RedactCredentialFields(
+          "application/json",
+          R"({"videoId":"v","auth":{"user":"bob","client_secret":"s3"}})"));
+  // Nothing named for a credential: left exactly as sent, the key it is
+  // found by included.
+  EXPECT_EQ(
+      R"({"videoId": "v", "continuation": "abc"})",
+      R::RedactCredentialFields("application/json",
+                                R"({"videoId": "v", "continuation": "abc"})"));
+  // Compressed, as a page may send it: read, redacted, and compressed again.
+  std::string gzipped;
+  ASSERT_TRUE(compression::GzipCompress(
+      base::as_byte_span(std::string_view(R"({"password":"hunter2"})")),
+      &gzipped));
+  std::optional<std::string> redacted =
+      R::RedactCredentialFields("application/json", gzipped);
+  ASSERT_TRUE(redacted);
+  std::string inflated;
+  ASSERT_TRUE(compression::GzipUncompress(*redacted, &inflated));
+  EXPECT_EQ(R"({"password":"[redacted]"})", inflated);
+
+  EXPECT_EQ(std::nullopt,
+            R::RedactCredentialFields(
+                "multipart/form-data; boundary=x",
+                "--x\r\nContent-Disposition: form-data; name=\"password\"\r\n"
+                "\r\nhunter2\r\n--x--\r\n"));
+}
+
+// Paused, a capture takes on nothing new, but what it had begun it finishes;
+// resumed, it carries on in the same archive.
+TEST_F(WarcRecorderTest, PausedRecordsNothingBegunUntilResumed) {
+  auto recorder = MakeRecorder();
+  const auto record = [](WarcExchangeRecorder& exchange, std::string_view url) {
+    exchange.SetTargetUrl(GURL(url));
+    net::HttpRawRequestHeaders request_headers;
+    request_headers.set_request_line("GET / HTTP/1.1\r\n");
+    exchange.SetRequestHeaders(request_headers, "GET");
+    exchange.SetResponseHeaders(MakeResponseHeaders("HTTP/1.1 200 OK\n\n"));
+    exchange.Finish();
+  };
+
+  std::unique_ptr<WarcExchangeRecorder> begun =
+      recorder->CreateExchangeRecorder("https://example.org");
+  ASSERT_TRUE(begun);
+  recorder->SetPaused(true);
+  EXPECT_TRUE(recorder->paused());
+  EXPECT_FALSE(recorder->CreateExchangeRecorder("https://example.org"));
+  EXPECT_FALSE(recorder->ClaimRangeCompletion(GURL("https://example.org/v")));
+  record(*begun, "https://example.org/begun-before");
+  begun.reset();
+
+  recorder->SetPaused(false);
+  std::unique_ptr<WarcExchangeRecorder> after =
+      recorder->CreateExchangeRecorder("https://example.org");
+  ASSERT_TRUE(after);
+  record(*after, "https://example.org/after");
+  after.reset();
+  // Nothing claimed while paused, so the whole can be fetched now.
+  EXPECT_TRUE(recorder->ClaimRangeCompletion(GURL("https://example.org/v")));
+
+  const std::string archive = FinishAndRead(std::move(recorder));
+  EXPECT_NE(archive.find("WARC-Target-URI: https://example.org/begun-before"),
+            std::string::npos);
+  EXPECT_NE(archive.find("WARC-Target-URI: https://example.org/after"),
+            std::string::npos);
 }
 
 TEST_F(WarcRecorderTest, ResponseRecordIsConcurrentToRequestRecord) {
@@ -472,6 +583,7 @@ TEST_F(WarcRecorderTest, ReportsEachRecordedExchange) {
   EXPECT_EQ(8u, reported[0].body_bytes);
   EXPECT_FALSE(reported[0].truncated);
   EXPECT_FALSE(reported[0].time.is_null());
+  EXPECT_EQ("https://example.org", reported[0].browsing_context);
   FinishAndRead(std::move(recorder));
 }
 

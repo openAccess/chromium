@@ -13,6 +13,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/component_export.h"
@@ -67,6 +68,12 @@ struct COMPONENT_EXPORT(NETWORK_SERVICE) WarcExchangeSummary {
 
   // WARC-Date: when the exchange began.
   base::Time time;
+
+  // The serialized origin of the page the request was made for -- its top
+  // frame's, whichever frame asked -- or empty for one no page made. A page
+  // still unloading asks as itself, so this tells what it sends then from
+  // what the page replacing it asks for.
+  std::string browsing_context;
 };
 
 // Told about each exchange once its records are handed to the writer.
@@ -109,6 +116,22 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WarcExchangeRecorder {
   // and HTTP/3 carry no request line and it must be reconstructed.
   void SetRequestHeaders(const net::HttpRawRequestHeaders& headers,
                          const std::string& method);
+
+  // The body the request carried, written after its headers in the request
+  // record. Call after SetRequestHeaders(), whose Content-Type says how to
+  // read it.
+  //
+  // What a page sends is often what chose the answer: an API that takes the
+  // item it is asked for in a POST's body -- YouTube's player, a GraphQL
+  // endpoint -- answers every item at the one URL, and an archive without
+  // the bodies holds a dozen answers it cannot tell apart. Replay keys a POST
+  // by its body for this (see warc::RequestKey()).
+  //
+  // When credentials are redacted, so are fields of the body that name them
+  // -- a password, a PIN, a secret -- in a form or a JSON body; a multipart
+  // body that carries one is not written at all, its parts being more than
+  // can safely be rewritten.
+  void SetRequestBody(std::string body);
 
   // The response headers, from URLRequest::SetResponseHeadersCallback. That
   // callback reports what the server actually sent, unlike
@@ -167,11 +190,20 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WarcExchangeRecorder {
   // nothing.
   void Finish();
 
-  // Called with a summary of the exchange once its records are handed to the
-  // writer -- and not at all when there was nothing to write.
-  void SetOnRecorded(ExchangeRecordedCallback on_recorded);
+  // Called with a summary of the exchange, made for `browsing_context` (see
+  // WarcExchangeSummary), once its records are handed to the writer -- and
+  // not at all when there was nothing to write.
+  void SetOnRecorded(ExchangeRecordedCallback on_recorded,
+                     const std::string& browsing_context);
 
   bool body_truncated() const { return !truncated_reason_.empty(); }
+
+  // `body`, a request body of `content_type`, with the values of the fields
+  // that carry credentials replaced; nullopt if it carries one that cannot
+  // be. Exposed for testing.
+  static std::optional<std::string> RedactCredentialFields(
+      std::string_view content_type,
+      std::string body);
 
  private:
   // Writes the records, then reports them.
@@ -204,6 +236,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WarcExchangeRecorder {
   int status_code_ = 0;
   std::string mime_type_;
   ExchangeRecordedCallback on_recorded_;
+  std::string browsing_context_;
   std::string protocol_;
   std::string ip_address_;
   std::string truncated_reason_;
@@ -211,6 +244,9 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WarcExchangeRecorder {
   // The reconstructed request block: request line plus header lines.
   std::string request_block_;
   bool has_request_headers_ = false;
+  // The request's Content-Type, and the body written after its headers.
+  std::string request_content_type_;
+  std::string request_body_;
 
   // The response header block, in HTTP/1.1 wire form.
   std::string response_head_;
@@ -270,9 +306,10 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WarcRecorder {
 
   ~WarcRecorder();
 
-  // Returns a recorder for one exchange. `browsing_context` is the serialized
-  // top-level origin the request belongs to, or empty for a request no page is
-  // responsible for -- the browser's own background traffic.
+  // Returns a recorder for one exchange, or null while recording is paused.
+  // `browsing_context` is the serialized top-level origin the request belongs
+  // to, or empty for a request no page is responsible for -- the browser's own
+  // background traffic.
   //
   // Each distinct context gets a warcinfo record of its own, which is how the
   // format groups records inside one file. WARC 1.1 makes WARC-Warcinfo-ID
@@ -340,10 +377,23 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WarcRecorder {
       uint64_t max_file_bytes,
       base::RepeatingCallback<void(NextFileCallback)> request_next_file);
 
+  // Pauses recording, or resumes it. While paused, nothing begun is recorded:
+  // CreateExchangeRecorder() hands out no recorder, and no range is claimed
+  // for completion. What began before -- an exchange already recording, a
+  // completion already claimed -- is still written once it finishes, since
+  // cutting it off would leave the archive with half of it. The archive stays
+  // open throughout; resuming carries on in the same file.
+  //
+  // For a person archiving a tab who wants what comes next kept out of the
+  // archive for a while -- a sign-in, a page that is nobody else's business
+  // -- without ending the capture.
+  void SetPaused(bool paused);
+  bool paused() const { return paused_; }
+
   // Whether a complete copy of `url` still needs fetching for this capture,
-  // claiming it if so. A page asks for dozens of ranges of one file and the
-  // archive needs it whole only once; asking the capture rather than whoever
-  // fetches means two captures each get their own copy.
+  // claiming it if so. Never while paused. A page asks for dozens of ranges of
+  // one file and the archive needs it whole only once; asking the capture
+  // rather than whoever fetches means two captures each get their own copy.
   bool ClaimRangeCompletion(const GURL& url);
 
   // Tells `exchange_recorded` about every exchange recorded from now on --
@@ -381,6 +431,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WarcRecorder {
 
   uint64_t max_file_bytes_ = 0;
   base::RepeatingCallback<void(NextFileCallback)> request_next_file_;
+
+  bool paused_ = false;
 
   // Set while a request for the next file is outstanding. Without it the
   // threshold would be crossed on every exchange until the answer arrived, and

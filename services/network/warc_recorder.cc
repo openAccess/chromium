@@ -10,12 +10,17 @@
 #include "base/check_op.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
 #include "base/logging.h"
+#include "base/strings/escape.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
+#include "base/values.h"
 #include "net/http/http_util.h"
+#include "third_party/zlib/google/compression_utils.h"
 
 namespace network {
 
@@ -145,6 +150,51 @@ bool DeclaresTransferEncoding(std::string_view head) {
   return false;
 }
 
+// The most a gzipped request body is inflated to, to look for credentials in.
+constexpr uint32_t kMaxInflatedRequestBody = 8 * 1024 * 1024;
+
+// Whether a field of a request body is named for a credential: a password, a
+// PIN, a one-time code, a secret. Whole words for the short names, which are
+// parts of too many others; anywhere in the name for the long ones.
+bool NamesCredential(std::string_view field_name) {
+  const std::string name = base::ToLowerASCII(field_name);
+  for (std::string_view part :
+       {"password", "passwd", "passwort", "passcode", "secret", "credential"}) {
+    if (name.find(part) != std::string::npos) {
+      return true;
+    }
+  }
+  for (std::string_view word : base::SplitStringPiece(
+           name, "_-.[] ", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
+    if (word == "pass" || word == "pwd" || word == "pin" || word == "otp" ||
+        word == "totp") {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Replaces, throughout `value`, what is kept under a name NamesCredential()
+// takes for a credential. Whether it replaced anything.
+bool RedactCredentialValues(base::Value& value) {
+  bool redacted = false;
+  if (value.is_dict()) {
+    for (auto [name, item] : value.GetDict()) {
+      if (NamesCredential(name) && !item.is_dict() && !item.is_list()) {
+        item = base::Value(kRedactionMarker);
+        redacted = true;
+      } else {
+        redacted |= RedactCredentialValues(item);
+      }
+    }
+  } else if (value.is_list()) {
+    for (base::Value& item : value.GetList()) {
+      redacted |= RedactCredentialValues(item);
+    }
+  }
+  return redacted;
+}
+
 std::string FindHeader(const net::HttpRawRequestHeaders& headers,
                        std::string_view name) {
   for (const auto& [key, value] : headers.headers()) {
@@ -231,6 +281,92 @@ void WarcExchangeRecorder::SetRequestHeaders(
   request_block_ =
       redact_credentials_ ? RedactCredentialHeaders(block) : std::move(block);
   has_request_headers_ = true;
+  request_content_type_ = FindHeader(headers, "content-type");
+}
+
+void WarcExchangeRecorder::SetRequestBody(std::string body) {
+  if (!redact_credentials_) {
+    request_body_ = std::move(body);
+    return;
+  }
+  request_body_ = RedactCredentialFields(request_content_type_, std::move(body))
+                      .value_or(std::string());
+}
+
+// static
+std::optional<std::string> WarcExchangeRecorder::RedactCredentialFields(
+    std::string_view content_type,
+    std::string body) {
+  // A body the page gzipped -- as YouTube does what it sends its API -- is
+  // read as what it says, and written back compressed if anything in it was
+  // redacted. One too large to inflate safely is not read, and is kept only
+  // if it could not hold a credential anyone would read either.
+  if (body.size() >= 18 && static_cast<unsigned char>(body[0]) == 0x1f &&
+      static_cast<unsigned char>(body[1]) == 0x8b) {
+    const base::span<const uint8_t> bytes = base::as_byte_span(body);
+    std::string inflated;
+    if (compression::GetUncompressedSize(bytes) > kMaxInflatedRequestBody ||
+        !compression::GzipUncompress(bytes, &inflated)) {
+      return std::nullopt;
+    }
+    std::optional<std::string> redacted =
+        RedactCredentialFields(content_type, inflated);
+    if (!redacted) {
+      return std::nullopt;
+    }
+    if (*redacted == inflated) {
+      return body;
+    }
+    std::string recompressed;
+    if (!compression::GzipCompress(base::as_byte_span(*redacted),
+                                   &recompressed)) {
+      return std::nullopt;
+    }
+    return recompressed;
+  }
+  const std::string type = base::ToLowerASCII(base::TrimWhitespaceASCII(
+      content_type.substr(0, content_type.find(';')), base::TRIM_ALL));
+  if (type == "application/x-www-form-urlencoded") {
+    std::vector<std::string> fields;
+    bool redacted = false;
+    for (std::string_view field : base::SplitStringPiece(
+             body, "&", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL)) {
+      const size_t equals = field.find('=');
+      const std::string_view name = field.substr(0, equals);
+      if (equals != std::string_view::npos &&
+          NamesCredential(base::UnescapeURLComponent(
+              name, base::UnescapeRule::REPLACE_PLUS_WITH_SPACE |
+                        base::UnescapeRule::PATH_SEPARATORS |
+                        base::UnescapeRule::
+                            URL_SPECIAL_CHARS_EXCEPT_PATH_SEPARATORS))) {
+        fields.push_back(base::StrCat({name, "=", kRedactionMarker}));
+        redacted = true;
+      } else {
+        fields.emplace_back(field);
+      }
+    }
+    return redacted ? base::JoinString(fields, "&") : std::move(body);
+  }
+  if (type == "application/json" || type.ends_with("+json") ||
+      type == "text/plain") {
+    // A JSON body under any of the types it is sent as; one that does not
+    // parse is not JSON, and has no fields to name.
+    std::optional<base::Value> json =
+        base::JSONReader::Read(body, base::JSON_PARSE_RFC);
+    if (!json || !RedactCredentialValues(*json)) {
+      return body;
+    }
+    return base::WriteJson(*json).value_or(std::string());
+  }
+  if (type.starts_with("multipart/")) {
+    for (std::string_view name :
+         {"password", "passwd", "passcode", "secret", "credential"}) {
+      if (base::ToLowerASCII(body).find(name) != std::string::npos) {
+        return std::nullopt;
+      }
+    }
+  }
+  return body;
 }
 
 void WarcExchangeRecorder::SetResponseHeaders(
@@ -352,9 +488,10 @@ void WarcExchangeRecorder::Finish() {
   EmitRecords();
 }
 
-void WarcExchangeRecorder::SetOnRecorded(
-    ExchangeRecordedCallback on_recorded) {
+void WarcExchangeRecorder::SetOnRecorded(ExchangeRecordedCallback on_recorded,
+                                         const std::string& browsing_context) {
   on_recorded_ = std::move(on_recorded);
+  browsing_context_ = browsing_context;
 }
 
 void WarcExchangeRecorder::EmitRecords() {
@@ -369,6 +506,7 @@ void WarcExchangeRecorder::EmitRecords() {
   summary.body_bytes = spill_ ? spill_->size() : body_.size();
   summary.truncated = !truncated_reason_.empty();
   summary.time = date_;
+  summary.browsing_context = browsing_context_;
 
   if (WriteRecords() && on_recorded_) {
     on_recorded_.Run(summary);
@@ -403,12 +541,11 @@ bool WarcExchangeRecorder::WriteRecords() {
     header.record_id = warc::GenerateRecordId();
     request_id = header.record_id;
 
-    const std::vector<uint8_t> block(request_block_.begin(),
-                                     request_block_.end());
-    // Request bodies are not captured yet, so the block is headers only and has
-    // no distinct payload to digest.
-    writer_->AddRecord(warc::SerializeRecord(header, block, block.size(),
-                                             warc::DigestAlgorithm::kSha1));
+    std::vector<uint8_t> block(request_block_.begin(), request_block_.end());
+    // The body, where the request had one, is the record's payload.
+    block.insert(block.end(), request_body_.begin(), request_body_.end());
+    writer_->AddRecord(warc::SerializeRecord(
+        header, block, request_block_.size(), warc::DigestAlgorithm::kSha1));
   }
 
   if (has_response_headers_) {
@@ -527,11 +664,14 @@ void WarcRecorder::OnNextFile(base::File file, const std::string& filename) {
 
 std::unique_ptr<WarcExchangeRecorder> WarcRecorder::CreateExchangeRecorder(
     const std::string& browsing_context) {
+  if (paused_) {
+    return nullptr;
+  }
   MaybeRotate();
   auto recorder = std::make_unique<WarcExchangeRecorder>(
       writer_weak_factory_.GetWeakPtr(), limits_.max_body_bytes,
       WarcinfoResolver(browsing_context), redact_credentials_);
-  recorder->SetOnRecorded(exchange_recorded_);
+  recorder->SetOnRecorded(exchange_recorded_, browsing_context);
   return recorder;
 }
 
@@ -541,7 +681,7 @@ std::unique_ptr<WarcExchangeRecorder> WarcRecorder::CreateCompletionRecorder(
   auto recorder = std::make_unique<WarcExchangeRecorder>(
       writer_weak_factory_.GetWeakPtr(), limits_.max_body_bytes,
       WarcinfoResolver(browsing_context), redact_credentials_);
-  recorder->SetOnRecorded(exchange_recorded_);
+  recorder->SetOnRecorded(exchange_recorded_, browsing_context);
   recorder->EnableBodySpilling(
       // A WeakPtr cannot bind to a method that returns a value, and an
       // exchange recorder may outlive the session recorder.
@@ -561,7 +701,16 @@ void WarcRecorder::SetExchangeRecordedCallback(
   exchange_recorded_ = std::move(exchange_recorded);
 }
 
+void WarcRecorder::SetPaused(bool paused) {
+  paused_ = paused;
+}
+
 bool WarcRecorder::ClaimRangeCompletion(const GURL& url) {
+  // Not claimed, so that the ranges asked for once recording resumes can still
+  // have the whole fetched.
+  if (paused_) {
+    return false;
+  }
   return range_completions_.insert(url).second;
 }
 

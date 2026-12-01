@@ -195,6 +195,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
                         StartWarcCaptureCallback callback) override;
   void StopWarcCapture(const base::UnguessableToken& capture_id,
                        StopWarcCaptureCallback callback) override;
+  void SetWarcCapturePaused(const base::UnguessableToken& capture_id,
+                            bool paused) override;
   void CreateNetworkContext(
       mojo::PendingReceiver<mojom::NetworkContext> receiver,
       mojom::NetworkContextParamsPtr params) override;

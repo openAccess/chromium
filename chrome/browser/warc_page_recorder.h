@@ -6,10 +6,12 @@
 #define CHROME_BROWSER_WARC_PAGE_RECORDER_H_
 
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 
 #include "base/files/file_path.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/time/time.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
@@ -27,6 +29,10 @@
 // One of these is attached per tab. Under --warc-output each appends to the one
 // file the session's capture shares; a tab archived on its own (see
 // WarcTabCapture) writes to its own capture's instead.
+namespace base {
+class SequencedTaskRunner;
+}  // namespace base
+
 class WarcPageRecorder : public content::WebContentsObserver,
                          public content::WebContentsUserData<WarcPageRecorder> {
  public:
@@ -44,6 +50,17 @@ class WarcPageRecorder : public content::WebContentsObserver,
   // written first, to wherever it was headed: it was loaded under that
   // capture.
   void SetCaptureDirectory(const base::FilePath& directory);
+
+  // Lists no pages while `paused`, as while the tab's own capture is paused:
+  // what they load is not in the archive, so the list would point at nothing.
+  // The page waiting for its title was loaded before, and is written first.
+  void SetPaused(bool paused);
+
+  // The sequence page lists are written on. A task posted to it runs after
+  // every page already handed to it is written, which is how whatever reads a
+  // finished capture's list -- packaging it -- knows the list is complete.
+  // Blocks shutdown, as the writes themselves do.
+  static scoped_refptr<base::SequencedTaskRunner> FileSequence();
 
   // Page lists are written on one sequence for the life of the process. A test
   // gets a thread pool of its own, and the sequence made in an earlier test's
@@ -84,6 +101,13 @@ class WarcPageRecorder : public content::WebContentsObserver,
     std::string id;
     int entry_id;
     std::u16string title;
+    // Reached within the document. Such a page stops loading as soon as its
+    // address changes, before the site has given it its title, so it waits
+    // for the next page, or the end of the capture, to be written.
+    bool same_document = false;
+    // And the document it was reached within, which a replay loads to reach
+    // it as the capture did.
+    GURL document;
   };
   std::optional<PendingPage> pending_;
 
@@ -93,6 +117,19 @@ class WarcPageRecorder : public content::WebContentsObserver,
 
   // The capture of this tab alone, if it has one. Empty means the session's.
   base::FilePath capture_directory_;
+
+  bool paused_ = false;
+
+  // The address, without its fragment, of the page the tab is on: what a
+  // same-document navigation has to change to reach another page.
+  GURL current_address_;
+
+  // The address of the document the tab shows: where it last loaded one.
+  GURL document_address_;
+
+  // The addresses listed in the current capture's page list, each once: a
+  // page gone back to is the page already listed.
+  std::set<GURL> listed_;
 
   WEB_CONTENTS_USER_DATA_KEY_DECL();
 };

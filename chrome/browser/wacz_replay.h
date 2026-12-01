@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "base/files/file_path.h"
 #include "base/time/time.h"
 #include "chrome/browser/wacz_replay/replay_partition.h"
 #include "content/public/browser/storage_partition_config.h"
@@ -33,8 +34,9 @@ class RenderProcessHost;
 
 namespace wacz_replay {
 
-// Whether this browser was started to replay an archive rather than to browse
-// the web: --wacz-replay=<path to a .wacz>.
+// Whether this browser was started to replay an archive: --wacz-replay=<path
+// to a .wacz>. An archive can also be opened once the browser is running (see
+// OpenArchive()), each tab replaying the archive it was opened on.
 //
 // This answers where the archive comes from, not who is allowed to read it.
 // What a request is answered from is decided by the storage partition it comes
@@ -164,6 +166,17 @@ void AddVisitThrottle(content::NavigationThrottleRegistry& registry);
 // Reading the page list means reading the container, which blocks, so the tabs
 // appear a moment after the window does, and `browser` may be gone by then.
 void OpenReplayTabs(BrowserWindowInterface* browser, std::vector<GURL> urls);
+
+// Opens the archive at `path` in a new replay tab of `browser`, on the first
+// page of its page list, beside whatever the browser is already showing or
+// replaying. The tab, and whatever it opens, replays that archive and no
+// other. An archive that cannot be replayed, or names no page to land on, is
+// said to be so rather than opening nothing.
+void OpenArchive(BrowserWindowInterface* browser, const base::FilePath& path);
+
+// Has the archive side panel's "Open web archive..." open archives with
+// OpenArchive(). Called once, when the browser starts.
+void InstallArchiveOpener();
 
 // Fills `receiver` with a factory serving the archive to `frame` -- or to the
 // worker `render_process_id` hosts, if `frame` is null -- at the moment of the

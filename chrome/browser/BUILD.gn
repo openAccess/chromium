@@ -1000,10 +1000,18 @@ source_set("process_singleton_internal") {
 # a capture can use it: they cannot depend on :core, which depends on them.
 source_set("warc_capture") {
   sources = [
+    "tab_page_log.cc",
+    "tab_page_log.h",
     "warc_page_recorder.cc",
     "warc_page_recorder.h",
+    "warc_page_scroller.cc",
+    "warc_page_scroller.h",
+    "warc_signins.cc",
+    "warc_signins.h",
     "warc_tab_capture.cc",
     "warc_tab_capture.h",
+    "warc_url_list.cc",
+    "warc_url_list.h",
   ]
   public_deps = [
     "//base",
@@ -1013,8 +1021,14 @@ source_set("warc_capture") {
     "//url",
   ]
   deps = [
+    "//base:i18n",
     "//chrome/browser/profiles:profile",
+    "//chrome/common",
     "//chrome/common:constants",
+    "//components/keep_alive_registry",
+    "//components/version_info",
+    "//components/warc:package",
+    "//net",
     "//services/network/public/cpp",
     "//ui/base",
   ]
@@ -1062,6 +1076,8 @@ source_set("core") {
     "universal_web_contents_observers.cc",
     "wacz_replay.cc",
     "wacz_replay.h",
+    "warc_session_packager.cc",
+    "warc_session_packager.h",
   ]
 
   configs += [ "//build/config:precompiled_headers" ]
@@ -1254,6 +1270,7 @@ source_set("core") {
     "//chrome/browser/ttc/core",
     "//chrome/browser/ttc/core:buildflags",
     "//chrome/browser/ttc/core:features",
+    "//chrome/browser/ui:simple_message_box_headers",
     "//chrome/browser/ui:ui_features",
     "//chrome/browser/ui/actions",
     "//chrome/browser/ui/blocked_content",
@@ -1310,6 +1327,7 @@ source_set("core") {
     "//chrome/browser/vr",
     "//chrome/browser/vr:chrome_xr_integration_client",
     "//chrome/browser/wacz_replay:log",
+    "//chrome/browser/wacz_replay:opener",
     "//chrome/browser/wacz_replay:partition",
     "//chrome/browser/webapps",
     "//chrome/browser/webauthn",
@@ -1461,6 +1479,7 @@ source_set("core") {
     "//components/variations/service",
     "//components/visited_url_ranking/public",
     "//components/wallet/core/common:features",
+    "//components/warc:package",
     "//components/warc:replay",
     "//components/web_distiller/content/browser",
     "//components/web_distiller/content/common/mojom",
@@ -5024,9 +5043,11 @@ source_set("test_support") {
 source_set("warc_unit_tests") {
   testonly = true
   sources = [
+    "tab_page_log_unittest.cc",
     "wacz_replay_unittest.cc",
     "warc_page_recorder_unittest.cc",
     "warc_tab_capture_unittest.cc",
+    "warc_url_list_unittest.cc",
   ]
   deps = [
     ":browser",
@@ -5046,6 +5067,7 @@ source_set("warc_unit_tests") {
     "//services/network/public/mojom",
     "//testing/gtest",
     "//third_party/blink/public/common",
+    "//ui/base",
     "//url",
   ]
 }

@@ -6,9 +6,13 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 
+#include "base/base64.h"
+#include "base/strings/strcat.h"
 #include "components/warc/surt.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/zlib/google/compression_utils.h"
 #include "url/gurl.h"
 
 namespace warc {
@@ -111,6 +115,38 @@ TEST(RequestKeyTest, ABodyNotKnownIsLeftOut) {
   EXPECT_EQ(
       "org,example)/upload?__wb_method=post",
       Key("POST", "https://example.org/upload", "image/png", std::nullopt));
+}
+
+// YouTube gzips what it asks its API with; the key is what it says, so that
+// a request for one video is not taken for a request for another.
+TEST(RequestKeyTest, AGzippedBodyIsKeyedByWhatItSays) {
+  std::string gzipped;
+  ASSERT_TRUE(compression::GzipCompress(
+      base::as_byte_span(std::string_view(R"({"videoId":"abc"})")), &gzipped));
+  const GURL url("https://www.youtube.com/youtubei/v1/get_watch");
+  EXPECT_EQ(RequestKey(url, "POST", "application/json",
+                       std::string(R"({"videoId":"abc"})")),
+            RequestKey(url, "POST", "application/json", gzipped));
+  EXPECT_NE(
+      std::string::npos,
+      RequestKey(url, "POST", "application/json", gzipped).find("videoid=abc"));
+}
+
+// YouTube's request for its video is protobuf: each leaf is a field, named by
+// the path of field numbers to it.
+TEST(RequestKeyTest, AProtobufBodyIsReadFieldByField) {
+  // { 1: { 28: 5255, 38: { 4: { 1: 249 } } } }
+  const std::string bytes(
+      "\x0a\x0c\xe0\x01\x87\x29\xb2\x02\x05\x22\x03\x08\xf9\x01", 14);
+  std::vector<std::string> fields =
+      BodyFields(base::StrCat({"__wb_post_data=", base::Base64Encode(bytes)}));
+  EXPECT_EQ((std::vector<std::string>{"1.28=5255", "1.38.4.1=249"}), fields);
+
+  // Bytes that are not protobuf are the one field they are.
+  EXPECT_EQ((std::vector<std::string>{"__wb_post_data=AAAA"}),
+            BodyFields("__wb_post_data=AAAA"));
+  EXPECT_EQ((std::vector<std::string>{"videoId=abc", "q=x"}),
+            BodyFields("videoId=abc&q=x"));
 }
 
 }  // namespace

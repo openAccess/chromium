@@ -82,6 +82,8 @@
 #include "chrome/browser/ui/webui/chrome_web_ui_configs.h"
 #include "chrome/browser/ui/webui/chrome_web_ui_controller_factory.h"
 #include "chrome/browser/updater/updater.h"
+#include "chrome/browser/wacz_replay.h"
+#include "chrome/browser/warc_session_packager.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/chrome_result_codes.h"
@@ -1765,6 +1767,9 @@ void ChromeBrowserMainParts::PostBrowserStart() {
   }
 
   browser_process_->browser_policy_connector()->OnBrowserStarted();
+
+  WarcSessionPackager::MaybeStart();
+  wacz_replay::InstallArchiveOpener();
 
 #if BUILDFLAG(ENABLE_PROCESS_SINGLETON)
   // Allow ProcessSingleton to process messages.

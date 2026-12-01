@@ -8,11 +8,14 @@
 #include <array>
 #include <initializer_list>
 #include <memory>
+#include <set>
+#include <tuple>
 #include <utility>
 
 #include "base/functional/function_ref.h"
 #include "base/json/json_reader.h"
 #include "base/logging.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
@@ -111,6 +114,12 @@ std::vector<PageEntry> ReadPages(WaczReader& reader) {
     }
     if (const std::string* title = object->FindString("title")) {
       page.title = *title;
+    }
+    if (const std::string* document = object->FindString("documentUrl")) {
+      page.document_url = *document;
+    }
+    if (const std::string* scheme = object->FindString("colorScheme")) {
+      page.color_scheme = *scheme;
     }
     pages.push_back(std::move(page));
   }
@@ -258,31 +267,65 @@ bool DecodeBodyForReplay(ArchivedResponse& response) {
   return true;
 }
 
+// The headers a stored HTTP message begins with, ready to replay; null when
+// the block holds no HTTP message. `*body_offset` is where its body begins.
+//
+// A response's block is the message as it arrived, so the blank line ending
+// the headers is always there. A revisit's holds the headers alone, and a
+// writer may stop at the last of them; `head_only` takes the whole of such a
+// block as the headers.
+scoped_refptr<net::HttpResponseHeaders> ParseStoredHead(
+    base::span<const uint8_t> block,
+    bool head_only,
+    size_t* body_offset) {
+  const std::string_view text = AsStringView(block);
+  size_t header_end = text.find("\r\n\r\n");
+  if (header_end == std::string_view::npos) {
+    if (!head_only) {
+      return nullptr;
+    }
+    header_end = text.size();
+  }
+
+  const size_t body_start = std::min(header_end + 4, text.size());
+  auto headers = base::MakeRefCounted<net::HttpResponseHeaders>(
+      net::HttpUtil::AssembleRawHeaders(text.substr(0, body_start)));
+  if (headers->response_code() == 0) {
+    return nullptr;
+  }
+  RemoveHeadersUnsafeForReplay(*headers);
+  if (body_offset) {
+    *body_offset = body_start;
+  }
+  return headers;
+}
+
 // Splits the stored HTTP message into its header block and its body. A
 // response record holds the message exactly as it arrived, which is why an
 // archive can be replayed at all -- and why this is a parse of the wire
 // format rather than a reconstruction from parts.
 std::optional<ArchivedResponse> ParseStoredResponse(
     base::span<const uint8_t> block) {
-  const std::string_view text = AsStringView(block);
-  const size_t header_end = text.find("\r\n\r\n");
-  if (header_end == std::string_view::npos) {
-    return std::nullopt;
-  }
-
+  size_t body_offset = 0;
   ArchivedResponse response;
-  response.headers = base::MakeRefCounted<net::HttpResponseHeaders>(
-      net::HttpUtil::AssembleRawHeaders(text.substr(0, header_end + 4)));
-  if (response.headers->response_code() == 0) {
+  response.headers = ParseStoredHead(block, /*head_only=*/false, &body_offset);
+  if (!response.headers) {
     return std::nullopt;
   }
-  RemoveHeadersUnsafeForReplay(*response.headers);
-  const base::span<const uint8_t> body = block.subspan(header_end + 4);
+  const base::span<const uint8_t> body = block.subspan(body_offset);
   response.body.assign(body.begin(), body.end());
   if (!DecodeBodyForReplay(response)) {
     return std::nullopt;
   }
   return response;
+}
+
+// A digest without the algorithm's label. Indexers differ on keeping it --
+// "sha1:AB..." or "AB..." -- and two digests by different algorithms never
+// agree on what is left anyway.
+std::string_view DigestValue(std::string_view digest) {
+  const size_t colon = digest.rfind(':');
+  return colon == std::string_view::npos ? digest : digest.substr(colon + 1);
 }
 
 // Which captures a lookup may choose among.
@@ -411,6 +454,43 @@ std::string WaczCollection::LandingMoment(const GURL& url) const {
   return first ? first->timestamp : std::string();
 }
 
+std::vector<PageEntry> WaczCollection::PagesWithDocuments() const {
+  std::vector<PageEntry> pages = pages_;
+  // A list that says so for any page says so for every page it applies to.
+  if (std::ranges::any_of(pages, [](const PageEntry& page) {
+        return !page.document_url.empty();
+      })) {
+    return pages;
+  }
+  // Seconds between a page being reached and its document being fetched: a
+  // document loaded is fetched as the page is reached, and one fetched on its
+  // own (see WarcTabCapture::kDocumentFetchDelay) two seconds after.
+  constexpr base::TimeDelta kFetchedOnItsOwn = base::Seconds(2);
+  std::map<std::string, std::string> last_loaded_by_origin;
+  for (PageEntry& page : pages) {
+    const GURL url(page.url);
+    const base::Time reached =
+        ParseIndexTimestamp(ToIndexTimestamp(page.timestamp));
+    const auto is_document = [&](const CdxjEntry& capture) {
+      return capture.url == page.url && capture.mime == "text/html" &&
+             capture.status.size() == 3 && capture.status[0] == '2';
+    };
+    const CdxjEntry* document = FindNearestCapture(
+        index_, ToSurt(url), ToIndexTimestamp(page.timestamp), is_document);
+    const std::string origin = url.DeprecatedGetOriginAsURL().spec();
+    const bool fetched_on_its_own =
+        document && !reached.is_null() &&
+        ParseIndexTimestamp(document->timestamp) - reached >= kFetchedOnItsOwn;
+    const auto loaded = last_loaded_by_origin.find(origin);
+    if (fetched_on_its_own && loaded != last_loaded_by_origin.end()) {
+      page.document_url = loaded->second;
+    } else {
+      last_loaded_by_origin[origin] = page.url;
+    }
+  }
+  return pages;
+}
+
 std::optional<ArchivedResponse> WaczCollection::Lookup(
     const GURL& url,
     std::string_view timestamp) {
@@ -480,6 +560,22 @@ std::optional<ArchivedResponse> WaczCollection::Lookup(
     return find(accept);
   };
 
+  // A body the key holds only the start of leaves captures that differ past
+  // the cut under the one key -- YouTube asks for every video at one URL, and
+  // names the video four thousand characters into what it sends. Of those,
+  // the capture whose whole body agrees most with the request's.
+  //
+  // A stream that has had all the capture had answers nothing more -- not
+  // the last again, which a player asks for again at once, and again.
+  bool stream_ended = false;
+  if (const CdxjEntry* entry = FindByBody(request, keys.front(), moment,
+                                          /*only_if_cut=*/true, stream_ended)) {
+    return Read(*entry);
+  }
+  if (stream_ended) {
+    return std::nullopt;
+  }
+
   for (const std::string& key : keys) {
     const auto nearest = [&](Accept accept) {
       return FindNearestCapture(index_, key, moment, accept);
@@ -490,6 +586,15 @@ std::optional<ArchivedResponse> WaczCollection::Lookup(
         return Read(*entry);
       }
     }
+  }
+  // A POST or PUT whose body nothing was filed under: the capture whose body
+  // agrees with it most, field by field.
+  if (const CdxjEntry* entry = FindByBody(
+          request, keys.front(), moment, /*only_if_cut=*/false, stream_ended)) {
+    return Read(*entry);
+  }
+  if (stream_ended) {
+    return std::nullopt;
   }
   // Only once nothing was filed under the request's own words: what came
   // nearest, for a request any such capture may answer, and for one that
@@ -502,6 +607,21 @@ std::optional<ArchivedResponse> WaczCollection::Lookup(
     };
     for (Accept accept : {Accept(whole), Accept(any)}) {
       if (const CdxjEntry* entry = let_in_first(closest, accept)) {
+        return Read(*entry);
+      }
+    }
+  }
+  // Last, for a page or a frame, the capture of the address it added to (see
+  // FindCaptureWithFewerParameters()) -- one the site answered with a page.
+  // Never a redirect, which could send it on to the address it asked for,
+  // and round again.
+  if (!request.accept_closest) {
+    const auto a_page = [](const CdxjEntry& capture) {
+      return capture.status.size() == 3 && capture.status[0] == '2';
+    };
+    for (const std::string& key : keys) {
+      if (const CdxjEntry* entry =
+              FindCaptureWithFewerParameters(index_, key, moment, a_page)) {
         return Read(*entry);
       }
     }
@@ -581,7 +701,396 @@ MissExplanation WaczCollection::ExplainMiss(const ReplayRequest& request,
   return miss;
 }
 
+namespace {
+
+// The fields of `url`'s query, each as "?name=value": compared beside a body's,
+// and apart from them.
+void AddQueryFields(const GURL& url, std::vector<std::string>& fields) {
+  for (std::string_view field :
+       base::SplitStringPiece(url.query(), "&", base::KEEP_WHITESPACE,
+                              base::SPLIT_WANT_NONEMPTY)) {
+    fields.push_back(base::StrCat({"?", field}));
+  }
+}
+
+void SortUnique(std::vector<std::string>& fields) {
+  std::ranges::sort(fields);
+  fields.erase(std::unique(fields.begin(), fields.end()), fields.end());
+}
+
+// `url`'s query, as name and value, sorted.
+std::vector<std::pair<std::string, std::string>> QueryOf(const GURL& url) {
+  std::vector<std::pair<std::string, std::string>> query;
+  for (std::string_view field :
+       base::SplitStringPiece(url.query(), "&", base::KEEP_WHITESPACE,
+                              base::SPLIT_WANT_NONEMPTY)) {
+    const size_t equals = field.find('=');
+    query.emplace_back(field.substr(0, equals),
+                       equals == std::string_view::npos
+                           ? std::string()
+                           : std::string(field.substr(equals + 1)));
+  }
+  std::ranges::sort(query);
+  return query;
+}
+
+bool IsCount(std::string_view value) {
+  return !value.empty() && value.size() <= 12 &&
+         std::ranges::all_of(value, base::IsAsciiDigit<char>);
+}
+
+using Query = std::vector<std::pair<std::string, std::string>>;
+
+// The name of the one parameter `asked` and `captured` differ in, setting
+// aside those in `made_up`, if both give it a count: a request counted. Empty
+// otherwise.
+std::string CountedBy(const Query& asked,
+                      const Query& captured,
+                      const std::set<std::string>& made_up) {
+  const auto kept = [&](const Query& query) {
+    Query out;
+    for (const auto& field : query) {
+      if (!made_up.contains(field.first)) {
+        out.push_back(field);
+      }
+    }
+    return out;
+  };
+  const Query a = kept(asked);
+  const Query b = kept(captured);
+  if (a.size() != b.size()) {
+    return std::string();
+  }
+  std::string counted;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (a[i] == b[i]) {
+      continue;
+    }
+    if (a[i].first != b[i].first || !counted.empty() || !IsCount(a[i].second) ||
+        !IsCount(b[i].second)) {
+      return std::string();
+    }
+    counted = a[i].first;
+  }
+  return counted;
+}
+
+}  // namespace
+
+const CdxjEntry* WaczCollection::NextInStream(
+    const ReplayRequest& request,
+    std::string_view key,
+    const std::vector<const CdxjEntry*>& candidates,
+    bool& is_stream) {
+  is_stream = false;
+  const Query asked = QueryOf(request.url);
+  std::vector<Query> captured;
+  for (const CdxjEntry* capture : candidates) {
+    captured.push_back(QueryOf(GURL(capture->url)));
+  }
+  // What the player made up for this visit, and the capture's player for
+  // its own: a parameter every capture gives, but none the value the request
+  // gives -- YouTube's "cpn", a number for each playback.
+  std::set<std::string> made_up;
+  for (const auto& [name, value] : asked) {
+    bool everywhere = true;
+    bool seen = false;
+    for (const Query& query : captured) {
+      const auto it = std::ranges::find_if(
+          query, [&](const auto& field) { return field.first == name; });
+      if (it == query.end()) {
+        everywhere = false;
+        break;
+      }
+      seen |= it->second == value;
+    }
+    if (everywhere && !seen && !IsCount(value)) {
+      made_up.insert(name);
+    }
+  }
+  std::string counted;
+  std::vector<const CdxjEntry*> stream;
+  for (size_t i = 0; i < candidates.size(); ++i) {
+    const CdxjEntry* capture = candidates[i];
+    const std::string by = CountedBy(asked, captured[i], made_up);
+    if (!by.empty() && (counted.empty() || by == counted)) {
+      counted = by;
+      stream.push_back(capture);
+    }
+  }
+  // A count with one capture is no stream to follow.
+  if (stream.size() < 2) {
+    return nullptr;
+  }
+  is_stream = true;
+  // In the order the capture made them: by when, and within a second by
+  // where they were written.
+  std::ranges::sort(stream, [](const CdxjEntry* a, const CdxjEntry* b) {
+    return std::tie(a->timestamp, a->filename, a->offset) <
+           std::tie(b->timestamp, b->filename, b->offset);
+  });
+
+  // Named for the path and the address without its count.
+  std::string identity = std::string(key.substr(0, key.find('?')));
+  int64_t count = -1;
+  for (const auto& [name, value] : asked) {
+    if (name == counted) {
+      base::StringToInt64(value, &count);
+    } else if (!made_up.contains(name)) {
+      base::StrAppend(&identity, {"&", name, "=", value});
+    }
+  }
+  StreamPosition& position = streams_[identity];
+  // Counted from lower than last time: a player begun again -- the page
+  // opened again -- and the stream from its start.
+  if (count <= position.last_count) {
+    position.next = 0;
+  }
+  position.last_count = count;
+  if (position.next >= stream.size()) {
+    return nullptr;
+  }
+  return stream[position.next++];
+}
+
+const std::vector<std::string>& WaczCollection::CapturedFields(
+    const CdxjEntry& capture) {
+  auto [it, inserted] = captured_fields_.try_emplace(&capture);
+  if (inserted) {
+    it->second = BodyFields(capture.request_body_full.empty()
+                                ? capture.request_body
+                                : capture.request_body_full);
+    AddQueryFields(GURL(capture.url), it->second);
+    SortUnique(it->second);
+  }
+  return it->second;
+}
+
+const CdxjEntry* WaczCollection::FindByBody(const ReplayRequest& request,
+                                            std::string_view key,
+                                            std::string_view moment,
+                                            bool only_if_cut,
+                                            bool& stream_ended) {
+  stream_ended = false;
+  if (!request.body || (request.method != "POST" && request.method != "PUT")) {
+    return nullptr;
+  }
+  const std::string whole =
+      FullRequestBodyQuery(request.content_type, *request.body);
+  if (whole.empty() ||
+      (only_if_cut &&
+       whole.size() <=
+           RequestBodyQuery(request.content_type, *request.body).size())) {
+    return nullptr;
+  }
+
+  // Every capture of the path by the method, not only those filed under the
+  // key: what a page sends differs in more than what it asks for, and the
+  // start of it, all the key holds, may differ too.
+  const std::string method = KeyMethod(key);
+  std::vector<const CdxjEntry*> candidates;
+  ForEachCaptureOfPath(index_, key, [&](const CdxjEntry& capture) {
+    if ((!capture.request_body.empty() || !capture.request_body_full.empty()) &&
+        capture.status != "206" && KeyMethod(capture.key) == method) {
+      candidates.push_back(&capture);
+    }
+  });
+  if (candidates.empty()) {
+    return nullptr;
+  }
+  bool is_stream = false;
+  const CdxjEntry* next = NextInStream(request, key, candidates, is_stream);
+  if (is_stream) {
+    stream_ended = !next;
+    return next;
+  }
+
+  // Each field the request sent counts for a capture that sent it too, the
+  // more the fewer captures sent it: a field every capture shares tells none
+  // of them apart, and one a single capture shares -- the video asked for,
+  // the point the player had buffered to -- tells it from the rest.
+  std::vector<std::string> asked = BodyFields(whole);
+  AddQueryFields(request.url, asked);
+  SortUnique(asked);
+  std::map<std::string_view, int> sharing;
+  for (const CdxjEntry* capture : candidates) {
+    for (const std::string& field : CapturedFields(*capture)) {
+      ++sharing[field];
+    }
+  }
+  const base::Time wanted = ParseIndexTimestamp(moment);
+  const CdxjEntry* best = nullptr;
+  double best_score = 0;
+  base::TimeDelta best_distance;
+  for (const CdxjEntry* capture : candidates) {
+    const std::vector<std::string>& sent = CapturedFields(*capture);
+    double score = 0;
+    for (const std::string& field : asked) {
+      if (std::ranges::binary_search(sent, field)) {
+        score += 1.0 / sharing[field];
+      }
+    }
+    const base::TimeDelta distance =
+        (ParseIndexTimestamp(capture->timestamp) - wanted).magnitude();
+    if (!best || score > best_score ||
+        (score == best_score && distance < best_distance)) {
+      best = capture;
+      best_score = score;
+      best_distance = distance;
+    }
+  }
+  return best;
+}
+
 std::optional<ArchivedResponse> WaczCollection::Read(const CdxjEntry& entry) {
+  std::optional<std::vector<uint8_t>> record_bytes = ReadRecordBytes(entry);
+  if (!record_bytes) {
+    return std::nullopt;
+  }
+  std::optional<ParsedRecord> record = ParseRecord(*record_bytes);
+  if (!record) {
+    return std::nullopt;
+  }
+
+  std::optional<ArchivedResponse> response;
+  const std::string_view type = record->Field("WARC-Type");
+  if (type == "response") {
+    response = ParseStoredResponse(record->block);
+  } else if (type == "revisit") {
+    response = ReadRevisit(entry, *record);
+  }
+  if (response) {
+    response->timestamp = entry.timestamp;
+    response->url = entry.url;
+  }
+  return response;
+}
+
+std::optional<ArchivedResponse> WaczCollection::ReadRevisit(
+    const CdxjEntry& entry,
+    const ParsedRecord& revisit) {
+  const CdxjEntry* original_entry = FindRevisited(entry, revisit);
+  if (!original_entry) {
+    return std::nullopt;
+  }
+  // Only a response: a revisit points at what holds the payload, and one
+  // revisit pointing at another is a record no writer should make.
+  std::optional<std::vector<uint8_t>> original_bytes =
+      ReadRecordBytes(*original_entry);
+  if (!original_bytes) {
+    return std::nullopt;
+  }
+  std::optional<ParsedRecord> original_record = ParseRecord(*original_bytes);
+  if (!original_record || original_record->Field("WARC-Type") != "response") {
+    return std::nullopt;
+  }
+  std::optional<ArchivedResponse> original =
+      ParseStoredResponse(original_record->block);
+  if (!original) {
+    return std::nullopt;
+  }
+
+  // What the site said this time, with what it sent the first. The headers
+  // are the revisit's own -- for another URL they may well differ, in what
+  // they allow a page to do with the body if nothing else -- but the body is
+  // the original's, decoded, so what they said of its encoding and length no
+  // longer holds. A writer that stored the revisit's body as empty says
+  // "Content-Length: 0", and would be believed.
+  //
+  // Except where the revisit holds no HTTP message, or the site answered
+  // "not modified": then the original is the answer, as the browser that
+  // made the capture had it from its cache.
+  scoped_refptr<net::HttpResponseHeaders> headers =
+      ParseStoredHead(revisit.block, /*head_only=*/true, nullptr);
+  if (!headers || headers->response_code() == 304) {
+    return original;
+  }
+  headers->RemoveHeader("Content-Encoding");
+  headers->RemoveHeader("Transfer-Encoding");
+  headers->SetHeader("Content-Length",
+                     base::NumberToString(original->body.size()));
+  if (!headers->HasHeader("Content-Type")) {
+    if (std::optional<std::string> content_type =
+            original->headers->GetNormalizedHeader("Content-Type")) {
+      headers->SetHeader("Content-Type", *content_type);
+    }
+  }
+  original->headers = std::move(headers);
+  return original;
+}
+
+const CdxjEntry* WaczCollection::FindRevisited(
+    const CdxjEntry& entry,
+    const ParsedRecord& revisit) const {
+  // Where the record says the payload was first captured. Without that, the
+  // payload is its own URL's, captured before -- the commoner revisit, a
+  // crawler finding a resource unchanged.
+  const std::string_view target = revisit.Field("WARC-Refers-To-Target-URI");
+  const std::string target_url =
+      target.empty() ? entry.url : std::string(target);
+  const std::string_view date = revisit.Field("WARC-Refers-To-Date");
+  const std::string moment =
+      date.empty() ? entry.timestamp : ToIndexTimestamp(date);
+  const std::string_view digest = entry.digest.empty()
+                                      ? revisit.Field("WARC-Payload-Digest")
+                                      : std::string_view(entry.digest);
+
+  // Any capture holding the payload: a response, never the revisit itself,
+  // whose digest agrees where both are known.
+  const auto holds_payload = [&](const CdxjEntry& capture) {
+    if (capture.filename == entry.filename && capture.offset == entry.offset) {
+      return false;
+    }
+    if (capture.mime == "warc/revisit") {
+      return false;
+    }
+    return digest.empty() || capture.digest.empty() ||
+           DigestValue(capture.digest) == DigestValue(digest);
+  };
+  const auto holds_payload_at_target = [&](const CdxjEntry& capture) {
+    return capture.url == target_url && holds_payload(capture);
+  };
+
+  // A revisit of its own URL is filed under the same key, which for a POST
+  // carries the body; another URL's capture is that URL's as a GET.
+  const std::string key =
+      target_url == entry.url ? entry.key : ToSurt(GURL(target_url));
+  if (!key.empty()) {
+    for (Accept accept :
+         {Accept(holds_payload_at_target), Accept(holds_payload)}) {
+      if (const CdxjEntry* found =
+              FindNearestCapture(index_, key, moment, accept)) {
+        return found;
+      }
+    }
+  }
+
+  // A revisit that names no URL, or one the archive does not hold under it,
+  // may still have its payload elsewhere in the archive: an older crawler
+  // deduplicated across URLs and recorded only the digest. Nothing but the
+  // digest can find that, and only by looking through the whole index.
+  if (digest.empty()) {
+    return nullptr;
+  }
+  const base::Time wanted = ParseIndexTimestamp(moment);
+  const CdxjEntry* nearest = nullptr;
+  base::TimeDelta nearest_distance;
+  for (const CdxjEntry& capture : index_) {
+    if (capture.digest.empty() || !holds_payload(capture)) {
+      continue;
+    }
+    const base::TimeDelta distance =
+        (ParseIndexTimestamp(capture.timestamp) - wanted).magnitude();
+    if (!nearest || distance < nearest_distance) {
+      nearest = &capture;
+      nearest_distance = distance;
+    }
+  }
+  return nearest;
+}
+
+std::optional<std::vector<uint8_t>> WaczCollection::ReadRecordBytes(
+    const CdxjEntry& entry) {
   const auto archive = archives_.find(entry.filename);
   if (archive == archives_.end()) {
     // The index points into an archive the container does not hold, which can
@@ -598,29 +1107,10 @@ std::optional<ArchivedResponse> WaczCollection::Read(const CdxjEntry& entry) {
 
   // A gzipped archive stores each record as a member of its own, so the bytes
   // the index pointed at are that member and nothing else.
-  std::vector<uint8_t> record_bytes;
   if (archive->second->name.ends_with(".gz")) {
-    std::optional<std::vector<uint8_t>> inflated =
-        InflateGzipMember(*stored, nullptr);
-    if (!inflated) {
-      return std::nullopt;
-    }
-    record_bytes = std::move(*inflated);
-  } else {
-    record_bytes = std::move(*stored);
+    return InflateGzipMember(*stored, nullptr);
   }
-
-  std::optional<ParsedRecord> record = ParseRecord(record_bytes);
-  if (!record || record->Field("WARC-Type") != "response") {
-    return std::nullopt;
-  }
-
-  std::optional<ArchivedResponse> response = ParseStoredResponse(record->block);
-  if (response) {
-    response->timestamp = entry.timestamp;
-    response->url = entry.url;
-  }
-  return response;
+  return stored;
 }
 
 }  // namespace warc

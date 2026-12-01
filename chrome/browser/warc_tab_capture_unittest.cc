@@ -4,6 +4,7 @@
 
 #include "chrome/browser/warc_tab_capture.h"
 
+#include "base/strings/string_util.h"
 #include "base/test/scoped_command_line.h"
 #include "base/unguessable_token.h"
 #include "chrome/browser/chrome_content_browser_client.h"
@@ -83,6 +84,32 @@ TEST_F(WarcTabCaptureTest, OnlyACapturePartitionNamesACapture) {
             client.GetWarcCaptureIdForPartition(
                 &profile_,
                 content::StoragePartitionConfig::CreateDefault(&profile_)));
+}
+
+// A name is what the person typed, and becomes a directory and a file: it
+// may not reach outside where captures go, nor hide.
+TEST_F(WarcTabCaptureTest, ANameBecomesAFileNameThatStaysPut) {
+  EXPECT_EQ("Front pages, Tuesday",
+            WarcTabCapture::FileNameForName("  Front pages, Tuesday "));
+  EXPECT_EQ("Élections 2026",
+            WarcTabCapture::FileNameForName("Élections 2026"));
+  const std::string escape =
+      WarcTabCapture::FileNameForName("../../etc/passwd");
+  EXPECT_FALSE(escape.empty());
+  EXPECT_EQ(std::string::npos, escape.find('/'));
+  EXPECT_NE('.', escape.front());
+  EXPECT_EQ("hidden", WarcTabCapture::FileNameForName(".hidden"));
+  EXPECT_EQ("", WarcTabCapture::FileNameForName(" .. "));
+  EXPECT_EQ("", WarcTabCapture::FileNameForName(""));
+
+  // Cut short at a character, not inside one.
+  std::string long_name;
+  for (int i = 0; i < 100; ++i) {
+    long_name += "é";
+  }
+  const std::string cut = WarcTabCapture::FileNameForName(long_name);
+  EXPECT_LE(cut.size(), 120u);
+  EXPECT_TRUE(base::IsStringUTF8(cut));
 }
 
 }  // namespace

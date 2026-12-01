@@ -85,8 +85,6 @@
 #include "chrome/browser/ui/web_applications/web_app_dialog_utils.h"
 #include "chrome/browser/ui/web_applications/web_app_launch_utils.h"
 #include "chrome/browser/ui/web_applications/web_app_tabbed_utils.h"
-#include "chrome/browser/wacz_replay/replay_partition.h"
-#include "chrome/browser/warc_tab_capture.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/commerce/core/commerce_utils.h"
@@ -235,7 +233,6 @@ bool ShouldActivateWindowForContextMenuCommand(
     case TabStripModel::CommandAiModeCreateNewThread:
     case TabStripModel::CommandAiModeUnshare:
     case TabStripModel::CommandToggleFocusGroup:
-    case TabStripModel::CommandToggleWarcCapture:
     case TabStripModel::CommandShowArchivePanel:
       return true;
   }
@@ -3174,11 +3171,6 @@ bool TabStripModel::IsContextMenuCommandEnabled(
       });
     }
 
-    // A replay tab is answered out of an archive; archiving it would start it
-    // over on the web.
-    case CommandToggleWarcCapture:
-      return !wacz_replay::IsReplayTab(context_tab_ptr->GetContents());
-
     case CommandShowArchivePanel:
       return true;
 
@@ -3420,31 +3412,6 @@ void TabStripModel::ExecuteContextMenuCommand(tabs::TabHandle context_tab,
         } else {
           std::move(callback).Run();
         }
-      }
-      break;
-    }
-
-    case CommandToggleWarcCapture: {
-      const bool start = WillContextMenuStartWarcCapture(context_tab);
-      for (tabs::TabHandle tab : GetTabsForCommand(context_tab)) {
-        tabs::TabInterface* tab_ptr = tab.Get();
-        if (!tab_ptr) {
-          continue;
-        }
-        content::WebContents* contents = tab_ptr->GetContents();
-        if (!start) {
-          WarcTabCapture::Stop(contents);
-          continue;
-        }
-        if (WarcTabCapture::IsCapturing(contents) ||
-            wacz_replay::IsReplayTab(contents)) {
-          continue;
-        }
-        // Archived from an empty state, a tab is replaced where it stands by
-        // one that has none; the tab's place, pin and group are kept, and
-        // so are the indices of the others.
-        DiscardWebContents(contents,
-                           WarcTabCapture::StartInEmptyState(contents));
       }
       break;
     }
@@ -4022,19 +3989,6 @@ void TabStripModel::ExecuteCloseTabsCommand(
 
 bool TabStripModel::WillContextMenuMuteSites(tabs::TabHandle context_tab) {
   return !AreAllSitesMuted(GetTabsForCommand(context_tab));
-}
-
-bool TabStripModel::WillContextMenuStartWarcCapture(
-    tabs::TabHandle context_tab) {
-  // Like pinning: if every selected tab is being archived, the command stops
-  // them all; otherwise it starts the ones that are not.
-  for (tabs::TabHandle tab : GetTabsForCommand(context_tab)) {
-    tabs::TabInterface* tab_ptr = tab.Get();
-    if (tab_ptr && !WarcTabCapture::IsCapturing(tab_ptr->GetContents())) {
-      return true;
-    }
-  }
-  return false;
 }
 
 bool TabStripModel::WillContextMenuPin(tabs::TabHandle context_tab) {

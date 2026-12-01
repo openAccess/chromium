@@ -1,0 +1,57 @@
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#ifndef COMPONENTS_WARC_WACZ_PACKAGER_H_
+#define COMPONENTS_WARC_WACZ_PACKAGER_H_
+
+#include <optional>
+#include <string_view>
+
+#include "base/files/file_path.h"
+
+namespace warc {
+
+// Packages the capture in `directory` -- the gzipped WARCs it wrote, and the
+// page list beside them -- as a WACZ, and returns the WACZ's path.
+//
+// A capture is written as loose files because that is what survives being
+// cut off: every record is complete as soon as it is written, where a ZIP is
+// not readable until its directory is written at the end. Once the capture
+// is over, the files are packaged into the one a web archive is passed
+// around as, which anything that replays WACZ can open: Webrecorder's tools,
+// and this browser.
+//
+// The WACZ is laid out as `wacz create` lays one out (WACZ 1.1.1): the WARCs
+// stored, unchanged, under "archive/"; a CDXJ index of them, in the
+// compressed blocks "indexes/index.cdx.gz" and their own index
+// "indexes/index.idx"; the page list at "pages/pages.jsonl"; and a manifest,
+// "datapackage.json", giving the SHA-256 of each, with the manifest's own in
+// "datapackage-digest.json". `software` names what made it, for the
+// manifest, and `title`, when not empty, what the person archiving called it.
+//
+// It is named for the directory and written inside it -- "chrdl-20261118
+// 093000/chrdl-20261118093000.wacz" -- under a temporary name until it is
+// complete. It is then read back, and the WARCs it holds are deleted only
+// once every one of them reads back byte for byte as it was. Anything short
+// of that, from an archive that ends partway through a record to a disk that
+// fills, leaves the capture as it was and returns nullopt.
+//
+// Blocks, for as long as reading and copying the capture takes: a second or
+// so for a few hundred megabytes.
+std::optional<base::FilePath> PackageCapture(const base::FilePath& directory,
+                                             std::string_view software,
+                                             std::string_view title = {});
+
+// Gives the WACZ at `wacz` the title `title` -- or none, if it is empty --
+// keeping everything else it holds as it was. A ZIP cannot have an entry
+// changed in place, so the WACZ is written afresh beside itself, read back as
+// packaging reads one back, and only then put in place of the original.
+// Returns false, leaving it as it was, if any of that fails.
+//
+// Blocks for as long as copying the WACZ takes.
+bool RetitleWacz(const base::FilePath& wacz, std::string_view title);
+
+}  // namespace warc
+
+#endif  // COMPONENTS_WARC_WACZ_PACKAGER_H_

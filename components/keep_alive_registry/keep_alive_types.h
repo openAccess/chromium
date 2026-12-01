@@ -96,6 +96,9 @@ enum class KeepAliveOrigin {
   // c/b/loader
   FETCH_KEEPALIVE_REQUEST,
 
+  // c/b/warc_tab_capture, c/b/warc_session_packager
+  WARC_CAPTURE,
+
   // c/b/win
   ISOLATION_STATE_CHANGE,
 };

@@ -232,6 +232,10 @@ struct WarcRecordedExchange {
 
   // When the exchange began, as recorded in WARC-Date.
   mojo_base.mojom.Time time;
+
+  // The serialized origin of the page the request was made for -- its top
+  // frame's, whichever frame asked -- or empty for one no page made.
+  string browsing_context;
 };
 
 // Told about each exchange a WARC capture writes. Implemented in the browser
@@ -389,6 +393,16 @@ interface NetworkService {
   // written, flushed and closed -- the point at which it is safe to read, index
   // or package. Replies at once if no such capture is running.
   StopWarcCapture(mojo_base.mojom.UnguessableToken capture_id) => ();
+
+  // Pauses the capture StartWarcCapture began under |capture_id|, or resumes
+  // it. While paused, requests that carry the id are recorded nowhere -- not
+  // into the session-wide recording either: the capture is still theirs, and
+  // whoever paused it wanted them kept out of any archive. A request already
+  // being recorded when the capture pauses is still written. The archive
+  // stays open; resuming carries on in it. Does nothing if no such capture is
+  // running.
+  SetWarcCapturePaused(mojo_base.mojom.UnguessableToken capture_id,
+                       bool paused);
 
   // Creates a new network context with the given parameters.
   // This method is not used on Desktop (excluding Android Desktop) when the

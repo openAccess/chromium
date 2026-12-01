@@ -594,6 +594,7 @@
 #include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_user_profile.h"
 #include "chrome/browser/ui/webui/util/webui_util_desktop.h"
 #include "chrome/browser/wacz_replay.h"
+#include "chrome/browser/wacz_replay/replay_partition.h"
 #include "chrome/browser/warc_tab_capture.h"
 #include "chrome/browser/web_applications/isolated_web_apps/chrome_content_browser_client_isolated_web_apps_part.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_error_page.h"
@@ -4158,6 +4159,14 @@ GetPreferredColorScheme(const WebPreferences& web_prefs,
           ? blink::mojom::PreferredColorScheme::kDark
           : blink::mojom::PreferredColorScheme::kLight;
 #endif
+
+  // A replay tab shows its archive in the scheme it was captured in, where
+  // that is known (see wacz_replay::SetCapturedColorScheme()).
+  if (std::optional<bool> dark =
+          wacz_replay::CapturedColorScheme(web_contents)) {
+    preferred_color_scheme = *dark ? blink::mojom::PreferredColorScheme::kDark
+                                   : blink::mojom::PreferredColorScheme::kLight;
+  }
 
 #if BUILDFLAG(ENABLE_GUEST_VIEW)
   // Guest contents uses the same color scheme as the owner contents.

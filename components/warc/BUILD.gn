@@ -63,6 +63,27 @@ static_library("replay") {
   ]
 }
 
+# Packaging a capture as a WACZ once it is over. Indexing an archive means
+# keying its records as a lookup does, which is replay's.
+static_library("package") {
+  sources = [
+    "wacz_packager.cc",
+    "wacz_packager.h",
+    "warc_indexer.cc",
+    "warc_indexer.h",
+  ]
+
+  deps = [
+    ":replay",
+    ":warc",
+    "//base",
+    "//crypto",
+    "//third_party/zlib",
+    "//third_party/zlib/google:compression_utils",
+    "//url",
+  ]
+}
+
 source_set("test_support") {
   testonly = true
   sources = [
@@ -85,19 +106,23 @@ source_set("unit_tests") {
     "request_key_unittest.cc",
     "surt_unittest.cc",
     "wacz_collection_unittest.cc",
+    "wacz_packager_unittest.cc",
     "wacz_reader_unittest.cc",
     "wacz_url_loader_factory_unittest.cc",
+    "warc_indexer_unittest.cc",
     "warc_record_parser_unittest.cc",
     "warc_record_unittest.cc",
     "warc_writer_unittest.cc",
   ]
 
   deps = [
+    ":package",
     ":replay",
     ":test_support",
     ":warc",
     "//base",
     "//base/test:test_support",
+    "//crypto",
     "//mojo/public/cpp/bindings",
     "//mojo/public/cpp/system",
     "//net",
@@ -106,6 +131,7 @@ source_set("unit_tests") {
     "//services/network/public/mojom",
     "//testing/gtest",
     "//third_party/brotli:enc",
+    "//third_party/zlib/google:compression_utils",
     "//third_party/zlib/google:zip",
     "//third_party/zstd:compress",
   ]

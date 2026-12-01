@@ -25,6 +25,7 @@ source_set("archive") {
     "//chrome/browser/wacz_replay:log",
     "//content/public/browser",
     "//mojo/public/cpp/bindings",
+    "//ui/shell_dialogs",
   ]
 }
 
@@ -43,15 +44,19 @@ source_set("impl") {
     "//chrome/browser/profiles:profile",
     "//chrome/browser/resources/side_panel/archive:resources",
     "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui/select_file_policy",
     "//chrome/browser/ui/tabs:tab_strip",
     "//chrome/browser/ui/webui:webui_util",
+    "//chrome/browser/wacz_replay:opener",
     "//chrome/browser/wacz_replay:partition",
     "//chrome/common",
+    "//chrome/common:constants",
     "//components/tabs:public",
     "//components/warc",
     "//components/warc:replay",
     "//net",
     "//ui/base",
+    "//ui/shell_dialogs",
     "//ui/webui",
   ]
 }

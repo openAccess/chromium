@@ -764,6 +764,9 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) URLLoader
   // again for each redirect hop.
   WarcExchangeRecorderFactory warc_recorder_factory_;
   std::unique_ptr<WarcExchangeRecorder> warc_recorder_;
+  // The body a recorded request sends, for its request record: set for a
+  // request a page's script made, whose body is in memory and not too large.
+  std::optional<std::string> warc_request_body_;
 
   // Invoked when a response turns out to be a fragment of a larger resource.
   WarcRangeCompletionCallback warc_range_completion_;

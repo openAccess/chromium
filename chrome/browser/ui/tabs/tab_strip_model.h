@@ -922,11 +922,6 @@ class TabStripModel {
   // supplied to `ExecuteContextMenuCommand`.
   bool WillContextMenuPin(tabs::TabHandle context_tab);
 
-  // Returns true if 'CommandToggleWarcCapture' will start archiving rather
-  // than stop. `context_tab` is the tab supplied to
-  // `ExecuteContextMenuCommand`.
-  bool WillContextMenuStartWarcCapture(tabs::TabHandle context_tab);
-
   // Returns true if 'CommandToggleGrouped' will group. `context_tab` is the tab
   // supplied to `ExecuteContextMenuCommand`.
   bool WillContextMenuGroup(tabs::TabHandle context_tab);

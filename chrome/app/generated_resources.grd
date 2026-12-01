@@ -11554,8 +11554,116 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Google 
       <message name="IDS_ARCHIVE_SIDE_PANEL_STOP" desc="Button in the archive side panel that stops archiving the tab and closes its archive.">
         Stop archiving
       </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_PAUSED" desc="State shown in the archive side panel while archiving the tab is paused: the archive is open, but nothing the tab loads is recorded until archiving resumes.">
+        Paused
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_PAUSE" desc="Tooltip and accessible name of the pause button in the archive side panel, which stops recording what the tab loads without closing its archive.">
+        Pause archiving
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_RESUME" desc="Tooltip and accessible name of the resume button in the archive side panel, which starts recording what the tab loads again after archiving was paused.">
+        Resume archiving
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_ARCHIVE_NAME" desc="Accessible name of the text field in the archive side panel where the person names the archive being made.">
+        Archive name
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_ARCHIVE_NAME_TOOLTIP" desc="Tooltip of the text field in the archive side panel where the person names the archive: before archiving starts, while it runs, or after it has stopped and the archive has been saved.">
+        The archive's name. Its file and folder take this name when archiving stops, and are renamed if you change it afterwards.
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_ARCHIVE_NAME_PLACEHOLDER" desc="Placeholder text in the archive side panel's name field before the tab has been archived, inviting the person to name the archive they are about to make.">
+        Name this archive
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_MORE_ACTIONS" desc="Tooltip and accessible name of the menu button in the archive side panel, which holds the actions other than recording, pausing and stopping: renaming the archive, showing its folder, opening a web archive.">
+        More actions
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_START_RECORDING" desc="Button in the archive side panel, under the field asking what to call the archive about to be made, that starts recording into it.">
+        Start
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_RENAME" desc="Menu item in the archive side panel that lets the person change the name of the archive: the one being made, or the one just saved.">
+        Rename archive
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_DEFAULT_NAME" desc="The name a new archive is offered when recording starts, which the person can keep or change. $1 is the date and time recording began, as 2026-11-20 10:15.">
+        Archive <ph name="DATE_AND_TIME">$1<ex>2026-11-20 10:15</ex></ph>
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_ARCHIVE_LIST_MENU" desc="Menu item in the archive side panel that asks for a list of web addresses, and starts a new archive that visits each of them in turn.">
+        Archive a list of pages…
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_ADD_PAGES_MENU" desc="Menu item in the archive side panel, while the tab is being archived, that asks for a list of web addresses to visit in turn and add to the archive being made.">
+        Add pages to this archive…
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_ARCHIVE_LIST_PROMPT" desc="Label of the field in the archive side panel where the person lists the web pages a new archive is to visit.">
+        Pages to archive, one web address to a line
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_ADD_PAGES_PROMPT" desc="Label of the field in the archive side panel where the person lists web pages to visit and add to the archive being made.">
+        Pages to add, one web address to a line
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_LIST_PLACEHOLDER" desc="Example shown in the empty field in the archive side panel where the person lists web pages to archive.">
+        nytimes.com, bbc.com
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_NO_ADDRESSES" desc="Shown in the archive side panel when the list of pages to archive holds no web address it can visit.">
+        No web addresses found. Write one to a line, such as nytimes.com.
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_VISITING_PAGE" desc="Progress shown in the archive side panel while a list of pages is visited and archived. $1 is the number of the page being visited, $2 how many pages there are, $3 the site being visited.">
+        Visiting page <ph name="NUMBER">$1<ex>2</ex></ph> of <ph name="TOTAL">$2<ex>5</ex></ph>: <ph name="SITE">$3<ex>www.bbc.com</ex></ph>
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_PAGES_VISITED" desc="Progress shown in the archive side panel between pages of a list being archived, or while it is paused. $1 is how many pages have been visited, $2 how many there are.">
+        <ph name="DONE">$1<ex>1</ex></ph> of <ph name="TOTAL">$2<ex>5</ex></ph> pages visited
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_SIGN_IN_MENU" desc="Menu item in the archive side panel that opens a site in a tab of its own, kept apart from the person's own browsing, for them to sign in to it so that archives they start signed in are signed in to it too.">
+        Sign in to sites for archiving…
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_CLEAR_SIGN_INS_MENU" desc="Menu item in the archive side panel that forgets every site the person signed in to for archiving.">
+        Clear archiving sign-ins
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_SIGN_IN_PROMPT" desc="Label of the field in the archive side panel where the person names the site they want to sign in to for archiving.">
+        Site to sign in to
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_SIGN_IN_NOTE" desc="Explanation under the field in the archive side panel where the person names a site to sign in to for archiving.">
+        Opens the site in a tab of its own. Sign in there, then close the tab. Archives you start signed in will be signed in to it; your own browsing is not affected.
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_OPEN_SITE" desc="Button in the archive side panel that opens the site named, in a tab for signing in to it for archiving.">
+        Open
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_NO_SITE" desc="Shown in the archive side panel when what the person typed as a site to sign in to is not a web address.">
+        That is not a web address. Try one such as nytimes.com.
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_START_SIGNED_IN" desc="Checkbox in the archive side panel, when starting an archive, that starts it signed in to the sites the person signed in to for archiving. $1 lists those sites.">
+        Start signed in to <ph name="SITES">$1<ex>nytimes.com, bbc.com</ex></ph>
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_SIGN_IN_TAB_STATE" desc="State shown in the archive side panel for a tab opened for signing in to sites for archiving.">
+        Signing in for archiving
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_SIGN_IN_TAB_HINT" desc="Explanation shown in the archive side panel for a tab opened for signing in to sites for archiving.">
+        Sites you sign in to in this tab are signed in when you start an archive signed in. Close the tab when you are done.
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_SIGNED_IN_CAPTURE" desc="Shown in the archive side panel for an archive that was started signed in to the sites the person signed in to for archiving.">
+        Started signed in, with your archiving sign-ins
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_NOT_OPENED" desc="Shown in the archive side panel, in a replay, beside a page the archive holds that has not been opened in the replay yet.">
+        Not opened yet
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_OPEN_PAGE" desc="Tooltip of a page in the archive side panel's list of the pages an archive holds, which opens it in the replay.">
+        Open this page
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_PAGE_ARCHIVED_AT" desc="Tooltip line in the archive side panel giving when a page in an archive was captured. $1 is the date and time.">
+        Archived <ph name="WHEN">$1<ex>11/20/2026, 1:18:42 PM</ex></ph>
+      </message>
       <message name="IDS_ARCHIVE_SIDE_PANEL_SHOW_FOLDER" desc="Button in the archive side panel that opens the folder the tab's archive is written to.">
         Show folder
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_OPEN_ARCHIVE" desc="Button in the archive side panel that asks for a WACZ web archive and opens it in a new tab to replay.">
+        Open web archive...
+      </message>
+      <message name="IDS_OPEN_WEB_ARCHIVE_DIALOG_TITLE" desc="The title of the file dialog that asks which WACZ web archive to open.">
+        Open web archive
+      </message>
+      <message name="IDS_OPEN_WEB_ARCHIVE_FILE_TYPE" desc="In the file dialog that asks which web archive to open, the name of the file type it shows: WACZ web archives.">
+        Web archives (WACZ)
+      </message>
+      <message name="IDS_OPEN_WEB_ARCHIVE_FAILED_TITLE" desc="The title of the message shown when a chosen file cannot be opened as a web archive.">
+        Can't open web archive
+      </message>
+      <message name="IDS_OPEN_WEB_ARCHIVE_FAILED" desc="The message shown when a chosen file cannot be opened as a web archive: either it is not a WACZ the browser can read, or it lists no pages to open.">
+        <ph name="FILE_NAME">$1<ex>capture.wacz</ex></ph> isn't a web archive this browser can replay, or it lists no pages to open.
       </message>
       <message name="IDS_ARCHIVE_SIDE_PANEL_FILTER" desc="Placeholder of the box in the archive side panel that filters the list of recorded requests by URL, method, status or type.">
         Filter
@@ -11599,6 +11707,48 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Google 
       <message name="IDS_ARCHIVE_SIDE_PANEL_SHOW_ARCHIVE" desc="Button in the archive side panel that shows the web archive a tab is replaying in the file manager.">
         Show archive
       </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_GO_LIVE" desc="Button in the archive side panel that ends a tab's replay of a web archive: the tab becomes an ordinary one and loads the page it was replaying from the live web.">
+        Go live
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_GO_LIVE_TOOLTIP" desc="Tooltip of the archive side panel's 'Go live' button, which ends a tab's replay of a web archive.">
+        Stop replaying, and load this page from the web
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_PAGE_TOTALS" desc="Summary in the archive side panel, under a page the tab went to while archived, of how many resources it loaded into the archive -- the page itself and its scripts, images and the like -- and how large their bodies are.">
+        <ph name="COUNT">$1<ex>113</ex></ph> resources · <ph name="SIZE">$2<ex>1.7 MB</ex></ph>
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_PAGE_REPLAY_TOTALS" desc="Summary in the archive side panel, under a page a replaying tab went to, of how many resources it asked the archive for, how many of those the archive had nothing for, and how large the bodies it served are.">
+        <ph name="COUNT">$1<ex>113</ex></ph> resources · <ph name="MISSING">$2<ex>4</ex></ph> missing · <ph name="SIZE">$3<ex>1.7 MB</ex></ph>
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_NO_PAGE" desc="Heading in the archive side panel's list over requests the tab made before it went to any page.">
+        Before any page
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_ERROR_PAGE" desc="Tooltip in the archive side panel for a page the tab went to that showed an error page rather than the site's own.">
+        The tab showed an error page, not the site's.
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_ARRIVAL_TYPED" desc="Short label in the archive side panel beside a page the user went to by typing its address, or choosing it from the address bar's suggestions.">
+        typed
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_ARRIVAL_LINK" desc="Short label in the archive side panel beside a page the user went to by following a link.">
+        link
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_ARRIVAL_FORM" desc="Short label in the archive side panel beside a page the user went to by submitting a form.">
+        form
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_ARRIVAL_RELOAD" desc="Short label in the archive side panel beside a page the user reloaded.">
+        reload
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_ARRIVAL_BACK_FORWARD" desc="Short label in the archive side panel beside a page the user went to with the Back or Forward button.">
+        back/forward
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_ARRIVAL_BOOKMARK" desc="Short label in the archive side panel beside a page the user went to from a bookmark.">
+        bookmark
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_ARRIVAL_REDIRECT" desc="Short label in the archive side panel beside a page the previous page sent the tab on to, by script or by refreshing to it, without the user doing anything.">
+        redirect
+      </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_ARRIVAL_START" desc="Short label in the archive side panel beside the first page of a tab's archive or replay: the page the tab loaded when archiving or replaying began.">
+        start
+      </message>
       <message name="IDS_ARCHIVE_SIDE_PANEL_MISSING_STATUS" desc="Very short label (about 4 characters) in the Status column of the archive side panel for a request the web archive has no response for.">
         miss
       </message>
@@ -11611,8 +11761,8 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Google 
       <message name="IDS_ARCHIVE_SIDE_PANEL_ANSWERED_BY" desc="Tooltip in the archive side panel for a replayed request that the archive answered with a capture of a different URL, the nearest one it had.">
         Answered by the capture of <ph name="URL">$1<ex>https://example.com/data.json?cb=111</ex></ph>
       </message>
-      <message name="IDS_ARCHIVE_SIDE_PANEL_REQUESTS_VIEW" desc="Tab in the archive side panel showing the list of the tab's archived or replayed requests.">
-        Requests
+      <message name="IDS_ARCHIVE_SIDE_PANEL_REQUESTS_VIEW" desc="Tab in the archive side panel listing the pages the tab went to while it was archived or replayed, each with the resources -- scripts, images and the like -- it loaded. 'Pages' as web archiving tools use the word: the addresses a person went to, as against everything those pages loaded.">
+        Pages
       </message>
       <message name="IDS_ARCHIVE_SIDE_PANEL_ASSISTANT_VIEW" desc="Tab in the archive side panel showing a conversation with an AI assistant about the tab's archived or replayed requests.">
         Assistant
@@ -11712,12 +11862,6 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Google 
         </message>
         <message name="IDS_TAB_CXMENU_UNPIN_TAB" desc="The label of the tab context menu item for unpinning one or more tabs.">
           Unpin
-        </message>
-        <message name="IDS_TAB_CXMENU_START_WARC_CAPTURE" desc="The label of the tab context menu item that starts archiving one or more tabs to a WARC web archive, recording everything each tab loads from then on.">
-          {NUM_TABS, plural, =1 {Archive tab} other {Archive tabs}}
-        </message>
-        <message name="IDS_TAB_CXMENU_STOP_WARC_CAPTURE" desc="The label of the tab context menu item that stops archiving one or more tabs to a WARC web archive and closes their archives.">
-          {NUM_TABS, plural, =1 {Stop archiving tab} other {Stop archiving tabs}}
         </message>
         <message name="IDS_TAB_CXMENU_SHOW_ARCHIVE_PANEL" desc="The label of the tab context menu item that opens the side panel showing what the tab is archiving to a WARC web archive.">
           Show archive panel
@@ -11851,12 +11995,6 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Google 
         </message>
         <message name="IDS_TAB_CXMENU_UNPIN_TAB" desc="In Title Case: The label of the tab context menu item for unpinning one or more tabs.">
           Unpin
-        </message>
-        <message name="IDS_TAB_CXMENU_START_WARC_CAPTURE" desc="In Title Case: The label of the tab context menu item that starts archiving one or more tabs to a WARC web archive, recording everything each tab loads from then on.">
-          {NUM_TABS, plural, =1 {Archive Tab} other {Archive Tabs}}
-        </message>
-        <message name="IDS_TAB_CXMENU_STOP_WARC_CAPTURE" desc="In Title Case: The label of the tab context menu item that stops archiving one or more tabs to a WARC web archive and closes their archives.">
-          {NUM_TABS, plural, =1 {Stop Archiving Tab} other {Stop Archiving Tabs}}
         </message>
         <message name="IDS_TAB_CXMENU_SHOW_ARCHIVE_PANEL" desc="In Title Case: The label of the tab context menu item that opens the side panel showing what the tab is archiving to a WARC web archive.">
           Show Archive Panel

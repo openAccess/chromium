@@ -1,0 +1,748 @@
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#include "components/warc/wacz_packager.h"
+
+#include <algorithm>
+#include <array>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "base/containers/span.h"
+#include "base/files/file.h"
+#include "base/files/file_enumerator.h"
+#include "base/files/file_util.h"
+#include "base/functional/function_ref.h"
+#include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
+#include "base/logging.h"
+#include "base/numerics/byte_conversions.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_split.h"
+#include "base/strings/string_util.h"
+#include "base/strings/stringprintf.h"
+#include "base/time/time.h"
+#include "base/values.h"
+#include "components/warc/wacz_collection.h"
+#include "components/warc/wacz_reader.h"
+#include "components/warc/warc_indexer.h"
+#include "crypto/hash.h"
+#include "third_party/zlib/google/compression_utils.h"
+#include "third_party/zlib/zlib.h"
+
+namespace warc {
+
+namespace {
+
+constexpr char kArchiveSuffix[] = ".warc.gz";
+constexpr char kPagesFileName[] = "pages.jsonl";
+constexpr char kPartialSuffix[] = ".partial";
+
+constexpr char kWaczVersion[] = "1.1.1";
+constexpr char kIndexDataName[] = "index.cdx.gz";
+
+// How many index lines go into each compressed block: cdxj-indexer's number,
+// and so `wacz create`'s.
+constexpr size_t kLinesPerBlock = 300;
+
+// What an archive is copied in.
+constexpr size_t kCopySize = 1024 * 1024;
+
+// The page list a capture that listed no page is given: the header alone,
+// which says what the file is, as WarcPageRecorder writes it.
+constexpr char kEmptyPageList[] =
+    R"({"format": "json-pages-1.0", "id": "pages", "title": "All Pages"})"
+    "\n";
+
+std::string Sha256Label(base::span<const uint8_t> digest) {
+  return base::StrCat({"sha256:", base::HexEncodeLower(digest)});
+}
+
+std::string Sha256Label(crypto::hash::Hasher& hasher) {
+  std::array<uint8_t, crypto::hash::kSha256Size> digest;
+  hasher.Finish(digest);
+  return Sha256Label(digest);
+}
+
+std::string Sha256Label(std::string_view data) {
+  return Sha256Label(crypto::hash::Sha256(data));
+}
+
+// A JSON string, quoted and escaped.
+std::string JsonString(std::string_view text) {
+  return base::WriteJson(base::Value(text)).value_or("\"\"");
+}
+
+std::string Rfc3339(base::Time time) {
+  base::Time::Exploded exploded;
+  time.UTCExplode(&exploded);
+  return base::StringPrintf("%04d-%02d-%02dT%02d:%02d:%02dZ", exploded.year,
+                            exploded.month, exploded.day_of_month,
+                            exploded.hour, exploded.minute, exploded.second);
+}
+
+// Little-endian fields, as a ZIP is written in.
+class Bytes {
+ public:
+  void U16(uint16_t value) { Append(base::U16ToLittleEndian(value)); }
+  void U32(uint32_t value) { Append(base::U32ToLittleEndian(value)); }
+  void U64(uint64_t value) { Append(base::U64ToLittleEndian(value)); }
+  void Text(std::string_view text) { Append(base::as_byte_span(text)); }
+  void Append(base::span<const uint8_t> data) {
+    bytes_.insert(bytes_.end(), data.begin(), data.end());
+  }
+
+  base::span<const uint8_t> span() const { return bytes_; }
+
+ private:
+  std::vector<uint8_t> bytes_;
+};
+
+// Writes a ZIP whose entries are all stored, as a WACZ's archives and
+// compressed index have to be: an entry's bytes then sit in the container as
+// they are, and a record is read out of an archive by seeking to it.
+//
+// Zip64 is used wherever a size or an offset will not fit in 32 bits, which a
+// day's capture can pass.
+class ZipWriter {
+ public:
+  ZipWriter(base::File file, base::Time time) : file_(std::move(file)) {
+    base::Time::Exploded exploded;
+    time.LocalExplode(&exploded);
+    dos_time_ = static_cast<uint16_t>(
+        (exploded.hour << 11) | (exploded.minute << 5) | (exploded.second / 2));
+    dos_date_ =
+        static_cast<uint16_t>(((exploded.year - 1980) << 9) |
+                              (exploded.month << 5) | exploded.day_of_month);
+  }
+
+  // Adds an entry holding `data`, and returns its SHA-256.
+  std::optional<std::string> Add(std::string_view name,
+                                 base::span<const uint8_t> data) {
+    const uint32_t crc = static_cast<uint32_t>(
+        crc32_z(crc32_z(0, nullptr, 0), data.data(), data.size()));
+    if (!WriteLocalHeader(name, data.size(), crc) || !Write(data)) {
+      return std::nullopt;
+    }
+    return Sha256Label(crypto::hash::Sha256(data));
+  }
+
+  // Adds an entry holding the first `length` bytes of `source`, copied a piece
+  // at a time, and returns their SHA-256.
+  std::optional<std::string> AddFile(std::string_view name,
+                                     base::File& source,
+                                     uint64_t length) {
+    return AddPieces(
+        name, length, [&](uint64_t offset, base::span<uint8_t> piece) {
+          return source.ReadAndCheck(static_cast<int64_t>(offset), piece);
+        });
+  }
+
+  // Adds an entry `length` bytes long, filled a piece at a time by `read`,
+  // which is asked for the bytes at an offset into the entry; returns their
+  // SHA-256.
+  std::optional<std::string> AddPieces(
+      std::string_view name,
+      uint64_t length,
+      base::FunctionRef<bool(uint64_t, base::span<uint8_t>)> read) {
+    const uint64_t header_offset = offset_;
+    // The checksum is not known until the copy is done; it goes back into the
+    // header afterwards.
+    if (!WriteLocalHeader(name, length, 0)) {
+      return std::nullopt;
+    }
+    crypto::hash::Hasher hasher(crypto::hash::HashKind::kSha256);
+    uLong crc = crc32_z(0, nullptr, 0);
+    std::vector<uint8_t> buffer(kCopySize);
+    for (uint64_t copied = 0; copied < length;) {
+      const size_t want =
+          static_cast<size_t>(std::min<uint64_t>(kCopySize, length - copied));
+      base::span<uint8_t> piece = base::span(buffer).first(want);
+      if (!read(copied, piece) || !Write(piece)) {
+        return std::nullopt;
+      }
+      hasher.Update(piece);
+      crc = crc32_z(crc, piece.data(), piece.size());
+      copied += want;
+    }
+    entries_.back().crc = static_cast<uint32_t>(crc);
+    // The checksum sits 14 bytes into a local header.
+    if (!file_.WriteAndCheck(
+            static_cast<int64_t>(header_offset + 14),
+            base::U32ToLittleEndian(static_cast<uint32_t>(crc)))) {
+      return std::nullopt;
+    }
+    return Sha256Label(hasher);
+  }
+
+  // Writes the directory that makes the file a ZIP, and flushes it to disk.
+  bool Finish() {
+    const uint64_t directory_offset = offset_;
+    Bytes directory;
+    for (const Entry& entry : entries_) {
+      const bool large_size = entry.size >= kMax32;
+      const bool large_offset = entry.header_offset >= kMax32;
+      Bytes extra;
+      if (large_size || large_offset) {
+        Bytes values;
+        if (large_size) {
+          values.U64(entry.size);
+          values.U64(entry.size);
+        }
+        if (large_offset) {
+          values.U64(entry.header_offset);
+        }
+        extra.U16(kZip64ExtraId);
+        extra.U16(static_cast<uint16_t>(values.span().size()));
+        extra.Append(values.span());
+      }
+      directory.U32(0x02014b50);
+      directory.U16(kMadeBy);
+      directory.U16(NeededVersion(entry.size));
+      directory.U16(kUtf8Names);
+      directory.U16(0);  // Stored.
+      directory.U16(dos_time_);
+      directory.U16(dos_date_);
+      directory.U32(entry.crc);
+      directory.U32(large_size ? kMax32 : static_cast<uint32_t>(entry.size));
+      directory.U32(large_size ? kMax32 : static_cast<uint32_t>(entry.size));
+      directory.U16(static_cast<uint16_t>(entry.name.size()));
+      directory.U16(static_cast<uint16_t>(extra.span().size()));
+      directory.U16(0);  // Comment.
+      directory.U16(0);  // Disk.
+      directory.U16(0);  // Internal attributes.
+      directory.U32(kRegularFileMode << 16);
+      directory.U32(large_offset ? kMax32
+                                 : static_cast<uint32_t>(entry.header_offset));
+      directory.Text(entry.name);
+      directory.Append(extra.span());
+    }
+    if (!Write(directory.span())) {
+      return false;
+    }
+    const uint64_t directory_size = directory.span().size();
+    const uint64_t count = entries_.size();
+
+    Bytes end;
+    if (count >= 0xFFFF || directory_offset >= kMax32 ||
+        directory_size >= kMax32) {
+      const uint64_t zip64_end_offset = offset_;
+      end.U32(0x06064b50);
+      end.U64(44);  // What follows this field.
+      end.U16(kMadeBy);
+      end.U16(45);
+      end.U32(0);
+      end.U32(0);
+      end.U64(count);
+      end.U64(count);
+      end.U64(directory_size);
+      end.U64(directory_offset);
+      end.U32(0x07064b50);
+      end.U32(0);
+      end.U64(zip64_end_offset);
+      end.U32(1);
+    }
+    end.U32(0x06054b50);
+    end.U16(0);
+    end.U16(0);
+    end.U16(static_cast<uint16_t>(std::min<uint64_t>(count, 0xFFFF)));
+    end.U16(static_cast<uint16_t>(std::min<uint64_t>(count, 0xFFFF)));
+    end.U32(static_cast<uint32_t>(std::min<uint64_t>(directory_size, kMax32)));
+    end.U32(
+        static_cast<uint32_t>(std::min<uint64_t>(directory_offset, kMax32)));
+    end.U16(0);  // Comment.
+    return Write(end.span()) && file_.Flush();
+  }
+
+ private:
+  struct Entry {
+    std::string name;
+    uint64_t size = 0;
+    uint64_t header_offset = 0;
+    uint32_t crc = 0;
+  };
+
+  static constexpr uint32_t kMax32 = 0xFFFFFFFF;
+  static constexpr uint16_t kZip64ExtraId = 0x0001;
+  // Version 4.5 -- Zip64 -- on Unix, so that unpacking gives each file the
+  // ordinary permissions below.
+  static constexpr uint16_t kMadeBy = (3 << 8) | 45;
+  static constexpr uint16_t kUtf8Names = 1 << 11;
+  static constexpr uint32_t kRegularFileMode = 0100644;
+
+  static uint16_t NeededVersion(uint64_t size) {
+    return size >= kMax32 ? 45 : 20;
+  }
+
+  bool WriteLocalHeader(std::string_view name, uint64_t size, uint32_t crc) {
+    entries_.push_back({std::string(name), size, offset_, crc});
+    const bool large = size >= kMax32;
+    Bytes header;
+    header.U32(0x04034b50);
+    header.U16(NeededVersion(size));
+    header.U16(kUtf8Names);
+    header.U16(0);  // Stored.
+    header.U16(dos_time_);
+    header.U16(dos_date_);
+    header.U32(crc);
+    header.U32(large ? kMax32 : static_cast<uint32_t>(size));
+    header.U32(large ? kMax32 : static_cast<uint32_t>(size));
+    header.U16(static_cast<uint16_t>(name.size()));
+    header.U16(large ? 20 : 0);
+    header.Text(name);
+    if (large) {
+      header.U16(kZip64ExtraId);
+      header.U16(16);
+      header.U64(size);
+      header.U64(size);
+    }
+    return Write(header.span());
+  }
+
+  bool Write(base::span<const uint8_t> data) {
+    if (!file_.WriteAndCheck(static_cast<int64_t>(offset_), data)) {
+      return false;
+    }
+    offset_ += data.size();
+    return true;
+  }
+
+  base::File file_;
+  uint64_t offset_ = 0;
+  uint16_t dos_time_ = 0;
+  uint16_t dos_date_ = 0;
+  std::vector<Entry> entries_;
+};
+
+// One file the manifest lists.
+struct Resource {
+  std::string path;
+  std::string hash;
+  uint64_t bytes = 0;
+};
+
+// The manifest, written by hand rather than through base::Value, which holds
+// no integer as large as an archive can be.
+std::string DataPackage(const std::vector<Resource>& resources,
+                        std::string_view software,
+                        std::string_view title,
+                        std::string_view created,
+                        const std::optional<PageEntry>& main_page) {
+  std::vector<std::string> entries;
+  for (const Resource& resource : resources) {
+    const std::string name =
+        base::ToLowerASCII(resource.path.substr(resource.path.rfind('/') + 1));
+    entries.push_back(base::StrCat(
+        {"    {\n      \"name\": ", JsonString(name),
+         ",\n      \"path\": ", JsonString(resource.path),
+         ",\n      \"hash\": ", JsonString(resource.hash),
+         ",\n      \"bytes\": ", base::NumberToString(resource.bytes),
+         "\n    }"}));
+  }
+  std::string package =
+      base::StrCat({"{\n  \"profile\": \"data-package\",\n  \"resources\": [\n",
+                    base::JoinString(entries, ",\n"),
+                    "\n  ],\n  \"wacz_version\": ", JsonString(kWaczVersion),
+                    ",\n  \"software\": ", JsonString(software),
+                    ",\n  \"created\": ", JsonString(created)});
+  // What the person archiving called it, which a replay shows the archive as.
+  if (!title.empty()) {
+    base::StrAppend(&package, {",\n  \"title\": ", JsonString(title)});
+  }
+  // Where the capture began, which a replay that is told nothing else opens
+  // at.
+  if (main_page) {
+    base::StrAppend(&package,
+                    {",\n  \"mainPageURL\": ", JsonString(main_page->url)});
+    if (!main_page->timestamp.empty()) {
+      base::StrAppend(&package, {",\n  \"mainPageDate\": ",
+                                 JsonString(main_page->timestamp)});
+    }
+  }
+  package += "\n}";
+  return package;
+}
+
+// The first page `pages` names.
+std::optional<PageEntry> FirstPage(std::string_view pages) {
+  for (std::string_view line : base::SplitStringPiece(
+           pages, "\n", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
+    std::optional<base::DictValue> object =
+        base::JSONReader::ReadDict(line, base::JSON_PARSE_RFC);
+    const std::string* url = object ? object->FindString("url") : nullptr;
+    if (!url || url->empty()) {
+      continue;
+    }
+    PageEntry page;
+    page.url = *url;
+    if (const std::string* ts = object->FindString("ts")) {
+      page.timestamp = *ts;
+    }
+    return page;
+  }
+  return std::nullopt;
+}
+
+// The index, in blocks of lines each gzipped on its own -- "index.cdx.gz" --
+// and a line per block saying where it is -- "index.idx". This is the layout
+// `wacz create` writes, and what lets a reader of a large archive decompress
+// one block of its index instead of all of it.
+struct CompressedIndex {
+  std::string data;
+  std::string blocks;
+};
+
+std::optional<CompressedIndex> CompressIndex(
+    const std::vector<std::string>& lines) {
+  CompressedIndex index;
+  index.blocks =
+      base::StrCat({"!meta 0 {\"format\": \"cdxj-gzip-1.0\", \"filename\": \"",
+                    kIndexDataName, "\"}\n"});
+  for (size_t first = 0; first < lines.size(); first += kLinesPerBlock) {
+    const size_t last = std::min(lines.size(), first + kLinesPerBlock);
+    std::string text;
+    for (size_t i = first; i < last; ++i) {
+      base::StrAppend(&text, {lines[i], "\n"});
+    }
+    std::string block;
+    if (!compression::GzipCompress(base::as_byte_span(text), &block)) {
+      return std::nullopt;
+    }
+    // A block is found by its first line's key and time.
+    const std::string& line = lines[first];
+    const size_t time_end = line.find(' ', line.find(' ') + 1);
+    base::StrAppend(&index.blocks,
+                    {line.substr(0, time_end),
+                     " {\"offset\": ", base::NumberToString(index.data.size()),
+                     ", \"length\": ", base::NumberToString(block.size()),
+                     ", \"digest\": ", JsonString(Sha256Label(block)), "}\n"});
+    index.data += block;
+  }
+  return index;
+}
+
+// One of the capture's archives, as it is being packaged.
+struct Archive {
+  base::FilePath path;
+  std::string name;
+  uint64_t length = 0;
+  std::string hash;
+};
+
+// Whether the archives in the WACZ at `path` read back as they were written,
+// and its index as many lines as were written into it.
+bool Verify(const base::FilePath& path,
+            const std::vector<Archive>& archives,
+            size_t index_lines) {
+  std::optional<WaczReader> reader = WaczReader::Open(
+      base::File(path, base::File::FLAG_OPEN | base::File::FLAG_READ));
+  if (!reader) {
+    LOG(ERROR) << "WACZ packaging: cannot read back " << path.value();
+    return false;
+  }
+  for (const Archive& archive : archives) {
+    const WaczReader::Entry* entry =
+        reader->Find(base::StrCat({"archive/", archive.name}));
+    if (!entry || !entry->stored ||
+        entry->uncompressed_size != archive.length) {
+      LOG(ERROR) << "WACZ packaging: " << archive.name << " missing from "
+                 << path.value();
+      return false;
+    }
+    crypto::hash::Hasher hasher(crypto::hash::HashKind::kSha256);
+    for (uint64_t read = 0; read < archive.length;) {
+      const uint64_t want =
+          std::min<uint64_t>(kCopySize, archive.length - read);
+      std::optional<std::vector<uint8_t>> piece =
+          reader->ReadAt(*entry, read, want);
+      if (!piece || piece->size() != want) {
+        LOG(ERROR) << "WACZ packaging: cannot read back " << archive.name;
+        return false;
+      }
+      hasher.Update(*piece);
+      read += want;
+    }
+    if (Sha256Label(hasher) != archive.hash) {
+      LOG(ERROR) << "WACZ packaging: " << archive.name
+                 << " reads back changed from " << path.value();
+      return false;
+    }
+  }
+  std::optional<WaczCollection> collection = WaczCollection::Open(
+      base::File(path, base::File::FLAG_OPEN | base::File::FLAG_READ));
+  if (!collection || collection->index().size() != index_lines) {
+    LOG(ERROR) << "WACZ packaging: the index of " << path.value()
+               << " does not read back";
+    return false;
+  }
+  return true;
+}
+
+bool WriteWacz(const base::FilePath& path,
+               const std::vector<Archive>& archives,
+               const std::vector<std::string>& lines,
+               std::string_view pages,
+               std::string_view software,
+               std::string_view title,
+               std::vector<Archive>& written) {
+  std::optional<CompressedIndex> index = CompressIndex(lines);
+  if (!index) {
+    return false;
+  }
+  base::File file(path, base::File::FLAG_CREATE_ALWAYS |
+                            base::File::FLAG_WRITE | base::File::FLAG_READ);
+  if (!file.IsValid()) {
+    LOG(ERROR) << "WACZ packaging: cannot create " << path.value();
+    return false;
+  }
+  const base::Time now = base::Time::Now();
+  ZipWriter zip(std::move(file), now);
+  std::vector<Resource> resources;
+
+  auto add = [&](std::string entry_path,
+                 base::span<const uint8_t> data) -> bool {
+    std::optional<std::string> hash = zip.Add(entry_path, data);
+    if (!hash) {
+      return false;
+    }
+    resources.push_back({std::move(entry_path), std::move(*hash), data.size()});
+    return true;
+  };
+
+  if (!add(base::StrCat({"indexes/", kIndexDataName}),
+           base::as_byte_span(index->data)) ||
+      !add("indexes/index.idx", base::as_byte_span(index->blocks))) {
+    return false;
+  }
+  for (const Archive& archive : archives) {
+    base::File source(archive.path,
+                      base::File::FLAG_OPEN | base::File::FLAG_READ);
+    const std::string entry_path = base::StrCat({"archive/", archive.name});
+    std::optional<std::string> hash =
+        source.IsValid() ? zip.AddFile(entry_path, source, archive.length)
+                         : std::nullopt;
+    if (!hash) {
+      LOG(ERROR) << "WACZ packaging: cannot copy " << archive.path.value();
+      return false;
+    }
+    Archive copied = archive;
+    copied.hash = *hash;
+    written.push_back(std::move(copied));
+    resources.push_back({entry_path, std::move(*hash), archive.length});
+  }
+  if (!add("pages/pages.jsonl", base::as_byte_span(pages))) {
+    return false;
+  }
+
+  const std::string package =
+      DataPackage(resources, software, title, Rfc3339(now), FirstPage(pages));
+  const std::string digest =
+      base::StrCat({"{\n  \"path\": \"datapackage.json\",\n  \"hash\": ",
+                    JsonString(Sha256Label(package)), "\n}"});
+  if (!zip.Add("datapackage.json", base::as_byte_span(package)) ||
+      !zip.Add("datapackage-digest.json", base::as_byte_span(digest))) {
+    return false;
+  }
+  return zip.Finish();
+}
+
+}  // namespace
+
+std::optional<base::FilePath> PackageCapture(const base::FilePath& directory,
+                                             std::string_view software,
+                                             std::string_view title) {
+  // The capture's archives, in the order they were written, which their
+  // numbered names sort into.
+  std::vector<Archive> archives;
+  base::FileEnumerator files(directory, /*recursive=*/false,
+                             base::FileEnumerator::FILES);
+  for (base::FilePath path = files.Next(); !path.empty(); path = files.Next()) {
+    const std::string name = path.BaseName().AsUTF8Unsafe();
+    if (name.ends_with(kArchiveSuffix)) {
+      archives.push_back({path, name});
+    }
+  }
+  if (archives.empty()) {
+    return std::nullopt;
+  }
+  std::ranges::sort(archives, {}, &Archive::name);
+
+  std::vector<std::string> lines;
+  for (Archive& archive : archives) {
+    base::File file(archive.path,
+                    base::File::FLAG_OPEN | base::File::FLAG_READ);
+    if (!file.IsValid()) {
+      LOG(ERROR) << "WACZ packaging: cannot open " << archive.path.value();
+      return std::nullopt;
+    }
+    archive.length = static_cast<uint64_t>(file.GetLength());
+    WarcIndex index = IndexWarc(file, archive.name);
+    // An archive that does not end where its last record does is not one this
+    // can vouch for, and its loose file is the only copy.
+    if (index.complete_length != archive.length) {
+      LOG(ERROR) << "WACZ packaging: " << archive.path.value()
+                 << " is not whole records past byte " << index.complete_length
+                 << " of " << archive.length << "; left unpackaged";
+      return std::nullopt;
+    }
+    lines.insert(lines.end(), std::make_move_iterator(index.lines.begin()),
+                 std::make_move_iterator(index.lines.end()));
+  }
+  // Sorted, so that a lookup is a search; and a line written twice is kept
+  // once, as cdxj-indexer keeps it.
+  std::ranges::sort(lines);
+  lines.erase(std::unique(lines.begin(), lines.end()), lines.end());
+
+  std::string pages;
+  if (!base::ReadFileToString(directory.AppendASCII(kPagesFileName), &pages) ||
+      pages.empty()) {
+    pages = kEmptyPageList;
+  }
+
+  const base::FilePath wacz =
+      directory.Append(directory.BaseName().AddExtensionASCII("wacz"));
+  const base::FilePath partial = wacz.AddExtensionASCII(kPartialSuffix);
+  std::vector<Archive> written;
+  if (!WriteWacz(partial, archives, lines, pages, software, title, written) ||
+      !Verify(partial, written, lines.size())) {
+    base::DeleteFile(partial);
+    return std::nullopt;
+  }
+  if (!base::ReplaceFile(partial, wacz, nullptr)) {
+    LOG(ERROR) << "WACZ packaging: cannot rename " << partial.value();
+    base::DeleteFile(partial);
+    return std::nullopt;
+  }
+  // Every archive is now in the WACZ, byte for byte; the loose copies are
+  // duplicates.
+  for (const Archive& archive : written) {
+    if (!base::DeleteFile(archive.path)) {
+      LOG(WARNING) << "WACZ packaging: cannot remove " << archive.path.value();
+    }
+  }
+  return wacz;
+}
+
+bool RetitleWacz(const base::FilePath& wacz, std::string_view title) {
+  std::optional<WaczReader> reader = WaczReader::Open(
+      base::File(wacz, base::File::FLAG_OPEN | base::File::FLAG_READ));
+  const WaczReader::Entry* manifest_entry =
+      reader ? reader->Find("datapackage.json") : nullptr;
+  if (!manifest_entry) {
+    LOG(ERROR) << "WACZ retitling: cannot read " << wacz.value();
+    return false;
+  }
+  // What the manifest said besides the title, kept: what made the archive,
+  // and when. The sizes and digests it gave are worked out again from what
+  // is copied, which is what they describe.
+  std::optional<std::vector<uint8_t>> manifest_bytes =
+      reader->ReadEntry(*manifest_entry);
+  std::optional<base::DictValue> manifest =
+      manifest_bytes
+          ? base::JSONReader::ReadDict(base::as_string_view(*manifest_bytes),
+                                       base::JSON_PARSE_RFC)
+          : std::nullopt;
+  if (!manifest) {
+    LOG(ERROR) << "WACZ retitling: no manifest to keep in " << wacz.value();
+    return false;
+  }
+  const std::string* software = manifest->FindString("software");
+  const std::string* created = manifest->FindString("created");
+  std::optional<WaczCollection> collection = WaczCollection::Open(
+      base::File(wacz, base::File::FLAG_OPEN | base::File::FLAG_READ));
+  if (!collection) {
+    LOG(ERROR) << "WACZ retitling: cannot read the index of " << wacz.value();
+    return false;
+  }
+
+  const base::FilePath partial = wacz.AddExtensionASCII(kPartialSuffix);
+  base::File file(partial, base::File::FLAG_CREATE_ALWAYS |
+                               base::File::FLAG_WRITE | base::File::FLAG_READ);
+  if (!file.IsValid()) {
+    LOG(ERROR) << "WACZ retitling: cannot create " << partial.value();
+    return false;
+  }
+  const auto fail = [&] {
+    base::DeleteFile(partial);
+    return false;
+  };
+  std::optional<ZipWriter> zip(std::in_place, std::move(file),
+                               base::Time::Now());
+  std::vector<Resource> resources;
+  std::vector<Archive> archives;
+  std::string pages;
+  // Everything but the manifest and its digest, in the order it was in.
+  for (const WaczReader::Entry* entry : reader->FindAllWithPrefix("")) {
+    if (entry->name == "datapackage.json" ||
+        entry->name == "datapackage-digest.json") {
+      continue;
+    }
+    std::optional<std::string> hash;
+    if (entry->stored) {
+      hash = zip->AddPieces(entry->name, entry->uncompressed_size,
+                            [&](uint64_t offset, base::span<uint8_t> piece) {
+                              std::optional<std::vector<uint8_t>> read =
+                                  reader->ReadAt(*entry, offset, piece.size());
+                              if (!read || read->size() != piece.size()) {
+                                return false;
+                              }
+                              piece.copy_from(*read);
+                              return true;
+                            });
+    } else if (std::optional<std::vector<uint8_t>> whole =
+                   reader->ReadEntry(*entry)) {
+      hash = zip->Add(entry->name, *whole);
+    }
+    if (!hash) {
+      LOG(ERROR) << "WACZ retitling: cannot copy " << entry->name << " of "
+                 << wacz.value();
+      return fail();
+    }
+    if (entry->name == "pages/pages.jsonl") {
+      std::optional<std::vector<uint8_t>> page_bytes =
+          reader->ReadEntry(*entry);
+      pages = page_bytes ? std::string(base::as_string_view(*page_bytes))
+                         : std::string();
+    }
+    if (entry->name.starts_with("archive/")) {
+      archives.push_back(
+          {base::FilePath(),
+           entry->name.substr(std::string_view("archive/").size()),
+           entry->uncompressed_size, *hash});
+    }
+    resources.push_back(
+        {entry->name, std::move(*hash), entry->uncompressed_size});
+  }
+
+  const std::string package = DataPackage(
+      resources, software ? *software : std::string_view(), title,
+      created ? *created : Rfc3339(base::Time::Now()), FirstPage(pages));
+  const std::string digest =
+      base::StrCat({"{\n  \"path\": \"datapackage.json\",\n  \"hash\": ",
+                    JsonString(Sha256Label(package)), "\n}"});
+  if (!zip->Add("datapackage.json", base::as_byte_span(package)) ||
+      !zip->Add("datapackage-digest.json", base::as_byte_span(digest)) ||
+      !zip->Finish()) {
+    return fail();
+  }
+  zip.reset();
+  // Read back as packaging is before the original goes, which here is the
+  // only copy of the capture there is.
+  const size_t index_lines = collection->index().size();
+  collection.reset();
+  reader.reset();
+  if (!Verify(partial, archives, index_lines)) {
+    return fail();
+  }
+  if (!base::ReplaceFile(partial, wacz, nullptr)) {
+    LOG(ERROR) << "WACZ retitling: cannot replace " << wacz.value();
+    return fail();
+  }
+  return true;
+}
+
+}  // namespace warc

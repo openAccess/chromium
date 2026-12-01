@@ -27,8 +27,9 @@ inline constexpr char kCommandSwitch[] = "archive-agent-command";
 // not the one Pi is set up to use by default.
 inline constexpr char kModelSwitch[] = "archive-agent-model";
 
-// The tools the assistant has, all of which only look: each is answered by
-// Delegate::AnswerQuery() about the one tab the assistant belongs to.
+// The tools the assistant has, each answered by Delegate::AnswerQuery() about
+// the one tab the assistant belongs to. All but archive_urls and scroll_page
+// only look.
 //
 // "tab_status": whether the tab is archiving or replaying, its page, its
 //   archive, and its counts.
@@ -41,8 +42,20 @@ inline constexpr char kModelSwitch[] = "archive-agent-model";
 // "search_archive": what the archive a replay tab replays holds -- at `url`'s
 //   path, by any method and with any query, or wherever the URL `contains`
 //   some text -- whether or not the tab asked for it.
+// "archive_urls": archives the pages at `urls` -- adding them to the tab's
+//   archive, or starting a new one called `name` -- by visiting each in turn.
+//   Only addresses the user wrote in their own messages are accepted: what
+//   the other tools return comes from web pages, and must not be able to send
+//   the browser anywhere. `signed_in` starts a new archive with the user's
+//   archiving sign-ins (see warc_signins).
+// "scroll_page": reads the tab's page to its end, a screen at a time, so that
+//   what it loads only as it is read loads -- and, archiving, is archived.
+//   It moves the page but goes nowhere and enters nothing.
 inline constexpr char kTools[] =
-    "tab_status,list_requests,summarize_requests,search_archive";
+    "tab_status,list_requests,summarize_requests,search_archive,archive_urls,"
+    "scroll_page";
+inline constexpr char kArchiveUrlsTool[] = "archive_urls";
+inline constexpr char kScrollPageTool[] = "scroll_page";
 
 // An assistant that can look at -- and only look at -- what one tab archived
 // or replayed: Pi (pi.dev), run as a child process in its RPC mode and spoken
@@ -59,8 +72,10 @@ inline constexpr char kTools[] =
 // no socket to find and no file to read.
 //
 // What the tools return comes from web pages -- URLs, titles, types -- and is
-// as untrusted as the pages are. The worst a page that addresses the model can
-// do is mislead what the assistant says; there is nothing it can make it do.
+// as untrusted as the pages are. The one tool that acts, archive_urls, acts
+// only on addresses the user wrote, which the delegate checks; so the worst a
+// page that addresses the model can do is mislead what the assistant says, or
+// have it archive a page the user named.
 //
 // The model is reached with the user's own Pi set-up and login. Lives on the
 // UI thread.

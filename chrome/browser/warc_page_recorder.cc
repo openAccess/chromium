@@ -28,6 +28,8 @@
 #include "content/public/browser/network_service_instance.h"
 #include "content/public/browser/web_contents.h"
 #include "services/network/public/cpp/network_switches.h"
+#include "third_party/blink/public/common/web_preferences/web_preferences.h"
+#include "ui/base/page_transition_types.h"
 
 namespace {
 
@@ -158,6 +160,11 @@ WarcPageRecorder::WarcPageRecorder(content::WebContents* web_contents)
 WarcPageRecorder::~WarcPageRecorder() = default;
 
 // static
+scoped_refptr<base::SequencedTaskRunner> WarcPageRecorder::FileSequence() {
+  return GetFileTaskRunner();
+}
+
+// static
 void WarcPageRecorder::ResetFileSequenceForTesting() {
   FileTaskRunner() = nullptr;
 }
@@ -195,14 +202,28 @@ void WarcPageRecorder::DidFinishNavigation(content::NavigationHandle* handle) {
     return;
   }
 
+  // A same-document navigation mostly stays on the page it was on -- a jump
+  // to an anchor -- and the records it produces are that page's. But a site
+  // that runs as one document goes from page to page by them: YouTube, from
+  // one video to the next, changes its address and loads no document. Another
+  // path or query is another page, and is listed, so that a replay can be
+  // opened at it (WarcTabCapture fetches its document for that).
+  const GURL address = handle->GetURL().GetWithoutRef();
+  if (handle->IsSameDocument() && address == current_address_) {
+    return;
+  }
+  current_address_ = address;
+  if (!handle->IsSameDocument()) {
+    document_address_ = handle->GetURL();
+  }
+
   // Whatever was waiting for a title has run out of time: this page is
   // replacing it.
   WritePendingPage();
 
-  // A same-document navigation fetches no new document, so the records it
-  // produces belong to the page already recorded. An error page has a document
-  // but not one the site served, and nothing about it is worth replaying.
-  if (handle->IsSameDocument() || handle->IsErrorPage()) {
+  // An error page has a document but not one the site served, and nothing
+  // about it is worth replaying.
+  if (paused_ || handle->IsErrorPage()) {
     return;
   }
   // Only what a WARC would hold. chrome:// and about: pages are not archived,
@@ -222,18 +243,46 @@ void WarcPageRecorder::DidFinishNavigation(content::NavigationHandle* handle) {
   if (!entry) {
     return;
   }
-  pending_ =
-      PendingPage{handle->GetURL(), redirected_at.value_or(RequestTime(handle)),
-                  base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                  entry->GetUniqueID(), entry->GetTitle()};
+  // Dated as its records are: a page reached within the document as it was
+  // reached, there being no request for it to date it by.
+  const base::Time at = handle->IsSameDocument()
+                            ? base::Time::Now()
+                            : redirected_at.value_or(RequestTime(handle));
+  // A page gone back to -- by the back button, or by a site that runs as one
+  // document returning to it -- is listed already. One that reloads itself is
+  // listed again: a bot check reloads into the page it let the visitor into.
+  const bool returning =
+      handle->IsSameDocument() ||
+      (handle->GetPageTransition() & ui::PAGE_TRANSITION_FORWARD_BACK);
+  if (!listed_.insert(address).second && returning) {
+    return;
+  }
+  pending_ = PendingPage{handle->GetURL(),
+                         at,
+                         base::Uuid::GenerateRandomV4().AsLowercaseString(),
+                         entry->GetUniqueID(),
+                         entry->GetTitle(),
+                         handle->IsSameDocument(),
+                         handle->IsSameDocument() ? document_address_ : GURL()};
 }
 
 void WarcPageRecorder::SetCaptureDirectory(const base::FilePath& directory) {
   WritePendingPage();
+  if (directory != capture_directory_) {
+    listed_.clear();
+  }
   capture_directory_ = directory;
 }
 
+void WarcPageRecorder::SetPaused(bool paused) {
+  WritePendingPage();
+  paused_ = paused;
+}
+
 void WarcPageRecorder::DidStopLoading() {
+  if (pending_ && pending_->same_document) {
+    return;
+  }
   WritePendingPage();
 }
 
@@ -274,6 +323,17 @@ void WarcPageRecorder::WritePendingPage() {
   if (!page.title.empty()) {
     entry.Set("title", base::UTF16ToUTF8(page.title));
   }
+  if (page.document.is_valid()) {
+    entry.Set("documentUrl", page.document.spec());
+  }
+  // The color scheme the page was shown in, which a site may render for, and
+  // a replay shows it in again.
+  entry.Set(
+      "colorScheme",
+      web_contents()->GetOrCreateWebPreferences().preferred_color_scheme ==
+              blink::mojom::PreferredColorScheme::kDark
+          ? "dark"
+          : "light");
 
   std::optional<std::string> json = base::WriteJson(entry);
   if (!json) {

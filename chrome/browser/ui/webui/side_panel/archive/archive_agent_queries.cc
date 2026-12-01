@@ -23,6 +23,7 @@
 #include "base/time/time.h"
 #include "chrome/browser/wacz_replay/replay_log.h"
 #include "chrome/browser/wacz_replay/replay_partition.h"
+#include "chrome/browser/warc_signins.h"
 #include "chrome/browser/warc_tab_capture.h"
 #include "components/warc/cdxj.h"
 #include "components/warc/surt.h"
@@ -216,15 +217,33 @@ std::string TabStatus(content::WebContents* contents) {
     }
   } else if (WarcTabCapture* capture =
                  WarcTabCapture::FromWebContents(contents)) {
-    status.Set("mode", capture->started() ? "archiving" : "starting");
+    status.Set("mode", !capture->started() ? "starting"
+                       : capture->paused() ? "paused"
+                                           : "archiving");
     status.Set("archive_directory", capture->directory().AsUTF8Unsafe());
+    if (!capture->name().empty()) {
+      status.Set("archive_name", capture->name());
+    }
+    status.Set("signed_in", capture->signed_in());
+    if (capture->visit_total()) {
+      base::DictValue visits;
+      visits.Set("pages_done", base::checked_cast<int>(capture->visits_done()));
+      visits.Set("pages", base::checked_cast<int>(capture->visit_total()));
+      if (capture->visiting().is_valid()) {
+        visits.Set("now_visiting", capture->visiting().spec());
+      }
+      status.Set("visiting_list", std::move(visits));
+    }
     status.Set("requests", base::checked_cast<int>(capture->exchange_count()));
     status.Set("bytes", static_cast<double>(capture->body_bytes()));
   } else {
     status.Set("mode", "not archiving");
     status.Set("note",
-               "The tab is neither being archived nor replaying an archive, so "
-               "there are no requests to look at.");
+               warc_signins::IsSignInTab(contents)
+                   ? "The tab is one the user signs in to sites in, for "
+                     "archiving signed in. It is not archived."
+                   : "The tab is neither being archived nor replaying an "
+                     "archive, so there are no requests to look at.");
   }
   status.Set("failed", base::checked_cast<int>(std::ranges::count_if(
                            rows, [](const Row& row) { return row.failed(); })));
