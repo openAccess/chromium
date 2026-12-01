@@ -35,11 +35,11 @@
 
 #include "base/check_is_test.h"
 #include "base/containers/span.h"
-#include "base/functional/callback_helpers.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/no_destructor.h"
+#include "base/notreached.h"
 #include "base/task/single_thread_task_runner.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
@@ -200,8 +200,7 @@ uint64_t BlobData::length() const {
         length += element->get_bytes()->length;
         break;
       case DataElement::Tag::kFile:
-        length += element->get_file()->length;
-        break;
+        NOTREACHED();
       case DataElement::Tag::kBlob:
         length += element->get_blob()->length;
         break;
@@ -285,18 +284,19 @@ scoped_refptr<BlobDataHandle> BlobDataHandle::CreateForFile(
     int64_t offset,
     int64_t length,
     const std::optional<base::Time>& expected_modification_time,
-    const String& content_type,
-    mojo::PendingRemote<mojom::blink::SnapshotPermissionToken>
-        snapshot_permission_token) {
+    const String& content_type) {
   mojom::blink::DataElementFilePtr element = mojom::blink::DataElementFile::New(
-      StringToFilePath(path), offset, length, expected_modification_time);
+      StringToFilePath(path), offset,
+      length == BlobData::kToEndOfFile
+          ? std::nullopt
+          : std::make_optional(static_cast<uint64_t>(length)),
+      expected_modification_time);
   uint64_t size = length == BlobData::kToEndOfFile
                       ? std::numeric_limits<uint64_t>::max()
                       : length;
   scoped_refptr<BlobDataHandle> handle = base::AdoptRef(
       new BlobDataHandle(content_type, size, length == BlobData::kToEndOfFile));
-  handle->RegisterFile(file_backed_blob_factory, std::move(element),
-                       std::move(snapshot_permission_token));
+  handle->RegisterFile(file_backed_blob_factory, std::move(element));
   return handle;
 }
 
@@ -332,15 +332,12 @@ void BlobDataHandle::Register(Vector<mojom::blink::DataElementPtr> elements) {
 
 void BlobDataHandle::RegisterFile(
     mojom::blink::FileBackedBlobFactory* file_backed_blob_factory,
-    mojom::blink::DataElementFilePtr file_element,
-    mojo::PendingRemote<mojom::blink::SnapshotPermissionToken>
-        snapshot_permission_token) {
+    mojom::blink::DataElementFilePtr file_element) {
   if (file_backed_blob_factory) {
     base::AutoLock locker(blob_remote_lock_);
     file_backed_blob_factory->RegisterBlob(
         blob_remote_.InitWithNewPipeAndPassReceiver(),
         type_.IsNull() ? "" : type_, std::move(file_element),
-        std::move(snapshot_permission_token),
         base::BindOnce(&BlobDataHandle::DidGetUuid, base::RetainedRef(this)));
   } else {
     // This path is taken for sandboxed filesystems (kTemporary or kPersistent)
@@ -349,16 +346,10 @@ void BlobDataHandle::RegisterFile(
     elements.push_back(DataElement::NewFile(std::move(file_element)));
 
     base::AutoLock locker(blob_remote_lock_);
-    // In the normal BlobRegistry case, just hold onto the token locally until
-    // the UUID is returned. This works because the BlobRegistry synchronously
-    // builds the blob (on the IO thread), whereas FileBackedBlobFactory does it
-    // asynchronously.
     GetThreadSpecificRegistry()->Register(
         blob_remote_.InitWithNewPipeAndPassReceiver(),
         type_.IsNull() ? "" : type_, std::move(elements),
-        base::BindOnce(&BlobDataHandle::DidGetUuid, base::RetainedRef(this))
-            .Then(base::OnceClosure(base::DoNothingWithBoundArgs(
-                std::move(snapshot_permission_token)))));
+        base::BindOnce(&BlobDataHandle::DidGetUuid, base::RetainedRef(this)));
   }
 }
 
@@ -423,9 +414,15 @@ bool BlobDataHandle::CaptureSnapshot(
     std::optional<base::Time>* snapshot_modification_time) {
   // This method operates on a cloned blob remote; this lets us avoid holding
   // the |blob_remote_lock_| locked during the duration of the (synchronous)
-  // CaptureSnapshot call.
+  // GetMetadata call.
   mojo::Remote<mojom::blink::Blob> remote(CloneBlobRemote());
-  return remote->CaptureSnapshot(snapshot_size, snapshot_modification_time);
+  mojom::blink::BlobMetadataPtr metadata;
+  if (!remote->GetMetadata(&metadata) || !metadata) {
+    return false;
+  }
+  *snapshot_size = metadata->length;
+  *snapshot_modification_time = metadata->modification_time;
+  return true;
 }
 
 String BlobDataHandle::GetUuidMayBlock() {

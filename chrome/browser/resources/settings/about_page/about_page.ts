@@ -20,7 +20,9 @@ import 'chrome://resources/cr_elements/icons.html.js';
 import {PrefServiceObserverMixinLit} from '/shared/settings/prefs2/pref_service_observer_mixin_lit.js';
 import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
 import {WebUiListenerMixinLit} from 'chrome://resources/cr_elements/web_ui_listener_mixin_lit.js';
-import {assert} from 'chrome://resources/js/assert.js';
+// <if expr="not is_chromeos">
+import {assert, assertNotReachedCase} from 'chrome://resources/js/assert.js';
+// </if>
 // <if expr="_google_chrome">
 import {OpenWindowProxyImpl} from 'chrome://resources/js/open_window_proxy.js';
 // </if>
@@ -77,7 +79,6 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
   static override get properties() {
     return {
       currentUpdateStatusEvent_: {type: Object},
-      isManaged_: {type: Boolean},
       managedByIcon_: {type: String},
 
       // <if expr="_google_chrome and is_macosx">
@@ -104,7 +105,7 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
     progress: 0,
     status: UpdateStatus.DISABLED,
   };
-  protected accessor isManaged_: boolean = loadTimeData.getBoolean('isManaged');
+  protected readonly isManaged_: boolean = loadTimeData.getBoolean('isManaged');
   protected accessor managedByIcon_: string =
       loadTimeData.getString('managedByIcon');
 
@@ -132,8 +133,10 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
       loadTimeData.getString('settingsRefresh2026') !== '';
 
   // <if expr="_google_chrome">
-  protected accessor feedbackAllowedPref_:
+  private accessor feedbackAllowedPref_:
       chrome.settingsPrivate.PrefObject<boolean>|undefined;
+  private feedbackDisabledDialogEnabled_: boolean =
+      loadTimeData.getBoolean('feedbackDisabledDialogEnabled');
   // </if>
 
   private aboutBrowserProxy_: AboutPageBrowserProxy =
@@ -149,7 +152,9 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
     // </if>
 
     // <if expr="_google_chrome">
-    this.mirrorPref('feedback_allowed', 'feedbackAllowedPref_');
+    if (!this.feedbackDisabledDialogEnabled_) {
+      this.mirrorPref('feedback_allowed', 'feedbackAllowedPref_');
+    }
     // </if>
   }
 
@@ -177,15 +182,15 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
   }
   // </if>
 
+  // <if expr="_google_chrome and is_macosx">
   protected getPromoteUpdaterClass_(): string {
-    // <if expr="_google_chrome and is_macosx">
     if (this.promoteUpdaterStatus_.disabled) {
       return 'cr-secondary-text';
     }
-    // </if>
 
     return '';
   }
+  // </if>
 
   // <if expr="not is_chromeos">
   private startListening_() {
@@ -220,23 +225,23 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
     }
     this.aboutBrowserProxy_.promoteUpdater();
   }
-  // </if>
 
   protected onLearnMoreClick_(event: Event) {
     // Stop the propagation of events, so that clicking on links inside
     // actionable items won't trigger action.
     event.stopPropagation();
   }
+  // </if>
 
   protected onHelpClick_() {
     this.aboutBrowserProxy_.openHelpPage();
   }
 
+  // <if expr="not is_chromeos">
   protected onRelaunchClick_() {
     this.performRestart(RestartType.RELAUNCH);
   }
 
-  // <if expr="not is_chromeos">
   private updateShowUpdateStatus_() {
     if (this.obsoleteSystemInfo_.endOfLine) {
       this.showUpdateStatus_ = false;
@@ -274,7 +279,11 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
           });
         }
         return this.i18nAdvanced('aboutUpgradeUpdating');
-      default:
+      case UpdateStatus.DISABLED:
+      case UpdateStatus.DISABLED_BY_ADMIN:
+      case UpdateStatus.FAILED:
+      case UpdateStatus.FAILED_DOWNLOAD:
+      case UpdateStatus.FAILED_HTTP:
         let result = '';
         const message = this.currentUpdateStatusEvent_!.message;
         if (message) {
@@ -286,6 +295,8 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
         }
 
         return sanitizeInnerHtml(result, {tags: ['br', 'pre']});
+      default:
+        assertNotReachedCase(this.currentUpdateStatusEvent_!.status);
     }
   }
 
@@ -304,8 +315,15 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
       case UpdateStatus.UPDATED:
       case UpdateStatus.NEARLY_UPDATED:
         return 'cr:check-circle';
-      default:
+      case UpdateStatus.CHECKING:
+      case UpdateStatus.DISABLED:
+      case UpdateStatus.FAILED_DOWNLOAD:
+      case UpdateStatus.FAILED_HTTP:
+      case UpdateStatus.NEED_PERMISSION_TO_UPDATE:
+      case UpdateStatus.UPDATING:
         return '';
+      default:
+        assertNotReachedCase(this.currentUpdateStatusEvent_!.status);
     }
   }
 
@@ -321,8 +339,17 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
       case UpdateStatus.CHECKING:
       case UpdateStatus.UPDATING:
         return true;
-      default:
+      case UpdateStatus.DISABLED:
+      case UpdateStatus.DISABLED_BY_ADMIN:
+      case UpdateStatus.FAILED:
+      case UpdateStatus.FAILED_DOWNLOAD:
+      case UpdateStatus.FAILED_HTTP:
+      case UpdateStatus.NEARLY_UPDATED:
+      case UpdateStatus.NEED_PERMISSION_TO_UPDATE:
+      case UpdateStatus.UPDATED:
         return false;
+      default:
+        assertNotReachedCase(this.currentUpdateStatusEvent_!.status);
     }
     // </if>
     // <if expr="is_chromeos">
@@ -355,6 +382,11 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
   }
 
   // <if expr="_google_chrome">
+  protected shouldShowReportIssue_(): boolean {
+    return this.feedbackDisabledDialogEnabled_ ||
+        Boolean(this.feedbackAllowedPref_?.value);
+  }
+
   protected onReportIssueClick_() {
     this.aboutBrowserProxy_.openFeedbackDialog();
   }

@@ -2,13 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 import '//resources/cr_elements/cr_icon_button/cr_icon_button.js';
-import '//resources/cr_elements/cr_tooltip/cr_tooltip.js';
 
 import {I18nMixinLit} from '//resources/cr_elements/i18n_mixin_lit.js';
 import {assert} from '//resources/js/assert.js';
-import {EventTracker} from '//resources/js/event_tracker.js';
 import {loadTimeData} from '//resources/js/load_time_data.js';
-import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 
 import {recordBoolean, recordEnumerationValue} from './common.js';
@@ -35,7 +32,7 @@ export enum ThreadsRailAction {
 }
 // LINT.ThenChange(//tools/metrics/histograms/metadata/new_tab_page/enums.xml:NTPThreadsRailAction)
 
-function recordThreadsRailAction(action: ThreadsRailAction) {
+export function recordThreadsRailAction(action: ThreadsRailAction) {
   recordEnumerationValue(
       'NewTabPage.ThreadsRail.Action', action, ThreadsRailAction.MAX_VALUE + 1);
 }
@@ -83,57 +80,23 @@ export class ThreadsRailElement extends ThreadsRailElementBase {
   static override get properties() {
     return {
       config_: {type: Object},
-      inert: {
-        type: Boolean,
-        reflect: true,
-      },
-      suppressPointerHover_: {
-        type: Boolean,
-        reflect: true,
-      },
     };
   }
 
-  override accessor inert: boolean = false;
   private accessor config_: LhsRailConfig =
       loadTimeData.getValue('lhsRailConfig');
-  protected accessor suppressPointerHover_: boolean = false;
-  private eventTracker_: EventTracker = new EventTracker();
 
   override connectedCallback() {
     super.connectedCallback();
     recordBoolean('NewTabPage.ThreadsRail.Shown', true);
   }
 
-  override disconnectedCallback() {
-    super.disconnectedCallback();
-    this.unsuppressPointerHover_();
-  }
-
-  override willUpdate(changedProperties: PropertyValues<this>) {
-    super.willUpdate(changedProperties);
-    if (!changedProperties.has('inert')) {
-      return;
-    }
-
-    this.unsuppressPointerHover_();
-    // Suppress pointer hit-testing when leaving inert until the next real
-    // pointer event so Blink's post-layout hover recomputation at a stale
-    // pre-OOPIF mouse position does not re-trigger :hover or tooltips on
-    // collapse.
-    this.suppressPointerHover_ =
-        !this.inert && changedProperties.get('inert') === true;
-    if (this.suppressPointerHover_) {
-      this.eventTracker_.add(
-          window, 'pointermove', () => this.unsuppressPointerHover_());
-      this.eventTracker_.add(
-          window, 'pointerdown', () => this.unsuppressPointerHover_());
-    }
-  }
-
-  private unsuppressPointerHover_(): void {
-    this.eventTracker_.removeAll();
-    this.suppressPointerHover_ = false;
+  focusItemWithAction(clientAction: LhsClientAction): void {
+    const index =
+        this.getItems_().findIndex(item => item.clientAction === clientAction);
+    this.shadowRoot
+        .querySelector<HTMLElement>(`#iconsContainer [data-index="${index}"]`)
+        ?.focus();
   }
 
   protected getItems_(): LhsRailItem[] {
@@ -156,7 +119,7 @@ export class ThreadsRailElement extends ThreadsRailElementBase {
     recordThreadsRailAction(ThreadsRailAction.RAIL_BACKGROUND_CLICKED);
   }
 
-  protected onItemClick_(e: Event): void {
+  protected onItemClick_(e: MouseEvent): void {
     const index = Number((e.currentTarget as HTMLElement).dataset['index']);
     const item = this.getItems_()[index];
     if (!item) {
@@ -166,7 +129,7 @@ export class ThreadsRailElement extends ThreadsRailElementBase {
     switch (item.clientAction) {
       case LhsClientAction.EXPAND_RAIL:
         recordThreadsRailAction(ThreadsRailAction.EXPAND_RAIL_ITEM_CLICKED);
-        this.fire('expand-rail');
+        this.fire('expand-rail', e);
         return;
       case LhsClientAction.FOCUS_REALBOX_AIM:
         recordThreadsRailAction(

@@ -90,7 +90,6 @@
 #include "third_party/blink/public/mojom/page/page_visibility_state.mojom-shared.h"
 #include "ui/accessibility/ax_location_and_scroll_updates.h"
 #include "ui/accessibility/ax_mode.h"
-#include "ui/accessibility/ax_node.h"
 #include "ui/accessibility/platform/inspect/ax_event_recorder.h"
 #include "ui/base/clipboard/clipboard_metadata.h"
 #include "ui/base/dragdrop/mojom/drag_drop_types.mojom-forward.h"
@@ -170,6 +169,7 @@ class TextInputManager;
 class TouchEmulatorImpl;
 class WakeLockContextHost;
 class WebContentsDelegate;
+class WebContentsGuard;
 class WebContentsImpl;
 class WebContentsView;
 enum class PictureInPictureResult;
@@ -476,7 +476,6 @@ class CONTENT_EXPORT WebContentsImpl
                              size_t max_nodes,
                              base::TimeDelta timeout,
                              AXTreeSnapshotPolicy policy) override;
-  ui::AXTreeUpdate RequestAXTreeSnapshotWithinBrowserProcess() override;
   uint64_t GetUploadSize() override;
   uint64_t GetUploadPosition() override;
   const std::string& GetEncoding() override;
@@ -505,6 +504,7 @@ class CONTENT_EXPORT WebContentsImpl
   int GetCrashedErrorCode() override;
   bool IsBeingDestroyed() override;
   bool IsPrivileged() override;
+  void BoostBackgroundExecution() override;
   void NotifyNavigationStateChanged(InvalidateTypes changed_flags) override;
   void OnAudioStateChanged() override;
   base::TimeTicks GetLastActiveTimeTicks() override;
@@ -692,6 +692,8 @@ class CONTENT_EXPORT WebContentsImpl
       bool animate,
       const std::optional<cc::BrowserControlsOffsetTagModifications>&
           offset_tag_modifications) override;
+  void StartBrowserControlsAnimation(
+      const cc::BrowserControlsAnimationParams& params) override;
   void SetSupportsDraggableRegions(bool supports_draggable_regions) override;
   void SetV8CompileHints(base::ReadOnlySharedMemoryRegion data) override;
   void SetTabSwitchStartTime(base::TimeTicks start_time,
@@ -767,6 +769,7 @@ class CONTENT_EXPORT WebContentsImpl
   void DOMContentLoaded(RenderFrameHostImpl* render_frame_host) override;
   void ScriptToolsReadyStateChanged(
       RenderFrameHostImpl* render_frame_host) override;
+  void OnDocumentUsedWebOtp(RenderFrameHostImpl* render_frame_host) override;
   void DocumentOnLoadCompleted(RenderFrameHostImpl* render_frame_host) override;
   void UpdateTitle(RenderFrameHostImpl* render_frame_host,
                    const std::u16string& title) override;
@@ -796,9 +799,6 @@ class CONTENT_EXPORT WebContentsImpl
   std::string DumpAccessibilityTree(
       ui::AXApiType::Type api_type,
       std::vector<ui::AXPropertyFilter> property_filters) override;
-  void ApplyAXTreeFixingResult(ui::AXTreeID tree_id,
-                               ui::AXNodeID node_id,
-                               ax::mojom::Role role) override;
   void RecordAccessibilityEvents(
       bool start_recording,
       std::optional<ui::AXEventCallback> callback) override;
@@ -1048,7 +1048,6 @@ class CONTENT_EXPORT WebContentsImpl
   bool IsJavaScriptDialogShowing() const override;
   bool ShouldIgnoreUnresponsiveRenderer() override;
   bool IsGuest() override;
-  std::optional<SkColor> GetBaseBackgroundColor() override;
   [[nodiscard]] std::unique_ptr<PrefetchHandle> StartPrefetch(
       const GURL& prefetch_url,
       bool use_prefetch_proxy,
@@ -1159,6 +1158,7 @@ class CONTENT_EXPORT WebContentsImpl
       HardwareBufferResultCallback callback) override;
 #endif
   bool SupportsForwardTransitionAnimation() override;
+  bool IsForInitialWebUI() const override;
 
 #if BUILDFLAG(IS_ANDROID)
   void SetSupportsForwardTransitionAnimation(bool supports);
@@ -1166,6 +1166,7 @@ class CONTENT_EXPORT WebContentsImpl
 
   // RenderWidgetHostDelegate --------------------------------------------------
 
+  std::optional<SkColor> GetBaseBackgroundColor() override;
   void SetTopControlsShownRatio(RenderWidgetHostImpl* render_widget_host,
                                 float ratio) override;
   void SetTopControlsGestureScrollInProgress(bool in_progress) override;
@@ -1384,7 +1385,7 @@ class CONTENT_EXPORT WebContentsImpl
   void NotifyBeforeFormRepostWarningShow() override;
 
   // Activate this WebContents and show a form repost warning.
-  void ActivateAndShowRepostFormWarningDialog() override;
+  bool ActivateAndShowRepostFormWarningDialog() override;
 
   void MediaMutedStatusChanged(const MediaPlayerId& id, bool muted);
 
@@ -1682,8 +1683,8 @@ class CONTENT_EXPORT WebContentsImpl
     return pointer_lock_widget_;
   }
 
-  const std::set<raw_ptr<RenderFrameHostImpl, SetExperimental>>&
-  fullscreen_frames_for_testing() const {
+  const std::set<raw_ptr<RenderFrameHostImpl>>& fullscreen_frames_for_testing()
+      const {
     return fullscreen_frames_;
   }
 
@@ -1732,6 +1733,7 @@ class CONTENT_EXPORT WebContentsImpl
 
   friend class WebContentsObserver;
   friend class WebContents;  // To implement factory methods.
+  friend class WebContentsGuard;
 
   friend class RenderFrameHostImplBeforeUnloadBrowserTest;
   friend class WebContentsImplBrowserTest;
@@ -2125,6 +2127,11 @@ class CONTENT_EXPORT WebContentsImpl
   // `render_frame_host`.
   void ClosePopupWidgetsForFrame(RenderFrameHost* render_frame_host);
 
+  // Closes and destroys any pending or shown popup widgets that were created by
+  // a frame other than `focused_frame`.
+  void ClosePopupWidgetsNotCreatedByFrame(
+      const RenderFrameHostImpl& focused_frame);
+
   // Finds the new CreatedWindow by |main_frame_widget_route_id|, initializes
   // it for renderer-initiated creation, and returns it. Note that this can only
   // be called once as this call also removes it from the internal map.
@@ -2365,11 +2372,6 @@ class CONTENT_EXPORT WebContentsImpl
   // JavascriptDialogManager.
   void CancelDialogManagerDialogs(bool reset_state);
 
-  // Recursively constructs a vector of AXNodeData objects for the children of
-  // the given |node|.
-  void RecursivelyConstructAXTree(ui::AXNode* node,
-                                  std::vector<ui::AXNodeData>& nodes);
-
   void StartRecordingAccessibilityEvents(ui::AXApiType::Type api_type,
                                          ui::AXEventCallback callback);
 
@@ -2423,8 +2425,7 @@ class CONTENT_EXPORT WebContentsImpl
 
   // This map holds widgets that were created on behalf of the renderer but
   // haven't been shown yet.
-  std::map<GlobalRoutingID, raw_ptr<RenderWidgetHost, CtnExperimental>>
-      pending_widgets_;
+  std::map<GlobalRoutingID, raw_ptr<RenderWidgetHost>> pending_widgets_;
 
   // Watches for the destruction of items in `pending_widgets_`.
   std::map<RenderWidgetHost*,
@@ -2659,8 +2660,7 @@ class CONTENT_EXPORT WebContentsImpl
 
   // All live RenderWidgetHostImpls that are created by this object and may
   // outlive it.
-  base::flat_map<viz::FrameSinkId,
-                 raw_ptr<RenderWidgetHostImpl, SetExperimental>>
+  base::flat_map<viz::FrameSinkId, raw_ptr<RenderWidgetHostImpl>>
       created_widgets_;
 
   // Process id of the shown fullscreen widget, or kInvalidUniqueID if there is
@@ -2836,7 +2836,7 @@ class CONTENT_EXPORT WebContentsImpl
 
   // Stores a set of frames that are fullscreen.
   // See https://fullscreen.spec.whatwg.org.
-  std::set<raw_ptr<RenderFrameHostImpl, SetExperimental>> fullscreen_frames_;
+  std::set<raw_ptr<RenderFrameHostImpl>> fullscreen_frames_;
 
   // Store an ID for the frame that is currently fullscreen, or an invalid ID if
   // there is none.
@@ -2971,6 +2971,10 @@ class CONTENT_EXPORT WebContentsImpl
 #if BUILDFLAG(IS_ANDROID)
   bool supports_forward_transition_animation_ = true;
 #endif  // !BUILDFLAG(IS_ANDROID)
+
+  // Set at creation from `CreateParams::is_for_initial_webui` and never mutated
+  // afterwards.
+  bool is_for_initial_webui_ = false;
 
   // True while any frame in this WebContents is changing RenderFrameHosts
   // during a navigation commit, including while the RenderFrameHostManager is

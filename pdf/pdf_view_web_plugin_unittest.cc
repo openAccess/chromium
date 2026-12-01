@@ -125,6 +125,7 @@ using ::testing::IsTrue;
 using ::testing::Matcher;
 using ::testing::MockFunction;
 using ::testing::NiceMock;
+using ::testing::Not;
 using ::testing::Optional;
 using ::testing::Pair;
 using ::testing::Pointwise;
@@ -375,7 +376,9 @@ class FakePdfViewWebPluginClient : public PdfViewWebPlugin::Client {
 
   MOCK_METHOD(std::unique_ptr<PdfAccessibilityDataHandler>,
               CreateAccessibilityDataHandler,
-              (PdfAccessibilityActionHandler*, blink::WebPluginContainer*),
+              (PdfAccessibilityActionHandler*,
+               PdfAccessibilityImageFetcher*,
+               blink::WebPluginContainer*),
               (override));
 #if BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
   MOCK_METHOD(void,
@@ -1163,6 +1166,18 @@ TEST_F(PdfViewWebPluginTest, IsPasswordProtected) {
   base::test::TestFuture<bool> future;
   plugin_->IsPasswordProtected(future.GetCallback());
   EXPECT_TRUE(future.Get());
+}
+
+TEST_F(PdfViewWebPluginTest, GetImageBitmap) {
+  SkBitmap expected_bitmap;
+  expected_bitmap.allocN32Pixels(24, 36);
+  EXPECT_CALL(*engine_ptr_, GetImageBitmap(1u, 3, 4096u))
+      .WillOnce(Return(expected_bitmap));
+
+  SkBitmap result = plugin_->GetImageBitmap(1u, 3, 4096u);
+  EXPECT_FALSE(result.drawsNothing());
+  EXPECT_EQ(24, result.width());
+  EXPECT_EQ(36, result.height());
 }
 
 TEST_F(PdfViewWebPluginTest, GetAccessibilityDocInfoWithCopyAccessibleAllowed) {
@@ -3682,9 +3697,7 @@ TEST_P(PdfViewWebPluginInkTest, SendThumbnail) {
         EXPECT_THAT(dict, base::test::DictionaryHasValues(expected));
 
         // Test `dict` contains the image data, but not the exact value.
-        const auto* blob = dict.FindBlob("imageData");
-        ASSERT_TRUE(blob);
-        EXPECT_FALSE(blob->empty());
+        EXPECT_THAT(dict.FindBlob("imageData"), Optional(Not(IsEmpty())));
       });
   SendThumbnail(/*message_id=*/"foo", /*page_size=*/{50, 25});
 }
@@ -3701,9 +3714,7 @@ TEST_P(PdfViewWebPluginInkTest, SendThumbnailWithNoStrokes) {
         EXPECT_THAT(dict, base::test::DictionaryHasValues(expected));
 
         // Test `dict` contains the image data, but not the exact value.
-        const auto* blob = dict.FindBlob("imageData");
-        ASSERT_TRUE(blob);
-        EXPECT_FALSE(blob->empty());
+        EXPECT_THAT(dict.FindBlob("imageData"), Optional(Not(IsEmpty())));
       });
   SendThumbnail(/*message_id=*/"foo", /*page_size=*/{50, 25});
 }
@@ -4077,8 +4088,11 @@ TEST_P(PdfViewWebPluginInkTest, DrawText) {
       .alignment = TextAlignment::kLeft,
       .orientation = 0,
       .viewport_orientation = PageOrientation::kOriginal,
-      .is_bold = true,
-      .is_italic = false,
+      .styles =
+          {
+              .is_bold = true,
+              .is_italic = false,
+          },
       .text = "Hello",
   };
   plugin_->ink_module_client_for_testing()->DrawText(

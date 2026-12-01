@@ -30,6 +30,7 @@ const SAMPLE_INPUT_STATE = new MockInputState({
       menuLabel: 'Deep Search',
       disableActiveModelSelection: false,
       chipLabel: '',
+      chipA11yLabel: '',
       hintText: '',
       aimUrlParams: [],
       menuTooltip: '',
@@ -40,6 +41,7 @@ const SAMPLE_INPUT_STATE = new MockInputState({
       menuLabel: 'Generate Image',
       disableActiveModelSelection: false,
       chipLabel: '',
+      chipA11yLabel: '',
       hintText: '',
       aimUrlParams: [],
       menuTooltip: '',
@@ -370,6 +372,39 @@ suite('NewTabPageRealboxNextTest', () => {
     // Assert.
     const event = await whenOpenComposeBox;
     assertEquals(ToolMode.kImageGen, event.detail.mode);
+  });
+
+  test('hides the "+" entrypoint when PEC allows no inputs', async () => {
+    const entrypointAndMenu =
+        realbox.shadowRoot.querySelector<ContextualEntrypointAndMenuElement>(
+            '#context');
+    assertTrue(!!entrypointAndMenu);
+    assertTrue(entrypointAndMenu.usePecApi);
+    assertTrue(!!entrypointAndMenu.shadowRoot.querySelector(
+        'cr-composebox-contextual-entrypoint-button'));
+
+    testProxy.callbackRouterRemote.onInputStateChanged(new MockInputState());
+    await testProxy.callbackRouterRemote.$.flushForTesting();
+    await microtasksFinished();
+
+    assertFalse(!!entrypointAndMenu.shadowRoot.querySelector(
+        'cr-composebox-contextual-entrypoint-button'));
+  });
+
+  test('reports the "+" element as it is added and removed', async () => {
+    const whenRemoved = eventToPromise<CustomEvent<HTMLElement|null>>(
+        'contextual-entrypoint-changed', realbox);
+    testProxy.callbackRouterRemote.onInputStateChanged(new MockInputState());
+    await testProxy.callbackRouterRemote.$.flushForTesting();
+    assertEquals(null, (await whenRemoved).detail);
+
+    const whenAdded = eventToPromise<CustomEvent<HTMLElement|null>>(
+        'contextual-entrypoint-changed', realbox);
+    testProxy.callbackRouterRemote.onInputStateChanged(SAMPLE_INPUT_STATE);
+    await testProxy.callbackRouterRemote.$.flushForTesting();
+    const entrypoint = (await whenAdded).detail;
+    assertTrue(!!entrypoint);
+    assertEquals('entrypoint', entrypoint.id);
   });
 
   test('pasting files opens composebox', async () => {

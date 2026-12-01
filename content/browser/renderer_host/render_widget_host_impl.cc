@@ -19,6 +19,7 @@
 #include "base/command_line.h"
 #include "base/debug/alias.h"
 #include "base/debug/dump_without_crashing.h"
+#include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -42,7 +43,9 @@
 #include "base/trace_event/optional_trace_event.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
+#include "cc/base/features.h"
 #include "cc/base/switches.h"
+#include "cc/input/browser_controls_animation_params.h"
 #include "cc/input/browser_controls_offset_tag_modifications.h"
 #include "cc/trees/browser_controls_params.h"
 #include "cc/trees/render_frame_metadata.h"
@@ -392,6 +395,26 @@ void DismissUnboundedSurfaceOnKeyDown(
        key_event.GetType() == WebInputEvent::Type::kKeyDown)) {
     host->GetView()->DismissUnboundedSurface();
   }
+}
+
+gfx::Rect ClampPopupBounds(const gfx::Rect& bounds) {
+  if (!base::FeatureList::IsEnabled(features::kClampPopupBounds)) {
+    return bounds;
+  }
+
+  // More than twice the width of an 8K display, so it never constrains a
+  // real popup, while keeping the area (2^28) well inside int. The limit does
+  // not depend on the popup's display, which is unknown until the popup's
+  // view gets a native window in InitAsPopup().
+  constexpr int kMaxPopupWidthOrHeight = 16384;
+  static_assert(kMaxPopupWidthOrHeight <= std::numeric_limits<int>::max() / 4 /
+                                              kMaxPopupWidthOrHeight,
+                "kMaxPopupWidthOrHeight squared must stay well inside int");
+
+  gfx::Rect clamped(bounds);
+  clamped.set_width(std::min(clamped.width(), kMaxPopupWidthOrHeight));
+  clamped.set_height(std::min(clamped.height(), kMaxPopupWidthOrHeight));
+  return clamped;
 }
 
 }  // namespace
@@ -857,6 +880,10 @@ void RenderWidgetHostImpl::Init() {
   // receive them. This call will inform the renderer that the widget is shown.
   if (pending_show_params_) {
     CHECK(blink_widget_.is_bound());
+    if (pending_show_params_->visible_time_request) {
+      pending_show_params_->visible_time_request->browser_dispatch_time =
+          base::TimeTicks::Now();
+    }
     blink_widget_->WasShown(
         pending_show_params_->is_evicted,
         std::move(pending_show_params_->visible_time_request));
@@ -982,6 +1009,10 @@ void RenderWidgetHostImpl::WasShown(
 
   CHECK(!pending_show_params_);
   if (!waiting_for_init_) {
+    if (record_tab_switch_time_request) {
+      record_tab_switch_time_request->browser_dispatch_time =
+          base::TimeTicks::Now();
+    }
     blink_widget_->WasShown(view_->is_evicted(),
                             std::move(record_tab_switch_time_request));
   } else {
@@ -1038,6 +1069,7 @@ void RenderWidgetHostImpl::RequestSuccessfulPresentationTimeForNextFrame(
     return;
   }
   CHECK(!pending_show_params_);
+  visible_time_request.browser_dispatch_time = base::TimeTicks::Now();
   blink_widget_->RequestSuccessfulPresentationTimeForNextFrame(
       std::move(visible_time_request));
 }
@@ -1845,14 +1877,27 @@ void RenderWidgetHostImpl::ForwardKeyboardEventWithCommands(
   CHECK(WebInputEvent::IsKeyboardEventType(key_event.GetType()));
 
   TRACE_EVENT0("input", "RenderWidgetHostImpl::ForwardKeyboardEvent");
-  if (owner_delegate_ &&
-      !owner_delegate_->MayRenderWidgetForwardKeyboardEvent(key_event)) {
+  // When the delegate itself ignores input (e.g. a tab-modal dialog on this
+  // WebContents), drop the event before browser pre-handling as usual. Still
+  // invoke MayRenderWidgetForwardKeyboardEvent() for its ignored-input side
+  // effect (RenderViewHostImpl notifies delegate_->OnIgnoredUIEvent() on
+  // keydown so modal dialogs can re-focus).
+  // When input is ignored only because the renderer process is blocked (e.g. a
+  // sibling tab sharing this RenderProcessHost opened window.print() or a JS
+  // dialog), defer the forwarding gates below until after
+  // PreHandleKeyboardEvent() so browser-level shortcuts and Esc /
+  // press-and-hold Esc fullscreen exit still run before dropping dispatch to
+  // the renderer.
+  if (!delegate_ || delegate_->ShouldIgnoreWebInputEvents(key_event)) {
+    if (owner_delegate_) {
+      std::ignore =
+          owner_delegate_->MayRenderWidgetForwardKeyboardEvent(key_event);
+    }
     return;
   }
 
-  if (IsIgnoringWebInputEvents(key_event)) {
-    return;
-  }
+  const bool process_blocked =
+      agent_scheduling_group_->GetProcess()->IsBlocked();
 
   if (!GetProcess()->IsInitializedAndNotDead()) {
     return;
@@ -1871,32 +1916,38 @@ void RenderWidgetHostImpl::ForwardKeyboardEventWithCommands(
     }
   }
 
+  const ui::DomCode dom_code = static_cast<ui::DomCode>(key_event.dom_code);
+
   // First, let keypress listeners take a shot at handling the event.  If a
   // listener handles the event, it should not be propagated to the renderer.
-  if (KeyPressListenersHandleEvent(key_event)) {
-    // Some keypresses that are accepted by the listener may be followed by Char
-    // and KeyUp events, which should be ignored.
+  if (!process_blocked && KeyPressListenersHandleEvent(key_event)) {
+    // Some keypresses that are accepted by the listener may be followed by
+    // Char and KeyUp events, which should be ignored.
     suppress_events_until_keydown_ = true;
+    suppressed_keys_.insert(dom_code);
     return;
   }
 
-  if (suppress_events_until_keydown_) {
-    // If the preceding RawKeyDown event was handled by the browser, then we
-    // need to suppress all events generated by it until the next RawKeyDown or
-    // KeyDown event.
-    // However, always prehandle the Esc KeyUp events because they are needed to
+  // Suppress Char events after a browser-handled keydown until the next
+  // RawKeyDown or KeyDown event.
+  if (key_event.GetType() == WebKeyboardEvent::Type::kChar &&
+      suppress_events_until_keydown_) {
+    return;
+  }
+
+  if (key_event.GetType() == WebKeyboardEvent::Type::kKeyUp &&
+      suppressed_keys_.erase(dom_code)) {
+    // Always prehandle the Esc KeyUp events because they are needed to
     // manage press-and-hold Esc key shortcuts for exiting browser fullscreen
     // and keyboard lock.
-    if (key_event.GetType() == WebKeyboardEvent::Type::kKeyUp ||
-        key_event.GetType() == WebKeyboardEvent::Type::kChar) {
-      if (key_event.GetType() == WebKeyboardEvent::Type::kKeyUp &&
-          key_event.windows_key_code == ui::VKEY_ESCAPE) {
-        delegate_->PreHandleKeyboardEvent(key_event);
-      }
-      return;
+    if (key_event.windows_key_code == ui::VKEY_ESCAPE) {
+      delegate_->PreHandleKeyboardEvent(key_event);
     }
-    CHECK(key_event.GetType() == WebKeyboardEvent::Type::kRawKeyDown ||
-          key_event.GetType() == WebKeyboardEvent::Type::kKeyDown);
+    return;
+  }
+
+  if (key_event.GetType() == WebKeyboardEvent::Type::kRawKeyDown ||
+      key_event.GetType() == WebKeyboardEvent::Type::kKeyDown) {
     suppress_events_until_keydown_ = false;
   }
 
@@ -1904,12 +1955,12 @@ void RenderWidgetHostImpl::ForwardKeyboardEventWithCommands(
 
   // Only pre-handle the key event if it's not handled by the input method.
   if (delegate_ && !key_event.skip_if_unhandled) {
-    // We need to set |suppress_events_until_keydown_| to true if
-    // PreHandleKeyboardEvent() handles the event, but |this| may already be
-    // destroyed at that time. So set |suppress_events_until_keydown_| true
-    // here, then revert it afterwards when necessary.
+    // PreHandleKeyboardEvent() may destroy `this`, so set the suppression flag
+    // and insert the key into the set before calling it. Undo both afterwards
+    // if the keydown is not handled.
     if (key_event.GetType() == WebKeyboardEvent::Type::kRawKeyDown) {
       suppress_events_until_keydown_ = true;
+      suppressed_keys_.insert(dom_code);
     }
 
     const auto weak_this = weak_factory_.GetWeakPtr();
@@ -1934,9 +1985,28 @@ void RenderWidgetHostImpl::ForwardKeyboardEventWithCommands(
         break;
     }
 
+    if (!weak_this) {
+      return;
+    }
+
     if (key_event.GetType() == WebKeyboardEvent::Type::kRawKeyDown) {
       suppress_events_until_keydown_ = false;
+      suppressed_keys_.erase(dom_code);
     }
+  }
+
+  // Check whether forwarding to the renderer is allowed (deferred until after
+  // PreHandleKeyboardEvent() so browser pre-handling still runs while the
+  // renderer process is blocked). Do not forward events that entered while the
+  // process was blocked even if PreHandleKeyboardEvent() unblocked it
+  // re-entrantly, since pre-forwarding gates above were bypassed.
+  if (owner_delegate_ &&
+      !owner_delegate_->MayRenderWidgetForwardKeyboardEvent(key_event)) {
+    return;
+  }
+
+  if (process_blocked || IsIgnoringWebInputEvents(key_event)) {
+    return;
   }
 
   auto* touch_emulator = GetTouchEmulator(/*create_if_necessary=*/false);
@@ -2502,7 +2572,11 @@ void RenderWidgetHostImpl::ResetStateForCreatedRenderWidget(
   //
   // This also stops the event ack timeout to ensure the hung renderer mechanism
   // is working properly.
+  auto weak_this = weak_factory_.GetWeakPtr();
   SetupInputRouter();
+  if (!weak_this) {
+    return;
+  }
 
   render_frame_metadata_provider_.ResetFrameTokenMessageQueue();
 }
@@ -2656,9 +2730,13 @@ void RenderWidgetHostImpl::OnMouseEventAck(
     const input::MouseEventWithLatencyInfo& mouse_event,
     blink::mojom::InputEventResultSource ack_source,
     blink::mojom::InputEventResultState ack_result) {
+  const auto weak_this = weak_factory_.GetWeakPtr();
   GetRenderInputRouter()->GetLatencyTracker()->OnInputEventAck(
       mouse_event.event, &mouse_event.latency, ack_result);
   NotifyObserversOfInputEventAcks(ack_source, ack_result, mouse_event.event);
+  if (!weak_this) {
+    return;
+  }
 
   // Give the delegate the ability to handle a mouse event that wasn't consumed
   // by the renderer. eg. Back/Forward mouse buttons.
@@ -2791,6 +2869,8 @@ void RenderWidgetHostImpl::RendererIsResponsive() {
     is_unresponsive_ = false;
     if (delegate_) {
       delegate_->RendererResponsive(this);
+      // Do not add code after this since the Delegate may delete this
+      // RenderWidgetHostImpl in RendererResponsive.
     }
   }
 }
@@ -2827,9 +2907,13 @@ void RenderWidgetHostImpl::OnKeyboardEventAck(
     const input::NativeWebKeyboardEventWithLatencyInfo& event,
     blink::mojom::InputEventResultSource ack_source,
     blink::mojom::InputEventResultState ack_result) {
+  const auto weak_this = weak_factory_.GetWeakPtr();
   GetRenderInputRouter()->GetLatencyTracker()->OnInputEventAck(
       event.event, &event.latency, ack_result);
   NotifyObserversOfInputEventAcks(ack_source, ack_result, event.event);
+  if (!weak_this) {
+    return;
+  }
 
   bool processed =
       (blink::mojom::InputEventResultState::kConsumed == ack_result);
@@ -2839,7 +2923,6 @@ void RenderWidgetHostImpl::OnKeyboardEventAck(
   // of this key event.
   if (delegate_ && !processed && !IsHidden() &&
       !event.event.skip_if_unhandled) {
-    const auto weak_this = weak_factory_.GetWeakPtr();
     if (delegate_->HandleKeyboardEvent(event.event)) {
       if (event.event.is_browser_shortcut) {
         DismissUnboundedSurfaceOnKeyDown(weak_this, event.event);
@@ -2862,8 +2945,10 @@ void RenderWidgetHostImpl::SetPopupBounds(const gfx::Rect& bounds,
   // same time until it acked the changes. Otherwise, if they simultaneously
   // change bounds, browser's bounds can be clobbered.
   if (view_ && !waiting_for_screen_rects_ack_) {
+    const gfx::Rect clamped_bounds = ClampPopupBounds(bounds);
     gfx::Rect constrained_bounds =
-        delegate_ ? delegate_->ConstrainPopupBounds(bounds) : bounds;
+        delegate_ ? delegate_->ConstrainPopupBounds(clamped_bounds)
+                  : clamped_bounds;
     view_->SetBounds(constrained_bounds);
   }
   std::move(callback).Run();
@@ -2975,8 +3060,12 @@ void RenderWidgetHostImpl::NotifyObserversOfInputEventWithSource(
     const WebInputEvent& event,
     input::InputEventSource source,
     bool dispatched_to_renderer) {
+  auto weak_this = weak_factory_.GetWeakPtr();
   for (auto& observer : input_event_observers_) {
     observer.OnInputEvent(*this, event, source);
+    if (!weak_this) {
+      return;
+    }
   }
 
   // This call includes non-dispatched events, see the header file comment.
@@ -2991,8 +3080,12 @@ void RenderWidgetHostImpl::NotifyObserversOfInputEventAcks(
     blink::mojom::InputEventResultSource ack_source,
     blink::mojom::InputEventResultState ack_result,
     const WebInputEvent& event) {
+  auto weak_this = weak_factory_.GetWeakPtr();
   for (auto& input_event_observer : input_event_observers_) {
     input_event_observer.OnInputEventAck(*this, ack_source, ack_result, event);
+    if (!weak_this) {
+      return;
+    }
   }
 }
 
@@ -3052,7 +3145,8 @@ void RenderWidgetHostImpl::ShowPopup(const gfx::Rect& initial_screen_rect,
   // the delegate shutdown but this widget is not yet destroyed.
   if (delegate_) {
     delegate_->ShowCreatedWidget(GetProcess()->GetID(), GetRoutingID(),
-                                 initial_screen_rect, anchor_screen_rect);
+                                 ClampPopupBounds(initial_screen_rect),
+                                 anchor_screen_rect);
   }
   std::move(callback).Run();
 }
@@ -3160,6 +3254,21 @@ void RenderWidgetHostImpl::UpdateBrowserControlsState(
       constraints, current, animate, offset_tag_modifications);
 }
 
+void RenderWidgetHostImpl::StartBrowserControlsAnimation(
+    const cc::BrowserControlsAnimationParams& params) {
+  CHECK(base::FeatureList::IsEnabled(features::kControlsInBrowser));
+  // Only the primary main frame has browser controls.
+  if (delegate_ && !delegate_->IsWidgetForPrimaryMainFrame(this)) {
+    return;
+  }
+  // There is no input handler to receive the message until the renderer
+  // widget exists.
+  if (!renderer_initialized()) {
+    return;
+  }
+  GetWidgetInputHandler()->StartBrowserControlsAnimation(params);
+}
+
 void RenderWidgetHostImpl::StartDragging(
     RenderFrameHost& source_rfh,
     blink::mojom::DragDataPtr drag_data,
@@ -3168,6 +3277,13 @@ void RenderWidgetHostImpl::StartDragging(
     const gfx::Vector2d& cursor_offset_in_dip,
     const gfx::Rect& drag_obj_rect_in_dip,
     blink::mojom::DragEventSourceInfoPtr event_info) {
+  for (const blink::mojom::DragItemPtr& item : drag_data->items) {
+    if (item->is_file_system_file() && item->get_file_system_file()->size < 0) {
+      mojo::ReportBadMessage("Invalid filesystem file size in drag data");
+      return;
+    }
+  }
+
   DropData drop_data = DragDataToDropData(*drag_data);
   DropData filtered_data(drop_data);
   RenderProcessHost* process = GetProcess();
@@ -3557,6 +3673,23 @@ TouchEmulatorImpl* RenderWidgetHostImpl::GetTouchEmulator(
 
 void RenderWidgetHostImpl::TextInputStateChanged(
     ui::mojom::TextInputStatePtr state) {
+  // A page in the back-forward cache must not claim text input. If any widget
+  // in a cached page (main frame, subframe, fenced frame, or popup) sends a
+  // non-NONE state, evict the page rather than silently dropping the update
+  // (which would leave cached TextInputState out of sync on restore). NONE is
+  // allowed since it cannot make this widget the active text input target.
+  if (state->type != ui::TEXT_INPUT_TYPE_NONE) {
+    const bool evicted =
+        view_ ? view_->EvictIfInBackForwardCache(
+                    DisallowActivationReasonId::kTextInputStateChanged)
+              : (owner_delegate_ &&
+                 owner_delegate_->EvictIfInBackForwardCache(
+                     DisallowActivationReasonId::kTextInputStateChanged));
+    if (evicted) {
+      return;
+    }
+  }
+
   saved_text_input_state_for_suppression_.reset();
   if (!view_) {
     return;
@@ -4367,6 +4500,7 @@ void RenderWidgetHostImpl::SetupRenderInputRouter() {
 
 void RenderWidgetHostImpl::SetupInputRouter() {
   suppress_events_until_keydown_ = false;
+  suppressed_keys_.clear();
   monitoring_composition_info_ = false;
   GetRenderInputRouter()->SetupInputRouter(GetScaleFactorForView(view_.get()));
 }

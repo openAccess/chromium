@@ -10,6 +10,7 @@
 #include "chrome/browser/extensions/extension_service_test_base.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/extensions/search_override_stack.h"
+#include "components/prefs/pref_service.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/browser/extension_pref_names.h"
 #include "extensions/browser/extension_prefs.h"
@@ -387,16 +388,15 @@ TEST_F(ExtensionSettingsOverriddenDialogUnitTest,
 }
 
 TEST_F(ExtensionSettingsOverriddenDialogUnitTest,
-       RecordsSearchOverrideStackOncePerExtensionWhenShown) {
+       RecordsSearchOverrideStackWhenShown) {
   base::HistogramTester histogram_tester;
   const extensions::Extension* extension = AddExtension();
 
   // A search dialog whose "previous choice" is an extension the user never
-  // acknowledged, re-shown on every search until they choose.
+  // acknowledged.
   auto create_params = [&]() {
     ExtensionSettingsOverriddenDialog::Params params =
         CreateTestDialogParams(extension->id());
-    params.unlimited_shows = true;
     params.search_override_stack.emplace();
     params.search_override_stack->state = extensions::SearchOverrideStackState::
         kUnacknowledgedChainOverNonExtensionDefault;
@@ -420,22 +420,6 @@ TEST_F(ExtensionSettingsOverriddenDialogUnitTest,
   histogram_tester.ExpectUniqueSample(
       kDialogResultForChainOverDefaultHistogramName,
       DialogResult::kDialogDismissed, 1);
-
-  // The stack is recorded once; the result every time.
-  {
-    ExtensionSettingsOverriddenDialog controller(create_params(), *profile());
-    EXPECT_TRUE(controller.ShouldShow());
-    controller.OnDialogWillBeShown();
-    controller.HandleDialogResult(DialogResult::kKeepNewSettings);
-  }
-
-  histogram_tester.ExpectTotalCount(kStackStateHistogramName, 1);
-  histogram_tester.ExpectTotalCount(kChainLengthHistogramName, 1);
-  histogram_tester.ExpectBucketCount(
-      kDialogResultForChainOverDefaultHistogramName,
-      DialogResult::kKeepNewSettings, 1);
-  histogram_tester.ExpectTotalCount(
-      kDialogResultForChainOverDefaultHistogramName, 2);
 }
 
 TEST_F(ExtensionSettingsOverriddenDialogUnitTest,

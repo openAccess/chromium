@@ -222,6 +222,18 @@ class ActorEngine : public ToolDelegate {
   // pass.
   void OnPreExecutionChecksComplete();
 
+  // Interrupts the owner task on behalf of a tool. Posted by
+  // `InterruptFromTool()`.
+  void DoInterruptFromTool();
+
+  // Uninterrupts the owner task on behalf of a tool. Posted by
+  // `UninterruptFromTool()`.
+  void DoUninterruptFromTool();
+
+  // Runs `deferred_finish_tool_invoke_` if it is still pending and
+  // `owner_task_` is in `kActing`.
+  void FlushDeferredFinishToolInvoke();
+
   // The current state of the execution engine.
   State state_;
 
@@ -270,6 +282,10 @@ class ActorEngine : public ToolDelegate {
   // the members its tools reach through `ToolDelegate` so that it is destroyed
   // first.
   const std::unique_ptr<ToolController> tool_controller_;
+
+  // Holds a deferred `FinishedToolInvoke` call if a tool finishes while
+  // `owner_task_` is in `kWaitingOnUser`.
+  base::OnceClosure deferred_finish_tool_invoke_;
 
   // Weak pointer factory.
   base::WeakPtrFactory<ActorEngine> weak_ptr_factory_{this};

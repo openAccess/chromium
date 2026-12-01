@@ -47,7 +47,6 @@
 #include "content/browser/renderer_host/origin_trial_state_host_impl.h"
 #include "content/browser/renderer_host/render_process_host_impl.h"
 #include "content/browser/renderer_host/text_input_manager.h"
-#include "content/browser/sms/test/mock_sms_provider.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/common/content_navigation_policy.h"
 #include "content/common/features.h"
@@ -70,6 +69,7 @@
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "content/public/common/child_process_id.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/content_switches.h"
@@ -314,8 +314,6 @@ class RenderFrameHostImplBrowserTest : public ContentBrowserTest {
     // is integrated into WebView.
     command_line->AppendSwitchASCII(blink::switches::kJavaScriptFlags,
                                     "--expose_gc");
-
-    command_line->AppendSwitchASCII(switches::kEnableBlinkFeatures, "WebOTP");
 
     // URLLoaderFactoryNotTrusted test could trigger ReportBadMessage and crash
     // network service process. Use kIgnoreBadMessageForTesting switch to
@@ -4059,40 +4057,20 @@ std::optional<GURL> GetCanonicalUrlFromFrame(RenderFrameHostImpl* frame) {
 IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest, GetCanonicalUrl_None) {
   EXPECT_TRUE(NavigateToURL(shell(), GURL(url::kAboutBlankURL)));
 
-  base::HistogramTester histogram_tester;
   std::optional<GURL> canon_url =
       GetCanonicalUrlFromFrame(web_contents()->GetPrimaryMainFrame());
   // No canonical link should be returned if the page has none.
   ASSERT_FALSE(canon_url.has_value());
-  content::FetchHistogramsFromChildProcesses();
-
-#if BUILDFLAG(IS_ANDROID)
-  ASSERT_TRUE(base::TimeTicks::IsHighResolution())
-      << "The Blink.Frame.GetCanonicalUrlRendererTime histogram has "
-         "microseconds precision and requires a high-resolution clock";
-  histogram_tester.ExpectTotalCount("Blink.Frame.GetCanonicalUrlRendererTime",
-                                    1);
-#endif
 }
 
 IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest, GetCanonicalUrl_InBody) {
   EXPECT_TRUE(NavigateToURL(
       shell(), GetTestUrl("render_frame_host", "canonical_link_in_body.html")));
 
-  base::HistogramTester histogram_tester;
   std::optional<GURL> canon_url =
       GetCanonicalUrlFromFrame(web_contents()->GetPrimaryMainFrame());
   // A canonical link in the body should be ignored.
   ASSERT_FALSE(canon_url.has_value());
-  content::FetchHistogramsFromChildProcesses();
-
-#if BUILDFLAG(IS_ANDROID)
-  ASSERT_TRUE(base::TimeTicks::IsHighResolution())
-      << "The Blink.Frame.GetCanonicalUrlRendererTime histogram has "
-         "microseconds precision and requires a high-resolution clock";
-  histogram_tester.ExpectTotalCount("Blink.Frame.GetCanonicalUrlRendererTime",
-                                    1);
-#endif
 }
 
 IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
@@ -4104,7 +4082,6 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
           .ReplaceComponents(replace_fragment);
   EXPECT_TRUE(NavigateToURL(shell(), url_with_fragment));
 
-  base::HistogramTester histogram_tester;
   std::optional<GURL> canon_url =
       GetCanonicalUrlFromFrame(web_contents()->GetPrimaryMainFrame());
   ASSERT_TRUE(canon_url.has_value());
@@ -4112,15 +4089,6 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
   // loaded document/URL.
   EXPECT_EQ(GURL("https://example.com/canonical.html#fragment"),
             canon_url.value());
-  content::FetchHistogramsFromChildProcesses();
-
-#if BUILDFLAG(IS_ANDROID)
-  ASSERT_TRUE(base::TimeTicks::IsHighResolution())
-      << "The Blink.Frame.GetCanonicalUrlRendererTime histogram has "
-         "microseconds precision and requires a high-resolution clock";
-  histogram_tester.ExpectTotalCount("Blink.Frame.GetCanonicalUrlRendererTime",
-                                    1);
-#endif
 }
 
 IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
@@ -4132,22 +4100,12 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
           .ReplaceComponents(replace_fragment);
   EXPECT_TRUE(NavigateToURL(shell(), url_with_fragment));
 
-  base::HistogramTester histogram_tester;
   std::optional<GURL> canon_url =
       GetCanonicalUrlFromFrame(web_contents()->GetPrimaryMainFrame());
   ASSERT_TRUE(canon_url.has_value());
   // The first canonical link should be returned, and its fragment should
   // take precedence over the one from the loaded document/URL.
   EXPECT_EQ(GURL("https://example.com/canonical1.html#a1"), canon_url.value());
-  content::FetchHistogramsFromChildProcesses();
-
-#if BUILDFLAG(IS_ANDROID)
-  ASSERT_TRUE(base::TimeTicks::IsHighResolution())
-      << "The Blink.Frame.GetCanonicalUrlRendererTime histogram has "
-         "microseconds precision and requires a high-resolution clock";
-  histogram_tester.ExpectTotalCount("Blink.Frame.GetCanonicalUrlRendererTime",
-                                    1);
-#endif
 }
 
 // Regression test for https://crbug.com/852350
@@ -4684,7 +4642,7 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
   crash_observer.Wait();
 
   // Call RequestAXSnapshotTree method. The browser process should not crash.
-  auto params = mojom::SnapshotAccessibilityTreeParams::New();
+  auto params = blink::mojom::SnapshotAccessibilityTreeParams::New();
   rfh->RequestAXTreeSnapshot(
       base::BindOnce([](ui::AXTreeUpdate& snapshot) { NOTREACHED(); }),
       std::move(params));
@@ -5949,43 +5907,6 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
   EXPECT_EQ(LifecycleStateImpl::kActive, current_rfh->lifecycle_state());
 }
 
-// Check that same site navigation correctly resets document_used_web_otp_.
-IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
-                       SameSiteNavigationResetsDocumentUsedWebOTP) {
-  const GURL first_url(embedded_test_server()->GetURL("/title1.html"));
-  ASSERT_TRUE(NavigateToURL(shell(), first_url));
-
-  auto provider = std::make_unique<MockSmsProvider>();
-  MockSmsProvider* mock_provider_ptr = provider.get();
-  BrowserMainLoop::GetInstance()->SetSmsProviderForTesting(std::move(provider));
-
-  std::string script = R"(
-    (async () => {
-      let cred = await navigator.credentials.get({otp: {transport: ["sms"]}});
-      return cred.code;
-    }) ();
-  )";
-
-  EXPECT_CALL(*mock_provider_ptr, Retrieve(testing::_, testing::_))
-      .WillOnce([&]() {
-        mock_provider_ptr->NotifyReceive(
-            std::vector<url::Origin>{url::Origin::Create(first_url)}, "hello",
-            SmsFetcher::UserConsent::kObtained);
-      });
-
-  // EvalJs waits for the promise being resolved. This ensures that the browser
-  // has time to see the otp usage, and records it, before we test for it below.
-  EXPECT_EQ("hello", EvalJs(shell(), script));
-
-  EXPECT_TRUE(web_contents()->GetPrimaryMainFrame()->DocumentUsedWebOTP());
-
-  // Loads a URL that maps to the same SiteInstance as the first URL, to make
-  // sure the navigation will not be cross-process.
-  const GURL second_url(embedded_test_server()->GetURL("/title2.html"));
-  ASSERT_TRUE(NavigateToURL(shell(), second_url));
-  EXPECT_FALSE(web_contents()->GetPrimaryMainFrame()->DocumentUsedWebOTP());
-}
-
 namespace {
 
 // Calls |callback| whenever a DocumentOnLoad is reached in
@@ -6884,7 +6805,7 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplSubframeReuseBrowserTest,
   EXPECT_TRUE(NavigateToURL(shell(), url_1));
   RenderFrameHostImpl* rfh_b =
       root_frame_host()->child_at(0)->current_frame_host();
-  int subframe_process_id = rfh_b->GetProcess()->GetDeprecatedID();
+  ChildProcessId subframe_process_id = rfh_b->GetProcess()->GetID();
   RenderFrameDeletedObserver delete_rfh_b(rfh_b);
   TestFrameNavigationObserver commit_observer(
       web_contents()->GetPrimaryFrameTree().root());
@@ -6919,7 +6840,7 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplSubframeReuseBrowserTest,
   RenderFrameHostImpl* new_rfh_b =
       root_frame_host()->child_at(0)->current_frame_host();
   ASSERT_EQ(RenderProcessHostImpl::ShouldDelayProcessShutdown(),
-            subframe_process_id == new_rfh_b->GetProcess()->GetDeprecatedID());
+            subframe_process_id == new_rfh_b->GetProcess()->GetID());
 
   // The process should no longer be in the pending-delete tracker, as it has
   // been reused.

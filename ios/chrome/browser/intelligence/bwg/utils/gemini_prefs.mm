@@ -51,17 +51,23 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
 }
 
 bool GeminiAllowedByPolicy(PrefService* prefs) {
-  return GenAiAllowedByEnterprise(prefs) && GeminiAllowedByEnterprise(prefs);
-}
-
-bool GenAiAllowedByEnterprise(PrefService* prefs) {
-  return prefs->GetInteger(::prefs::kGenAiEnabledByPolicy) !=
-         static_cast<int>(gemini::GenAiDefaultSettingsPolicy::kNotAllowed);
-}
-
-bool GeminiAllowedByEnterprise(PrefService* prefs) {
   return prefs->GetInteger(::prefs::kGeminiEnabledByPolicy) !=
          static_cast<int>(gemini::SettingsPolicy::kNotAllowed);
+}
+
+bool GeminiModelQualityLoggingAllowedByPolicy(PrefService* prefs,
+                                              bool is_enterprise_managed) {
+  if (!GeminiAllowedByPolicy(prefs) ||
+      prefs->GetInteger(::prefs::kGenAiEnabledByPolicy) !=
+          static_cast<int>(
+              gemini::GenAiDefaultSettingsPolicy::kAllowedImprovingModels)) {
+    return false;
+  }
+  // `kGenAiEnabledByPolicy` is registered with a static default of
+  // `kAllowedImprovingModels`, but `GenAiDefaultSettings` defaults to
+  // `kAllowedWithoutImprovingModels` for enterprise users.
+  return !is_enterprise_managed ||
+         prefs->IsManagedPreference(::prefs::kGenAiEnabledByPolicy);
 }
 
 void ResetGeminiConsent(PrefService* prefs) {

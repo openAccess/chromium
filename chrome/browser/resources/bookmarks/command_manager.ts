@@ -84,6 +84,7 @@ export class BookmarksCommandManagerElement extends
    */
   private accessor menuSource_: MenuSource = MenuSource.NONE;
   private confirmOpenCallback_: (() => void)|null = null;
+  private menuOpenRequestId_: number = 0;
   private accessor canPaste_: boolean = false;
   private accessor isActiveTabInSplit_: boolean = false;
   private accessor globalCanEdit_: boolean = false;
@@ -173,16 +174,8 @@ export class BookmarksCommandManagerElement extends
    */
   openCommandMenuAtPosition(
       x: number, y: number, source: MenuSource, items?: Set<string>) {
-    this.menuSource_ = source;
-    this.menuIds_ = items || this.getState().selection.items;
-
-    // Wait for the changes above to reflect in the DOM before showing the menu.
-    this.updateComplete.then(() => {
-      const dropdown = this.$.dropdown.get();
-      DialogFocusManager.getInstance().showDialog(
-          dropdown.getDialog(), function() {
-            dropdown.showAtPosition({top: y, left: x});
-          });
+    this.openCommandMenu_(source, items, dropdown => {
+      dropdown.showAtPosition({top: y, left: x});
     });
   }
 
@@ -191,20 +184,32 @@ export class BookmarksCommandManagerElement extends
    * element. Commands will execute on the currently selected items.
    */
   openCommandMenuAtElement(target: HTMLElement, source: MenuSource) {
-    this.menuSource_ = source;
-    this.menuIds_ = this.getState().selection.items;
-
-    // Wait for the changes above to reflect in the DOM before showing the menu.
-    this.updateComplete.then(() => {
-      const dropdown = this.$.dropdown.get();
-      DialogFocusManager.getInstance().showDialog(
-          dropdown.getDialog(), function() {
-            dropdown.showAt(target);
-          });
+    this.openCommandMenu_(source, undefined, dropdown => {
+      dropdown.showAt(target);
     });
   }
 
+  private async openCommandMenu_(
+      source: MenuSource, items: Set<string>|undefined,
+      showMenu: (dropdown: CrActionMenuElement) => void) {
+    const requestId = ++this.menuOpenRequestId_;
+    this.menuSource_ = source;
+    this.menuIds_ = items || this.getState().selection.items;
+
+    // Wait for menu state and DOM updates before showing the menu.
+    await this.updateMenuState_(requestId);
+    await this.updateComplete;
+    if (!this.isConnected || requestId !== this.menuOpenRequestId_) {
+      return;
+    }
+
+    const dropdown = this.$.dropdown.get();
+    DialogFocusManager.getInstance().showDialog(
+        dropdown.getDialog(), () => showMenu(dropdown));
+  }
+
   closeCommandMenu() {
+    this.menuOpenRequestId_++;
     this.menuIds_ = new Set();
     this.menuSource_ = MenuSource.NONE;
     this.$.dropdown.get().close();
@@ -235,9 +240,28 @@ export class BookmarksCommandManagerElement extends
       case Command.PASTE:
         return state.search.term === '' &&
             canReorderChildren(state, state.selectedFolder);
-      default:
+      case Command.ADD_BOOKMARK:
+      case Command.ADD_FOLDER:
+      case Command.DELETE:
+      case Command.EDIT:
+      case Command.EXPORT:
+      case Command.HELP_CENTER:
+      case Command.IMPORT:
+      case Command.OPEN_BOOKMARK:
+      case Command.OPEN_FOLDER:
+      case Command.OPEN_INCOGNITO:
+      case Command.OPEN_ISOLATED:
+      case Command.OPEN_NEW_GROUP:
+      case Command.OPEN_NEW_TAB:
+      case Command.OPEN_NEW_WINDOW:
+      case Command.OPEN_SPLIT_VIEW:
+      case Command.SHOW_IN_FOLDER:
+      case Command.SORT:
+      case Command.MAX_VALUE:
         return this.isCommandVisible_(command, itemIds) &&
             this.isCommandEnabled_(command, itemIds);
+      default:
+        assertNotReachedCase(command);
     }
   }
 
@@ -329,8 +353,20 @@ export class BookmarksCommandManagerElement extends
         });
       case Command.PASTE:
         return this.canPaste_;
-      default:
+      case Command.DESELECT_ALL:
+      case Command.EXPORT:
+      case Command.HELP_CENTER:
+      case Command.OPEN:
+      case Command.OPEN_BOOKMARK:
+      case Command.OPEN_FOLDER:
+      case Command.REDO:
+      case Command.SELECT_ALL:
+      case Command.SHOW_IN_FOLDER:
+      case Command.UNDO:
+      case Command.MAX_VALUE:
         return true;
+      default:
+        assertNotReachedCase(command);
     }
   }
 
@@ -341,6 +377,32 @@ export class BookmarksCommandManagerElement extends
     const state = this.getState();
     return state.search.term === '' &&
         canReorderChildren(state, state.selectedFolder);
+  }
+
+  /**
+   * Refreshes browser state that menu commands depend on, since it can change
+   * between menus (e.g. the clipboard contents).
+   */
+  private async updateMenuState_(requestId: number): Promise<void> {
+    const [isActiveTabInSplit, canPaste] = await Promise.all([
+      BookmarkManagerApiProxyImpl.getInstance().isActiveTabInSplit(),
+      this.computeCanPaste_(),
+    ]);
+    if (!this.isConnected || requestId !== this.menuOpenRequestId_) {
+      return;
+    }
+    this.isActiveTabInSplit_ = isActiveTabInSplit;
+    this.canPaste_ = canPaste;
+  }
+
+  private async computeCanPaste_(): Promise<boolean> {
+    // Synthetic headings have no legacy ID and can't accept pasted items.
+    if (!this.canChangeList_()) {
+      return false;
+    }
+    const state = this.getState();
+    return BookmarkManagerApiProxyImpl.getInstance().canPaste(
+        getLegacyId(state.nodes[state.selectedFolder]));
   }
 
   private async ensureEditDialog_(): Promise<BookmarksEditDialogElement> {
@@ -419,11 +481,11 @@ export class BookmarksCommandManagerElement extends
         break;
       }
       case Command.UNDO:
-        chrome.bookmarkManagerPrivate.undo();
+        this.browserProxy_.undo();
         getToastManager().hide();
         break;
       case Command.REDO:
-        chrome.bookmarkManagerPrivate.redo();
+        this.browserProxy_.redo();
         break;
       case Command.OPEN_INCOGNITO:
       case Command.OPEN_ISOLATED:
@@ -462,11 +524,14 @@ export class BookmarksCommandManagerElement extends
         const selectedFolder = state.selectedFolder;
         const selectedItems = state.selection.items;
         trackUpdatedItems();
+        // The folder can be removed while the paste is in flight. Swallow the
+        // rejection so `highlightUpdatedItems()` still runs to reset tracking.
         BookmarkManagerApiProxyImpl.getInstance()
             .paste(
                 getLegacyId(state.nodes[selectedFolder]),
                 Array.from(selectedItems)
                     .map(id => getLegacyId(state.nodes[id])))
+            .catch(() => {})
             .then(highlightUpdatedItems);
         break;
       case Command.SORT:
@@ -663,63 +728,41 @@ export class BookmarksCommandManagerElement extends
   }
 
   protected getCommandLabel_(command: Command): string {
-    // Handle non-pluralized strings first.
-    let label = null;
     switch (command) {
-      case Command.EDIT:
+      case Command.EDIT: {
         if (this.menuIds_.size !== 1) {
           return '';
         }
 
         const id = Array.from(this.menuIds_)[0]!;
         const itemUrl = this.getState().nodes[id]!.url;
-        label = itemUrl ? 'menuEdit' : 'menuRename';
-        break;
+        return loadTimeData.getString(itemUrl ? 'menuEdit' : 'menuRename');
+      }
       case Command.CUT:
-        label = 'menuCut';
-        break;
+        return loadTimeData.getString('menuCut');
       case Command.COPY:
-        label = 'menuCopy';
-        break;
+        return loadTimeData.getString('menuCopy');
       case Command.PASTE:
-        label = 'menuPaste';
-        break;
+        return loadTimeData.getString('menuPaste');
       case Command.DELETE:
-        label = 'menuDelete';
-        break;
+        return loadTimeData.getString('menuDelete');
       case Command.SHOW_IN_FOLDER:
-        label = 'menuShowInFolder';
-        break;
+        return loadTimeData.getString('menuShowInFolder');
       case Command.SORT:
-        label = 'menuSort';
-        break;
+        return loadTimeData.getString('menuSort');
       case Command.ADD_BOOKMARK:
-        label = 'menuAddBookmark';
-        break;
+        return loadTimeData.getString('menuAddBookmark');
       case Command.ADD_FOLDER:
-        label = 'menuAddFolder';
-        break;
+        return loadTimeData.getString('menuAddFolder');
       case Command.IMPORT:
-        label = 'menuImport';
-        break;
+        return loadTimeData.getString('menuImport');
       case Command.EXPORT:
-        label = 'menuExport';
-        break;
+        return loadTimeData.getString('menuExport');
       case Command.HELP_CENTER:
-        label = 'menuHelpCenter';
-        break;
+        return loadTimeData.getString('menuHelpCenter');
       case Command.OPEN_SPLIT_VIEW:
-        label = 'menuOpenSplitView';
-        break;
-      default:
-        break;
-    }
-    if (label !== null) {
-      return loadTimeData.getString(label);
-    }
-
-    // Handle pluralized strings.
-    switch (command) {
+        return loadTimeData.getString('menuOpenSplitView');
+      // Handle pluralized strings.
       case Command.OPEN_NEW_TAB:
         return this.getPluralizedOpenAllString_(
             'menuOpenAllNewTab', 'menuOpenNewTab',
@@ -740,11 +783,18 @@ export class BookmarksCommandManagerElement extends
         return this.getPluralizedOpenAllString_(
             'menuOpenAllNewTabGroup', 'menuOpenNewTabGroup',
             'menuOpenAllNewTabGroupWithCount');
+      case Command.DESELECT_ALL:
+      case Command.OPEN:
+      case Command.OPEN_BOOKMARK:
+      case Command.OPEN_FOLDER:
+      case Command.REDO:
+      case Command.SELECT_ALL:
+      case Command.UNDO:
+      case Command.MAX_VALUE:
+        assertNotReached();
       default:
-        break;
+        assertNotReachedCase(command);
     }
-
-    assertNotReached();
   }
 
   private getPluralizedOpenAllString_(
@@ -826,36 +876,52 @@ export class BookmarksCommandManagerElement extends
   }
 
   protected showDividerAfter_(command: Command): boolean {
-    if ((this.menuSource_ === MenuSource.ITEM ||
-         this.menuSource_ === MenuSource.TREE) &&
-        loadTimeData.getBoolean('menuSimplification')) {
-      switch (command) {
-        case Command.EDIT:
-          return !this.isCommandVisible_(
-                     Command.SHOW_IN_FOLDER, this.menuIds_) &&
-              this.isCommandVisible_(Command.EDIT, this.menuIds_);
-        case Command.SHOW_IN_FOLDER:
-          return this.isCommandVisible_(Command.SHOW_IN_FOLDER, this.menuIds_);
-        case Command.PASTE:
-          return this.isCommandVisible_(Command.PASTE, this.menuIds_);
-        case Command.DELETE:
-          return this.isCommandVisible_(Command.DELETE, this.menuIds_);
-        default:
-          return false;
-      }
-    }
-
+    const isSimplifiedItemOrTree = (this.menuSource_ === MenuSource.ITEM ||
+                                    this.menuSource_ === MenuSource.TREE) &&
+        loadTimeData.getBoolean('menuSimplification');
     switch (command) {
+      case Command.EDIT:
+        return isSimplifiedItemOrTree &&
+            !this.isCommandVisible_(Command.SHOW_IN_FOLDER, this.menuIds_) &&
+            this.isCommandVisible_(Command.EDIT, this.menuIds_);
+      case Command.SHOW_IN_FOLDER:
+        return isSimplifiedItemOrTree &&
+            this.isCommandVisible_(Command.SHOW_IN_FOLDER, this.menuIds_);
       case Command.SORT:
       case Command.ADD_FOLDER:
       case Command.EXPORT:
-        return this.menuSource_ === MenuSource.TOOLBAR;
+        return !isSimplifiedItemOrTree &&
+            this.menuSource_ === MenuSource.TOOLBAR;
       case Command.DELETE:
-        return this.globalCanEdit_;
+        return isSimplifiedItemOrTree ?
+            this.isCommandVisible_(Command.DELETE, this.menuIds_) :
+            this.globalCanEdit_;
       case Command.PASTE:
-        return this.globalCanEdit_ || this.isSingleBookmark_(this.menuIds_);
-      default:
+        return isSimplifiedItemOrTree ?
+            this.isCommandVisible_(Command.PASTE, this.menuIds_) :
+            (this.globalCanEdit_ || this.isSingleBookmark_(this.menuIds_));
+      case Command.ADD_BOOKMARK:
+      case Command.COPY:
+      case Command.CUT:
+      case Command.DESELECT_ALL:
+      case Command.HELP_CENTER:
+      case Command.IMPORT:
+      case Command.OPEN:
+      case Command.OPEN_BOOKMARK:
+      case Command.OPEN_FOLDER:
+      case Command.OPEN_INCOGNITO:
+      case Command.OPEN_ISOLATED:
+      case Command.OPEN_NEW_GROUP:
+      case Command.OPEN_NEW_TAB:
+      case Command.OPEN_NEW_WINDOW:
+      case Command.OPEN_SPLIT_VIEW:
+      case Command.REDO:
+      case Command.SELECT_ALL:
+      case Command.UNDO:
+      case Command.MAX_VALUE:
         return false;
+      default:
+        assertNotReachedCase(command);
     }
   }
 
@@ -891,14 +957,7 @@ export class BookmarksCommandManagerElement extends
   ////////////////////////////////////////////////////////////////////////////
   // Event handlers:
 
-  private async onOpenCommandMenu_(
-      e: CustomEvent<OpenCommandMenuDetail>): Promise<void> {
-    this.isActiveTabInSplit_ =
-        await BookmarkManagerApiProxyImpl.getInstance().isActiveTabInSplit();
-    if (e.detail.targetId) {
-      this.canPaste_ = await BookmarkManagerApiProxyImpl.getInstance().canPaste(
-          getLegacyId(this.getState().nodes[e.detail.targetId]));
-    }
+  private onOpenCommandMenu_(e: CustomEvent<OpenCommandMenuDetail>) {
     if (e.detail.targetElement) {
       this.openCommandMenuAtElement(e.detail.targetElement, e.detail.source);
     } else {

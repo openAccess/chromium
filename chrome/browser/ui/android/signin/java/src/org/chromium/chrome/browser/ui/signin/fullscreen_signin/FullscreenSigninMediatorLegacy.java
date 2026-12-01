@@ -73,7 +73,6 @@ import org.chromium.ui.util.TokenHolder;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Objects;
 
 @NullMarked
 class FullscreenSigninMediatorLegacy
@@ -255,6 +254,7 @@ class FullscreenSigninMediatorLegacy
         mModel.set(FullscreenSigninProperties.SHOW_SIGNIN_PROGRESS_SPINNER, false);
         mModel.set(FullscreenSigninProperties.ANIMATOR_LISTENER, null);
         mModel.set(FullscreenSigninProperties.START_ANIMATION, false);
+        refreshAccountsIfLoaded();
         logPromoShownFunnelEvent(/* isBackPress= */ true);
     }
 
@@ -331,7 +331,7 @@ class FullscreenSigninMediatorLegacy
         // before showing the UI. This is necessary to override the previously selected account
         // in case updateAccount is called before the initial load completion.
         AccountPreviewPreference accountPreference = null;
-        if (mConfig.selectedAccountEmail == null
+        if (getPreselectedAccountEmail() == null
                 && mPendingSelectedAccountEmail == null
                 && mAddedAccount == null) {
             if (!accounts.isEmpty()) {
@@ -523,7 +523,9 @@ class FullscreenSigninMediatorLegacy
                 return;
             }
         }
-        mDelegate.addAccount(mConfig.selectedAccountEmail);
+        String preselectedAccountEmail = getPreselectedAccountEmail();
+        if (preselectedAccountEmail == null) return;
+        mDelegate.addAccount(preselectedAccountEmail);
     }
 
     @Override
@@ -543,7 +545,7 @@ class FullscreenSigninMediatorLegacy
 
     @Override
     public void onAddAccountCanceled() {
-        if (mConfig.selectedAccountEmail == null) {
+        if (getPreselectedAccountEmail() == null) {
             return;
         }
         mDelegate.abortFlow();
@@ -627,7 +629,7 @@ class FullscreenSigninMediatorLegacy
         // "Add account to device" was clicked in the account picker.
         SigninMetricsUtils.logSigninFunnelEvent(
                 mAccessPoint, SigninFunnelEvent.ACCOUNT_PICKER_ADD_ACCOUNT_CLICKED);
-        mDelegate.addAccount(mConfig.selectedAccountEmail);
+        mDelegate.addAccount(getPreselectedAccountEmail());
     }
 
     /** Implements {@link UMADialogCoordinator.Listener} */
@@ -681,7 +683,7 @@ class FullscreenSigninMediatorLegacy
             // Without an account, the button starts the add account flow instead of signing in.
             SigninMetricsUtils.logSigninFunnelEvent(
                     mAccessPoint, SigninFunnelEvent.ADD_ACCOUNT_CLICKED);
-            mDelegate.addAccount(mConfig.selectedAccountEmail);
+            mDelegate.addAccount(getPreselectedAccountEmail());
             return;
         }
 
@@ -705,7 +707,9 @@ class FullscreenSigninMediatorLegacy
         // If the user signs into an account on the FRE, goes to the next page and presses
         // back to come back to the welcome screen, then there will already be an account signed in.
         AccountInfo signedInAccount = getSignedInAccount();
-        if (signedInAccount != null && Objects.equals(signedInAccount, mSelectedAccount)) {
+        if (signedInAccount != null
+                && mSelectedAccount != null
+                && signedInAccount.getId().equals(mSelectedAccount.getId())) {
             mDelegate.advanceToNextPage();
             return;
         }
@@ -785,33 +789,30 @@ class FullscreenSigninMediatorLegacy
         if (mDestroyed) return;
         AccountInfo signedInAccount = getSignedInAccount();
         final SignInCallback signInCallback = getSigninCallback(signinTimestampsLogger);
-        final @SigninAccessPoint int accessPoint =
-                mModel.get(FullscreenSigninProperties.SHOULD_HIDE_DISMISS_BUTTON)
-                        ? SigninAccessPoint.FORCED_SIGNIN
-                        : mAccessPoint;
         assumeNonNull(mSelectedAccount);
         if (signedInAccount != null) {
             // If there already exists another signed-in account, first
             // sign-out and then sign-in with the selected account.
             signOutThenSignInWithSelectedAccount(
-                    mSelectedAccount, accessPoint, signinTimestampsLogger, signInCallback);
+                    mSelectedAccount, signinTimestampsLogger, signInCallback);
         } else {
             checkAccountManagementAndSignIn(
-                    mSelectedAccount, accessPoint, signinTimestampsLogger, signInCallback);
+                    mSelectedAccount, signinTimestampsLogger, signInCallback);
         }
     }
 
     /** Performs sign-in after confirming account management with the user, if necessary. */
     private void checkAccountManagementAndSignIn(
             AccountInfo account,
-            @SigninAccessPoint int accessPoint,
             SigninFlowTimestampsLogger signinTimestampsLogger,
             SignInCallback signInCallback) {
         FreManagementNoticeDialogHelper.checkAccountManagementAndSignIn(
                 account,
                 assertNonNull(mSigninManager),
                 signinTimestampsLogger,
-                accessPoint,
+                mAccessPoint,
+                /* isSigninForced= */ mModel.get(
+                        FullscreenSigninProperties.SHOULD_HIDE_DISMISS_BUTTON),
                 signInCallback,
                 mContext,
                 mModalDialogManager,
@@ -850,6 +851,7 @@ class FullscreenSigninMediatorLegacy
                 mModel.set(FullscreenSigninProperties.ANIMATOR_LISTENER, null);
                 mModel.set(FullscreenSigninProperties.START_ANIMATION, false);
                 mModel.set(FullscreenSigninProperties.PROFILE_PICTURE, null);
+                refreshAccountsIfLoaded();
             }
         };
     }
@@ -858,30 +860,25 @@ class FullscreenSigninMediatorLegacy
      * Signs out from the current account and then signs in with the selected account.
      *
      * @param selectedAccount The account to sign in with.
-     * @param accessPoint The signin access point.
      * @param signinTimestampsLogger a logger for signin flow events.
      * @param signInCallback The callback to be called after sign-in completes or aborts.
      */
     private void signOutThenSignInWithSelectedAccount(
             AccountInfo selectedAccount,
-            @SigninAccessPoint int accessPoint,
             SigninFlowTimestampsLogger signinTimestampsLogger,
             SignInCallback signInCallback) {
         Runnable signOutCallback =
                 () -> {
                     if (mDestroyed) return;
                     checkAccountManagementAndSignIn(
-                            selectedAccount,
-                            accessPoint,
-                            signinTimestampsLogger,
-                            signInCallback);
+                            selectedAccount, signinTimestampsLogger, signInCallback);
                 };
         assumeNonNull(mSigninManager).signOut(SignoutReason.ABORT_SIGNIN, signOutCallback);
     }
 
     /**
-     * @return The original {@link Profile} of the user. Must only be called after native is
-     *     initialized, as the profile is available by then.
+     * Returns the original {@link Profile} of the user. Must only be called after native is
+     * initialized, as the profile is available by then.
      */
     private Profile getProfile() {
         return assertNonNull(mDelegate.getProfileSupplier().get()).getOriginalProfile();
@@ -892,7 +889,7 @@ class FullscreenSigninMediatorLegacy
     }
 
     /**
-     * @return The signed-in {@link AccountInfo} of the user, or null if the user isn't signed in.
+     * Returns the signed-in {@link AccountInfo} of the user, or null if the user isn't signed in.
      */
     private @Nullable AccountInfo getSignedInAccount() {
         return getIdentityManager().getPrimaryAccountInfo();
@@ -900,9 +897,10 @@ class FullscreenSigninMediatorLegacy
 
     private @AccountConsistencyPromoAction int getSigninPromoAction() {
         assert mSelectedAccount != null;
-        if (Objects.equals(mSelectedAccount, mDefaultAccount)) {
+        if (mDefaultAccount != null && mSelectedAccount.getId().equals(mDefaultAccount.getId())) {
             return AccountConsistencyPromoAction.SIGNED_IN_WITH_DEFAULT_ACCOUNT;
-        } else if (Objects.equals(mSelectedAccount, mAddedAccount)) {
+        } else if (mAddedAccount != null
+                && mSelectedAccount.getId().equals(mAddedAccount.getId())) {
             return AccountConsistencyPromoAction.SIGNED_IN_WITH_ADDED_ACCOUNT;
         }
         return AccountConsistencyPromoAction.SIGNED_IN_WITH_NON_DEFAULT_ACCOUNT;
@@ -997,11 +995,29 @@ class FullscreenSigninMediatorLegacy
         }
     }
 
+    /** Applies the account list updates ignored while signing in, see {@link #updateAccounts}. */
+    private void refreshAccountsIfLoaded() {
+        if (mContinueButtonProfileDataCache != null && areAccountsLoaded()) {
+            updateAccounts(getAccounts());
+        }
+    }
+
     private void updateAccounts(List<AccountInfo> accounts) {
+        if (isContinueOrDismissClicked()) {
+            // Keep the account being signed in, even if it is hidden meanwhile, e.g. because it was
+            // signed in to another profile.
+            return;
+        }
         @Nullable AccountInfo pendingSelectedAccount =
                 mPendingSelectedAccountEmail == null
                         ? null
                         : AccountUtils.findAccountByEmail(accounts, mPendingSelectedAccountEmail);
+        if (pendingSelectedAccount == null
+                && mPendingSelectedAccountEmail != null
+                && isAccountHiddenFromAccountList(mPendingSelectedAccountEmail)) {
+            // The account won't appear in the list. Fall back to the default account.
+            mPendingSelectedAccountEmail = null;
+        }
         if (pendingSelectedAccount != null) {
             if (mAddedAccount != null
                     && TextUtils.equals(mAddedAccount.getEmail(), mPendingSelectedAccountEmail)) {
@@ -1029,8 +1045,8 @@ class FullscreenSigninMediatorLegacy
             mSelectedAccount =
                     mSelectedAccount == null
                             ? null
-                            : AccountUtils.findAccountByEmail(
-                                    accounts, mSelectedAccount.getEmail());
+                            : AccountUtils.findAccountByAccountId(
+                                    accounts, mSelectedAccount.getId());
             if (mSelectedAccount == null) {
                 setSelectedAccount(mDefaultAccount);
             }
@@ -1123,6 +1139,30 @@ class FullscreenSigninMediatorLegacy
         return SpanApplier.applySpans(footerString, spans.toArray(new SpanApplier.SpanInfo[0]));
     }
 
+    /**
+     * Returns the email of the account requested by the config, or null if there is none or if it
+     * is on the device but hidden from the account list, e.g. signed in to another profile.
+     */
+    private @Nullable String getPreselectedAccountEmail() {
+        String email = mConfig.selectedAccountEmail;
+        return email == null || isAccountHiddenFromAccountList(email) ? null : email;
+    }
+
+    private boolean isAccountHiddenFromAccountList(String email) {
+        if (mContinueButtonProfileDataCache == null || !shouldUseIdentityManagerForAccounts()) {
+            return false;
+        }
+        var accountsPromise = mContinueButtonProfileDataCache.getAccounts();
+        if (!accountsPromise.isFulfilled()) return false;
+        @Nullable AccountInfo account =
+                getIdentityManager().findExtendedAccountInfoByEmailAddress(email);
+        if (account == null) return false;
+        for (DisplayableProfileData profileData : accountsPromise.getResult()) {
+            if (profileData.getAccountId().equals(account.getId())) return false;
+        }
+        return true;
+    }
+
     private boolean shouldUseIdentityManagerForAccounts() {
         assert mContinueButtonProfileDataCache != null;
         return SigninFeatureMap.isEnabled(SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS);
@@ -1150,7 +1190,8 @@ class FullscreenSigninMediatorLegacy
     private List<AccountInfo> getAccounts() {
         assert areAccountsLoaded();
         if (shouldUseIdentityManagerForAccounts()) {
-            return getIdentityManager().getExtendedAccountInfoForAccountsWithRefreshToken();
+            return assertNonNull(mContinueButtonProfileDataCache)
+                    .getFilteredAccountInfoIfFulfilledOrEmpty();
         }
         return mAccountManagerFacade.getAccounts().getResult();
     }

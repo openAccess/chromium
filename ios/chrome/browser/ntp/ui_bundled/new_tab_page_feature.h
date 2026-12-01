@@ -52,6 +52,9 @@ enum class AimButtonRefactorArm {
   kAimAsMvt = 5,
   // Remove the AIM button and the Quick Actions row from the NTP.
   kNoChips = 6,
+  // Present the AIM button in the Quick Actions row alongside both image
+  // generation and attach images chips.
+  kGenerateAndAttachQuickActions = 7,
 };
 
 #pragma mark - Feature declarations
@@ -92,6 +95,10 @@ bool IsNTPEphemeralThemeEnabled();
 
 // Enables the AimButtonRefactor feature.
 BASE_DECLARE_FEATURE(kAimButtonRefactor);
+
+// Debug flag to add a button in the Add Pinned Site form to reactivate an
+// unpinned AIM tile when `AimButtonRefactorArm::kAimAsMvt` is enabled.
+BASE_DECLARE_FEATURE(kAimAsMvtDebugReactivate);
 
 #pragma mark - Feature parameters
 
@@ -158,6 +165,21 @@ bool IsAimEnabledInNtp();
 
 // Returns the active arm for the AimButtonRefactor feature.
 AimButtonRefactorArm GetAimButtonRefactorArm();
+
+// Whether the NTP quick actions row is enabled.
+bool AreNTPQuickActionsEnabled();
+
+// Whether the debug button to reactivate an unpinned AIM MVT tile is enabled.
+// Always returns false unless `AimButtonRefactorArm::kAimAsMvt` is active.
+bool IsAimAsMvtDebugReactivateEnabled();
+
+// Whether the current AimButtonRefactor arm surfaces the image generation quick
+// action chip.
+bool IsImageGenerationQuickActionEnabled();
+
+// Whether the current AimButtonRefactor arm surfaces any AIM merchandising
+// quick action chips (image generation or attach image).
+bool AreAimMerchandisingQuickActionsEnabled();
 
 // Whether the NTP Logo and Doodle should have a consistent height.
 bool IsConsistentLogoDoodleHeightEnabled();

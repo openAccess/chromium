@@ -270,6 +270,7 @@ void LocalDOMWindow::Initialize() {
 
 void LocalDOMWindow::ClearForReuse() {
   is_dom_window_reused_ = true;
+  storage_access_api_status_ = net::StorageAccessApiStatus::kNone;
   // update event listener counts before clearing document_
   if (document_ && HasEventListeners()) {
     GetEventTargetData()->event_listener_map.ForAllEventListenerTypes(
@@ -537,6 +538,7 @@ String LocalDOMWindow::CheckAndGetJavascriptUrl(
     const DOMWrapperWorld* world,
     const KURL& url,
     Element* element,
+    ExecutionContext* initiator_context,
     network::mojom::CSPDisposition csp_disposition) {
   const int kJavascriptSchemeLength = sizeof("javascript:") - 1;
   String decoded_url = DecodeUrlEscapeSequences(
@@ -569,8 +571,8 @@ String LocalDOMWindow::CheckAndGetJavascriptUrl(
 
   // https://w3c.github.io/trusted-types/dist/spec/#require-trusted-types-for-pre-navigation-check
   // 4.9.1.1. require-trusted-types-for Pre-Navigation check
-  script_source =
-      TrustedTypesCheckForJavascriptURLinNavigation(script_source, this);
+  script_source = TrustedTypesCheckForJavascriptURLinNavigation(
+      script_source, initiator_context ? initiator_context : this);
 
   return script_source;
 }
@@ -790,10 +792,7 @@ void LocalDOMWindow::ReportDocumentPolicyViolation(
   const std::optional<std::string> endpoint =
       relevant_document_policy->GetFeatureEndpoint(feature);
 
-  if (is_report_only) {
-    UMA_HISTOGRAM_ENUMERATION("Blink.UseCounter.DocumentPolicy.ReportOnly",
-                              feature);
-  } else {
+  if (!is_report_only) {
     UMA_HISTOGRAM_ENUMERATION("Blink.UseCounter.DocumentPolicy.Enforced",
                               feature);
   }

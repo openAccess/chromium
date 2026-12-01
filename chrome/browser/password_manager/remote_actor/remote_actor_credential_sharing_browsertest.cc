@@ -50,7 +50,8 @@ class RemoteActorCredentialSharingBrowserTest : public InProcessBrowserTest {
  public:
   explicit RemoteActorCredentialSharingBrowserTest(
       bool enable_gemini_feature = true,
-      bool enable_search_feature = false) {
+      bool enable_search_feature = false,
+      bool require_user_activation = true) {
     CHECK(ssl_server_.InitializeAndListen());
     std::vector<base::test::FeatureRefAndParams> enabled_features;
     std::vector<base::test::FeatureRef> disabled_features;
@@ -78,6 +79,16 @@ class RemoteActorCredentialSharingBrowserTest : public InProcessBrowserTest {
     } else {
       disabled_features.emplace_back(
           password_manager::features::kRemoteActorCredentialSharingSearch);
+    }
+    if (require_user_activation) {
+      enabled_features.emplace_back(
+          password_manager::features::
+              kRemoteActorCredentialSharingRequireUserActivation,
+          base::FieldTrialParams{});
+    } else {
+      disabled_features.emplace_back(
+          password_manager::features::
+              kRemoteActorCredentialSharingRequireUserActivation);
     }
     scoped_feature_list_.InitWithFeaturesAndParameters(enabled_features,
                                                        disabled_features);
@@ -168,7 +179,7 @@ IN_PROC_BROWSER_TEST_F(RemoteActorCredentialSharingBrowserTest,
   // call
   EXPECT_EQ(false, content::EvalJs(GetWebContents(), R"(
     new Promise((resolve) => {
-      chrome.requestAgentAuthentication('gaia_id_123', 'google.com', 'task_id_456', (success) => {
+      chrome.requestAgentAuthentication('gaia_id_123', 'example.com', 'task_id_456', (success) => {
         resolve(success);
       });
     });
@@ -182,7 +193,7 @@ IN_PROC_BROWSER_TEST_F(RemoteActorCredentialSharingBrowserTest,
   constexpr char kRequestScript[] = R"(
     new Promise((resolve) => {
       chrome.requestAgentAuthentication(
-          'gaia_id_123', 'google.com', 'task_id_456', (success) => {
+          'gaia_id_123', 'example.com', 'task_id_456', (success) => {
             resolve(success);
           });
     });
@@ -240,7 +251,7 @@ IN_PROC_BROWSER_TEST_F(RemoteActorCredentialSharingBrowserTest,
   constexpr char kRequestScript[] = R"(
     new Promise((resolve) => {
       chrome.requestAgentAuthentication(
-          'gaia_id_123', 'google.com', 'task_id_456', (success) => {
+          'gaia_id_123', 'example.com', 'task_id_456', (success) => {
             resolve(success);
           });
     });
@@ -370,7 +381,7 @@ IN_PROC_BROWSER_TEST_F(RemoteActorCredentialSharingSearchBrowserTest,
   EXPECT_EQ(false, content::EvalJs(GetWebContents(), R"(
     new Promise((resolve) => {
       chrome.requestAgentAuthentication(
-          'gaia_id_123', 'google.com', 'search_task_456', (success) => {
+          'gaia_id_123', 'example.com', 'search_task_456', (success) => {
         resolve(success);
       });
     });
@@ -380,4 +391,43 @@ IN_PROC_BROWSER_TEST_F(RemoteActorCredentialSharingSearchBrowserTest,
       password_manager::RemoteActorCredentialSharingResult::
           kUserIdentityOrSyncStateInvalid,
       1);
+}
+
+class RemoteActorCredentialSharingRelaxUserActivationBrowserTest
+    : public RemoteActorCredentialSharingBrowserTest {
+ public:
+  RemoteActorCredentialSharingRelaxUserActivationBrowserTest()
+      : RemoteActorCredentialSharingBrowserTest(
+            /*enable_gemini_feature=*/true,
+            /*enable_search_feature=*/false,
+            /*require_user_activation=*/false) {}
+};
+
+IN_PROC_BROWSER_TEST_F(
+    RemoteActorCredentialSharingRelaxUserActivationBrowserTest,
+    AllowsRequestWithoutUserGesture) {
+  constexpr char kResultHistogram[] =
+      "PasswordManager.RemoteActorCredentialSharing.Result";
+  constexpr char kRequestScript[] = R"(
+    new Promise((resolve) => {
+      chrome.requestAgentAuthentication(
+          'gaia_id_123', 'example.com', 'task_id_no_gesture', (success) => {
+        resolve(success);
+      });
+    });
+  )";
+
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), GetURLForHost(kAllowedHost, "/title1.html")));
+
+  base::HistogramTester histograms;
+  EXPECT_EQ(false, content::EvalJs(GetWebContents(), kRequestScript,
+                                   content::EXECUTE_SCRIPT_NO_USER_GESTURE));
+  EXPECT_EQ(false, content::EvalJs(GetWebContents(), kRequestScript,
+                                   content::EXECUTE_SCRIPT_NO_USER_GESTURE));
+  histograms.ExpectUniqueSample(
+      kResultHistogram,
+      password_manager::RemoteActorCredentialSharingResult::
+          kUserIdentityOrSyncStateInvalid,
+      2);
 }

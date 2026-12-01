@@ -23,21 +23,36 @@ source_set("progress_dialog") {
     "//ios/chrome/browser/shared/model/web_state_list",
     "//ios/chrome/browser/shared/public/commands",
     "//ios/chrome/browser/shared/ui/symbols",
+    "//ios/chrome/browser/shared/ui/util",
   ]
   frameworks = [ "UIKit.framework" ]
 }
 
 source_set("unit_tests") {
   testonly = true
-  sources = [ "autofill_progress_dialog_mediator_unittest.mm" ]
+  sources = [
+    "autofill_progress_dialog_coordinator_unittest.mm",
+    "autofill_progress_dialog_mediator_unittest.mm",
+  ]
   deps = [
     ":progress_dialog",
     "//base/test:test_support",
     "//components/autofill/core/browser",
+    "//components/autofill/ios/browser",
     "//components/autofill/ios/browser:test_support",
     "//components/strings",
     "//ios/chrome/browser/alert_view/ui_bundled",
+    "//ios/chrome/browser/autofill/ui_bundled:coordinator",
+    "//ios/chrome/browser/infobars/model",
+    "//ios/chrome/browser/shared/model/browser/test:test_support",
+    "//ios/chrome/browser/shared/model/profile/test",
+    "//ios/chrome/browser/shared/model/web_state_list",
+    "//ios/chrome/browser/shared/public/commands",
     "//ios/chrome/browser/shared/ui/symbols",
+    "//ios/chrome/browser/shared/ui/util",
+    "//ios/chrome/test:test_support",
+    "//ios/web/public/test",
+    "//ios/web/public/test/fakes",
     "//testing/gtest",
     "//third_party/ocmock",
   ]
@@ -53,8 +68,8 @@ source_set("eg2_tests") {
     "//ios/chrome/app/strings",
     "//ios/chrome/browser/authentication/test:eg_test_support+eg2",
     "//ios/chrome/browser/autofill/authentication/test:egtest_util",
+    "//ios/chrome/browser/autofill/test:eg_test_support+eg2",
     "//ios/chrome/browser/autofill/ui_bundled:autofill_ui_constants",
-    "//ios/chrome/browser/autofill/ui_bundled:eg_test_support+eg2",
     "//ios/chrome/browser/shared/ui/symbols",
     "//ios/chrome/browser/signin/model:fake_system_identity",
     "//ios/chrome/test/earl_grey:eg_test_support+eg2",

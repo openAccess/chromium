@@ -181,6 +181,14 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
     public static final String EXTRA_TABBED_CCT_ENABLED_BY_EMBEDDER =
             "androidx.browser.customtabs.extra.EXTRA_TABBED_CCT_ENABLED_BY_EMBEDDER";
 
+    // TODO(crbug.com/583449770): Use the definition from AndroidX once it is ready.
+    public static final String EXTRA_TABBED_CCT_ACCOUNT_ID =
+            "androidx.browser.customtabs.extra.EXTRA_TABBED_CCT_ACCOUNT_ID";
+    public static final String EXTRA_TABBED_CCT_OPEN_TAB_SWITCHER =
+            "androidx.browser.customtabs.extra.EXTRA_TABBED_CCT_OPEN_TAB_SWITCHER";
+    public static final String EXTRA_DISABLE_APP_TAB_RETENTION =
+            "androidx.browser.customtabs.extra.EXTRA_DISABLE_APP_TAB_RETENTION";
+
     /** Extra that defines the initial background color (RGB color stored as an integer). */
     public static final String EXTRA_INITIAL_BACKGROUND_COLOR =
             "org.chromium.chrome.browser.customtabs.EXTRA_INITIAL_BACKGROUND_COLOR";
@@ -489,6 +497,11 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
     }
 
     @Override
+    public boolean hasTranslucentBackgroundColor() {
+        return mDataHolder.mTranslucentBackgroundColor != null;
+    }
+
+    @Override
     public @ColorInt int getTranslucentBackgroundColor(Context context) {
         int defValue = SemanticColorUtils.getDefaultBgColor(context);
         int bg =
@@ -720,6 +733,14 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
             builder.setTabbedCctEnabledByEmbedder(
                     IntentUtils.safeGetBooleanExtra(
                             intent, EXTRA_TABBED_CCT_ENABLED_BY_EMBEDDER, false));
+            builder.setTabbedCctAccountId(
+                    IntentUtils.safeGetStringExtra(intent, EXTRA_TABBED_CCT_ACCOUNT_ID));
+            builder.setTabbedCctOpenTabSwitcher(
+                    IntentUtils.safeGetBooleanExtra(
+                            intent, EXTRA_TABBED_CCT_OPEN_TAB_SWITCHER, false));
+            builder.setDisableAppTabRetention(
+                    IntentUtils.safeGetBooleanExtra(
+                            intent, EXTRA_DISABLE_APP_TAB_RETENTION, false));
             // The default behavior is that the PCCT's height is resizable.
             @ActivityHeightResizeBehavior
             int activityHeightResizeBehavior =
@@ -803,6 +824,38 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
             builder.setAndroidBrowserHelperVersion(
                     IntentUtils.safeGetIntExtra(intent, EXTRA_ANDROID_BROWSER_HELPER_VERSION, 0));
             builder.setRequestedWindowFeatures(extractRequestedWindowFeatures(intent, uiType));
+            populateColorSchemeAndTimeoutExtras(builder, intent);
+            int fedCmId = IntentUtils.safeGetIntExtra(intent, IntentHandler.EXTRA_FEDCM_ID, -1);
+            if (fedCmId != -1) {
+                builder.setFedCmId(fedCmId);
+            }
+            if (customTabMode == CustomTabProfileType.REGULAR) {
+                builder.setEmbedderTabId(
+                        IntentUtils.safeGetStringExtra(
+                                intent, CustomTabResumeManager.EXTRA_EMBEDDER_TAB_ID));
+                builder.setRestoreTab(
+                        IntentUtils.safeGetBooleanExtra(
+                                intent, CustomTabResumeManager.EXTRA_RESTORE_TAB, false));
+                if (IntentUtils.safeHasExtra(
+                        intent, CustomTabResumeManager.EXTRA_MAX_RESUMPTION_TABS)) {
+                    builder.setMaxResumptionTabs(
+                            IntentUtils.safeGetIntExtra(
+                                    intent,
+                                    CustomTabResumeManager.EXTRA_MAX_RESUMPTION_TABS,
+                                    CustomTabResumeManager.DEFAULT_MAX_RESUMPTION_TABS));
+                }
+                if (IntentUtils.safeHasExtra(
+                        intent, CustomTabResumeManager.EXTRA_RESUMPTION_TAB_TTL_MS)) {
+                    builder.setResumptionTabTtlMs(
+                            IntentUtils.safeGetLongExtra(
+                                    intent,
+                                    CustomTabResumeManager.EXTRA_RESUMPTION_TAB_TTL_MS,
+                                    CustomTabResumeManager.DEFAULT_RESUMPTION_TAB_TTL_MS));
+                }
+            }
+
+            builder.setInternalExtras(
+                    CustomTabsConnection.getInstance().extractInternalExtras(intent));
 
             mDataHolder = builder.build();
         }
@@ -830,7 +883,29 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
         maybeAddOpenInBrowserOption(context, oibState);
         maybeAddShareOption(context);
 
-        logCustomTabFeatures(intent, colorScheme);
+        if (dataHolder == null) {
+            logCustomTabFeatures(intent, colorScheme);
+        }
+    }
+
+    static void populateColorSchemeAndTimeoutExtras(
+            CustomTabIntentDataHolder.Builder builder, Intent intent) {
+        builder.setColorScheme(
+                IntentUtils.safeGetIntExtra(
+                        intent,
+                        CustomTabsIntent.EXTRA_COLOR_SCHEME,
+                        CustomTabsIntent.COLOR_SCHEME_SYSTEM));
+        if (IntentUtils.safeHasExtra(
+                intent, CustomTabActivityTimeoutHandler.EXTRA_TIMEOUT_MINUTES)) {
+            builder.setTimeoutMinutes(
+                    IntentUtils.safeGetIntExtra(
+                            intent, CustomTabActivityTimeoutHandler.EXTRA_TIMEOUT_MINUTES, 0));
+        }
+        if (IntentUtils.safeGetParcelableExtra(
+                        intent, CustomTabActivityTimeoutHandler.EXTRA_TIMEOUT_PENDING_INTENT)
+                instanceof PendingIntent pi) {
+            builder.setTimeoutPendingIntent(pi);
+        }
     }
 
     /** Returns the toolbar corner radius in px. */
@@ -2096,6 +2171,16 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
 
     @Override
     public boolean isTabbedCctEnabled() {
+        if (isOffTheRecord()
+                || getActivityType() != ActivityType.CUSTOM_TAB
+                || isAuthTab()
+                || isPartialCustomTab()
+                || mDataHolder.mDisableAppTabRetention
+                || (TextUtils.isEmpty(getClientPackageName())
+                        && TextUtils.isEmpty(getClientPackageNameIdentitySharing()))) {
+            return false;
+        }
+
         boolean isEnabledForEmbedderExperiment =
                 sTabbedCctIfEnabledByEmbedder.isEnabled()
                         && mDataHolder.mTabbedCctEnabledByEmbedder;
@@ -2105,6 +2190,16 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
                         && mDataHolder.mTabbedCctAllowedByEmbedder;
 
         return isEnabledForEmbedderExperiment || isEnabledForChromeExperiment;
+    }
+
+    @Override
+    public @Nullable String getTabbedCctAccountId() {
+        return mDataHolder.mTabbedCctAccountId;
+    }
+
+    @Override
+    public boolean shouldOpenTabSwitcherOnLaunch() {
+        return isTabbedCctEnabled() && mDataHolder.mTabbedCctOpenTabSwitcher;
     }
 
     @Override
@@ -2123,5 +2218,50 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
     @Override
     public CustomTabIntentDataHolder getCustomTabIntentDataHolder() {
         return mDataHolder;
+    }
+
+    @Override
+    public @Nullable Integer getTimeoutMinutes() {
+        return mDataHolder.mTimeoutMinutes;
+    }
+
+    @Override
+    public @Nullable PendingIntent getTimeoutPendingIntent() {
+        return mDataHolder.mTimeoutPendingIntent;
+    }
+
+    @Override
+    public @Nullable String getEmbedderTabId() {
+        return mDataHolder.mEmbedderTabId;
+    }
+
+    @Override
+    public boolean isRestoreTabRequested() {
+        return mDataHolder.mRestoreTab;
+    }
+
+    @Override
+    public void clearResumptionExtras() {
+        mDataHolder.clearResumptionExtras();
+    }
+
+    @Override
+    public @Nullable Integer getMaxResumptionTabs() {
+        return mDataHolder.mMaxResumptionTabs;
+    }
+
+    @Override
+    public @Nullable Long getResumptionTabTtlMs() {
+        return mDataHolder.mResumptionTabTtlMs;
+    }
+
+    @Override
+    public @Nullable Integer getFedCmId() {
+        return mDataHolder.mFedCmId;
+    }
+
+    @Override
+    public @Nullable Bundle getInternalExtras() {
+        return mDataHolder.mInternalExtras;
     }
 }

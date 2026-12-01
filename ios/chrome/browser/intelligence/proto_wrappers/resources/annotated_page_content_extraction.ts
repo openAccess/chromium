@@ -12,6 +12,10 @@ import type {PageContent, PageContentAttributes, PageContentFormControlData, Pag
 // TODO(crbug.com/504261632): Report metrics from here down to the native
 // browser side so they can be uma-reported.
 
+// If a corresponding Blink APC change needs to be done as a follow-up, please
+// add a TODO and/or file a bug to track the work.
+// LINT.IfChange(ExtractAnnotatedPageContent)
+
 // Set of DOM Node IDs that are considered interactive (focused, selection
 // start/end). These nodes should be included in the APC tree even if they are
 // generic containers.
@@ -356,7 +360,6 @@ const TAG_EMBED = 'EMBED';
 const TAG_OBJECT = 'OBJECT';
 const TAG_DATALIST = 'DATALIST';
 const TAG_HEAD = 'HEAD';
-const TAG_CAPTION = 'CAPTION';
 
 // The ratio of element height to font size above which an inline element is
 // likely to be multi-line. The HEURISTIC_HEIGHT_RATIO accounts for
@@ -377,12 +380,15 @@ const TAG_CLIPPATH = 'CLIPPATH';
 const TAG_PATTERN = 'PATTERN';
 
 // Common tags.
+const TAG_HTML = 'HTML';
+const TAG_BODY = 'BODY';
 const TAG_IFRAME = 'IFRAME';
 const TAG_IMG = 'IMG';
 const TAG_A = 'A';
 const TAG_TABLE = 'TABLE';
 const TAG_THEAD = 'THEAD';
 const TAG_TFOOT = 'TFOOT';
+const TAG_CAPTION = 'CAPTION';
 const TAG_TR = 'TR';
 const TAG_TD = 'TD';
 const TAG_TH = 'TH';
@@ -400,7 +406,9 @@ const TAG_LI = 'LI';
 const TAG_DT = 'DT';
 const TAG_DD = 'DD';
 const TAG_FIGURE = 'FIGURE';
+const TAG_FIGCAPTION = 'FIGCAPTION';
 const TAG_LABEL = 'LABEL';
+const TAG_LEGEND = 'LEGEND';
 const TAG_AREA = 'AREA';
 
 // Tags with annotated role.
@@ -440,7 +448,6 @@ const TAGS_TO_REJECT = [
   TAG_OBJECT,
   TAG_DATALIST,
   TAG_HEAD,
-  TAG_CAPTION,
   TAG_DESC,
   TAG_TITLE,
   TAG_METADATA,
@@ -621,6 +628,9 @@ const STYLE_VALUE_SCROLL = 'scroll';
 const STYLE_VALUE_CLIP = 'clip';
 const STYLE_VALUE_HIDDEN = 'hidden';
 const STYLE_VALUE_NONE = 'none';
+const STYLE_VALUE_VISIBLE = 'visible';
+const STYLE_VALUE_SIZE = 'size';
+const STYLE_VALUE_INLINE_SIZE = 'inline-size';
 
 
 // Type alias for accessing webkit-specific fullscreen document properties that
@@ -1441,7 +1451,6 @@ function createViewportGeometry(viewportBox: Rect): PageContentGeometry {
  * @param interactiveNodeIds The set of interactive node IDs.
  * @param interactionInfo The pre-calculated interaction info for the element.
  * @param annotatedRoles The annotated roles for the element.
- * @param labelForDOMNodeID The DOM node ID of the associated control.
  * @param styleCache The style cache to use for computing styles.
  * @return True if the element is a generic container, false otherwise.
  */
@@ -1449,13 +1458,7 @@ function isGenericContainer(
     element: HTMLElement, interactiveNodeIds: InteractiveNodeIds,
     interactionInfo: PageContentNodeInteractionInfo|undefined,
     annotatedRoles: PageContentAnnotatedRole[],
-    labelForDOMNodeID: number|undefined, styleCache?: StyleCache): boolean {
-  // If the element is a label with a valid associated node ID, it is
-  // considered a generic container.
-  if (labelForDOMNodeID !== undefined) {
-    return true;
-  }
-
+    styleCache?: StyleCache): boolean {
   // Check if the element is an interactive node.
   const nodeId = getNodeId(element);
   const tagName = getStandardTagName(element);
@@ -3127,7 +3130,6 @@ function getBasicContentForNonGenericElement(
         },
       };
     }
-
     default:
       return null;
   }
@@ -3336,11 +3338,27 @@ function getContentForElementNode(
     }
   }
 
+  // 3.5. Labels, legends, captions, and figcaptions (after custom table and
+  // ARIA form control checks so explicit roles/displays take precedence).
+  if (!contentNode) {
+    const tagName = getStandardTagName(domNode);
+    if (tagName === TAG_LABEL || tagName === TAG_LEGEND ||
+        tagName === TAG_CAPTION || tagName === TAG_FIGCAPTION) {
+      contentNode = {
+        childrenNodes: [],
+        contentAttributes: {
+          attributeType: PageContentAttributeType.LABEL,
+          isAdRelated: false,
+        },
+      };
+    }
+  }
+
   // 4. Fallback: Generic Container.
   if (!contentNode &&
       isGenericContainer(
           domNode, interactiveNodeIds, interactionInfo, annotatedRoles,
-          labelForDOMNodeID, styleCache)) {
+          styleCache)) {
     contentNode = {
       childrenNodes: [],
       contentAttributes: {
@@ -3822,6 +3840,9 @@ function isAnchoredOffscreen(
  * @param attributes The attributes object where geometry will be stored.
  * @param context The clipping context inherited from parent elements.
  * @param actionableMode Whether to extract actionable information.
+ * @param overflowPropagatedToViewport Whether `element`'s `overflow` applies to
+ *     the viewport instead of its own box, in which case it does not clip its
+ *     descendants.
  * @param styleCache The style cache to use for computing styles.
  * @return The new ClippingContext for this element's children, based on
  *     positioning styles.
@@ -3832,6 +3853,7 @@ function addNodeGeometry(
     includeSensitivePaymentsForRedaction: boolean,
     extractAutofillOtpRedactions: boolean,
     extractPasswordScreenshotRedactions: boolean,
+    overflowPropagatedToViewport: boolean,
     styleCache?: StyleCache): ClippingContext {
   // Process element nodes when in actionable mode, or if it may contain
   // sensitive fields (payments, OTP, or passwords) that should be redacted.
@@ -3916,7 +3938,8 @@ function addNodeGeometry(
   // descendants for which it forms a containing block.
   const overflowX = style?.overflowX || '';
   const overflowY = style?.overflowY || '';
-  const clipsOverflow = isClippedStyle(overflowX) || isClippedStyle(overflowY);
+  const clipsOverflow = !overflowPropagatedToViewport &&
+      (isClippedStyle(overflowX) || isClippedStyle(overflowY));
 
   // Mirror Blink's WalkChildren recursion state: an element fixed to the
   // viewport escapes ancestor overflow containers, while a fixed element
@@ -4168,7 +4191,8 @@ function maybeGenerateContentNode(
       const nextClippingContext = addNodeGeometry(
           element, contentNode.contentAttributes, parentContext, actionableMode,
           includeSensitivePaymentsForRedaction, extractAutofillOtpRedactions,
-          extractPasswordScreenshotRedactions, styleCache);
+          extractPasswordScreenshotRedactions,
+          /*overflowPropagatedToViewport=*/ false, styleCache);
       // Synthesized button <input> label TEXT nodes have no DOM node for
       // TreeWalker to visit, so copy the host <input>'s geometry here.
       if (actionableMode && contentNode.childrenNodes.length > 0 &&
@@ -4844,6 +4868,27 @@ function computeZOrder(rootNode: PageContentNode, rootDoc: Document) {
 }
 
 
+/**
+ * Returns true when `style` applies CSS containment that prevents `<body>`
+ * overflow propagation to the viewport in WebKit: `contain`, or a size
+ * `container-type`. `content-visibility` only blocks propagation on `<html>`,
+ * so the caller checks it there.
+ */
+function hasContainmentForOverflowPropagation(
+    style: CSSStyleDeclaration|null|undefined): boolean {
+  if (!style) {
+    return false;
+  }
+  const contain = style.contain;
+  if (contain && contain !== STYLE_VALUE_NONE) {
+    return true;
+  }
+  // `container-type` can combine several keywords.
+  const containerTypes = style.containerType?.split(' ') ?? [];
+  return containerTypes.includes(STYLE_VALUE_SIZE) ||
+      containerTypes.includes(STYLE_VALUE_INLINE_SIZE);
+}
+
 // TODO(crbug.com/485796293): Wrap this in a class.
 /**
  * Extracts the annotated page content of the document starting from the body
@@ -4893,9 +4938,9 @@ export function extractAnnotatedPageContent(
 
   // Pre-calculate root font size.
   let fontSize: number|undefined = undefined;
-  const rootStyle = documentWindow.getComputedStyle(document.documentElement);
-  if (rootStyle) {
-    const parsedSize = parseFloat(rootStyle.fontSize);
+  const htmlStyle = documentWindow.getComputedStyle(document.documentElement);
+  if (htmlStyle) {
+    const parsedSize = parseFloat(htmlStyle.fontSize);
     if (!isNaN(parsedSize) && parsedSize > 0) {
       fontSize = parsedSize;
     }
@@ -4950,6 +4995,26 @@ export function extractAnnotatedPageContent(
       viewportRect;
   let initialFixedClip: Rect|null|undefined;
 
+  // `body`'s `overflow` applies to the viewport rather than to `body`'s own box
+  // when `<html>` keeps visible overflow and neither sets containment (CSS
+  // Overflow 3 § 3.3, Blink's `Document::ViewportDefiningElement()`). Computed
+  // styles still report it on `body`, whose box is often only as tall as the
+  // viewport (`height: 100%`) while its content scrolls past it. The checks
+  // follow WebKit where it differs from Blink, as confirmed with
+  // `ProbeBodyScrollOffset`: only `<html>`'s `overflow-x` matters, and
+  // `content-visibility: auto` blocks propagation on `<html>` but not on
+  // `<body>` (`hidden` is treated the same way). `<body>`'s computed style is
+  // read last so the cheaper checks can short-circuit it.
+  const bodyOverflowPropagatedToViewport = actionableMode &&
+      getStandardTagName(document.documentElement) === TAG_HTML &&
+      getStandardTagName(root) === TAG_BODY &&
+      htmlStyle?.overflowX === STYLE_VALUE_VISIBLE &&
+      htmlStyle?.contentVisibility !== STYLE_VALUE_AUTO &&
+      htmlStyle?.contentVisibility !== STYLE_VALUE_HIDDEN &&
+      !hasContainmentForOverflowPropagation(htmlStyle) &&
+      !hasContainmentForOverflowPropagation(getComputedStyleForElement(
+          root, styleCache));
+
   // Stack to track the current ancestry chain. At this point it is known that
   // that there is at least a root node that is walkable.
   // We use this to find the correct parent for the current node without
@@ -4966,7 +5031,7 @@ export function extractAnnotatedPageContent(
           get fixedClip() {
             if (initialFixedClip === undefined) {
               initialFixedClip = (isInsideUnreachableOverflowContainer ||
-                                  formsContainingBlockForFixed(rootStyle)) ?
+                                  formsContainingBlockForFixed(htmlStyle)) ?
                   initialClip :
                   null;
             }
@@ -4978,14 +5043,15 @@ export function extractAnnotatedPageContent(
         },
         actionableMode, includeSensitivePaymentsForRedaction,
         extractAutofillOtpRedactions, extractPasswordScreenshotRedactions,
-        styleCache),
+        bodyOverflowPropagatedToViewport, styleCache),
   }];
 
   // Matching Blink's `LayoutView`, the root node of each frame should stand for
   // that frame's viewport because consumers use the main frame root's visible
   // box as the reference frame of the tab screenshot (e.g. server-side
-  // Set-of-Marks). `body` geometry still clips its descendants through the
-  // clipping context above.
+  // Set-of-Marks). When `body`'s overflow does not propagate to the viewport,
+  // `body` geometry still clips its descendants through the clipping context
+  // above.
   if (actionableMode) {
     rootNode.contentAttributes.geometry =
         createViewportGeometry(viewportGeometry);
@@ -5151,3 +5217,4 @@ function walkTreeAndPopulate(
     }
   }
 }
+// LINT.ThenChange(//third_party/blink/renderer/modules/content_extraction/ai_page_content_agent.cc)

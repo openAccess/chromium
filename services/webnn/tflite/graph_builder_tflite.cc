@@ -20,6 +20,7 @@
 #include "base/containers/extend.h"
 #include "base/containers/fixed_flat_set.h"
 #include "base/containers/span.h"
+#include "base/containers/to_vector.h"
 #include "base/feature_list.h"
 #include "base/files/file_util.h"
 #include "base/numerics/checked_math.h"
@@ -45,9 +46,9 @@
 #include "third_party/flatbuffers/src/include/flatbuffers/flexbuffers.h"
 #include "third_party/fp16/src/include/fp16.h"
 #include "third_party/tflite/buildflags.h"
-#include "third_party/tflite/src/tensorflow/compiler/mlir/lite/schema/schema_generated.h"
 #include "third_party/tflite/src/tensorflow/compiler/mlir/lite/schema/schema_utils.h"
 #include "third_party/tflite/src/tensorflow/compiler/mlir/lite/tools/optimize/reduced_precision_metadata.h"
+#include "third_party/tflite/src/tensorflow/lite/schema/schema_generated.h"
 
 #if BUILDFLAG(BUILD_TFLITE_WITH_XNNPACK)
 #include "third_party/xnnpack/src/include/xnnpack.h"  // nogncheck
@@ -241,6 +242,7 @@ base::expected<std::vector<int32_t>, std::string> ToSignedDimensions(
     case OperandDataType::kInt4:
       return ::tflite::TensorType_INT4;
     case OperandDataType::kUint4:
+      return ::tflite::TensorType_INT4;
     default:
       NOTREACHED() << "Unsupported data type.";
   }
@@ -822,9 +824,11 @@ auto GraphBuilderTflite::CreateAndBuild(
 ContextProperties GraphBuilderTflite::GetContextProperties(
     mojom::Device context_device) {
   // TODO: crbug.com/345271830 - specify data types for all parameters.
-  static constexpr SupportedDataTypes kInt4AndInts8Int32 = {
-      OperandDataType::kInt4, OperandDataType::kUint8, OperandDataType::kInt8,
-      OperandDataType::kInt32};
+  // Uint4 is only supported as a constant input of DequantizeLinear, where it
+  // is serialized as int4 with its values and zero point shifted by 8.
+  static constexpr SupportedDataTypes kInts4AndInts8Int32 = {
+      OperandDataType::kInt4, OperandDataType::kUint4, OperandDataType::kUint8,
+      OperandDataType::kInt8, OperandDataType::kInt32};
   static constexpr SupportedDataTypes kInts8AndInt32 = {
       OperandDataType::kUint8, OperandDataType::kInt8, OperandDataType::kInt32};
   static constexpr SupportedDataTypes kFloat16To32AndInt8{
@@ -884,7 +888,7 @@ ContextProperties GraphBuilderTflite::GetContextProperties(
       BatchNormalizationAxis::kAny,
       /*tensor_byte_length_limit=*/kTensorByteLengthLimit,
       {/*input=*/{kAllDataTypesExceptUint4, SupportedRanks::UpTo(8)},
-       /*constant=*/{kAllDataTypesExceptUint4, SupportedRanks::UpTo(8)},
+       /*constant=*/{SupportedDataTypes::All(), SupportedRanks::UpTo(8)},
        /*arg_min_max_input=*/
        {kFloat16To32AndInt8To32AndUint8, SupportedRanks::NonScalarUpTo(8)},
        /*arg_min_max_output=*/
@@ -921,7 +925,7 @@ ContextProperties GraphBuilderTflite::GetContextProperties(
        // DequantizeLinear may be emulated by sub and mul ops that only support
        // max rank up to 6.
        /*dequantize_linear_input=*/
-       {kInt4AndInts8Int32, SupportedRanks::UpTo(6)},
+       {kInts4AndInts8Int32, SupportedRanks::UpTo(6)},
        /*dequantize_linear_scale=*/
        {DataTypeConstraint::kFloat16To32, SupportedRanks::UpTo(6)},
        // Limited to 6D when broadcasting is required:
@@ -1208,11 +1212,17 @@ ContextProperties GraphBuilderTflite::GetContextProperties(
        /*where_value=*/
        {kFloat16To32AndInt8To64AndUint32, SupportedRanks::UpTo(5)}});
 
-  // The ML Drift GPU delegate does not support the int64 data type, so remove
-  // it from all op support limits when targeting the GPU to guide developers
-  // away from using operators that will fall back to the CPU.
   if (context_device == mojom::Device::kGpu) {
+    // The ML Drift GPU delegate does not support the int64 data type, so remove
+    // it from all op support limits when targeting the GPU to guide developers
+    // away from using operators that will fall back to the CPU.
     properties.data_type_limits.RemoveDataType(OperandDataType::kInt64);
+
+    // The ML Drift GPU delegate's CONCATENATION parser reads constant inputs
+    // via `ObjectReader::AddConstInput()`, which CHECK-fails on uint32 tensors
+    // instead of rejecting the node, so keep uint32 concat off the GPU.
+    properties.data_type_limits.concat_inputs.data_types.Remove(
+        OperandDataType::kUint32);
   }
 
   return properties;
@@ -1289,7 +1299,22 @@ auto GraphBuilderTflite::SerializeOperand(
     // used to create the constant's tensor.
     auto it = constant_operands_->find(operand_id);
     CHECK(it != constant_operands_->end());
-    ASSIGN_OR_RETURN(buffer_info, SerializeBuffer(it->second->ByteSpan()));
+    if (operand.descriptor.data_type() == OperandDataType::kUint4) {
+      // TFLite has no uint4 type. Serialize it as int4 by subtracting 8 from
+      // each value, which flips the high bit of each packed nibble. The zero
+      // point is shifted by the same amount (see
+      // `GetInt64ZeroPointFromInt4()`), so a dequantized value is unchanged.
+      constexpr uint8_t kFlipNibbleHighBits = 0x88;
+      std::vector<uint8_t> int4_bytes = base::ToVector(it->second->ByteSpan());
+      for (uint8_t& byte : int4_bytes) {
+        byte ^= kFlipNibbleHighBits;
+      }
+      ASSIGN_OR_RETURN(buffer_info, SerializeBuffer(int4_bytes));
+    } else {
+      ASSIGN_OR_RETURN(buffer_info, SerializeBuffer(it->second->ByteSpan()));
+    }
+  } else {
+    CHECK_NE(operand.descriptor.data_type(), OperandDataType::kUint4);
   }
 
   // Create `Tensor` with operand shape, the index of buffer and the name.
@@ -2961,6 +2986,15 @@ bool GraphBuilderTflite::CanFuseDequantizeForLogicalElementWiseBinary(
       GetOperand(rhs_dequantize.input_operand_id).descriptor.data_type() !=
           quantized_type) {
     return false;
+  }
+
+  // The TFLite kernel aborts if the scale is not positive and finite, or is
+  // exactly 1.0.
+  // https://source.chromium.org/chromium/chromium/src/+/main:third_party/tflite/src/tensorflow/lite/kernels/comparisons.cc;l=108;drc=4ba5176eb4c55092ad153a6e07a7dec6d73ebdf4
+  for (float scale : GetQuantizeScaleValue(lhs_dequantize.scale_operand_id)) {
+    if (!std::isfinite(scale) || scale <= 0.0f || scale == 1.0f) {
+      return false;
+    }
   }
 
   // The inputs should have same scale/zero_point.
@@ -8595,9 +8629,10 @@ GraphBuilderTflite::SerializeSubGraphReshapeConcat(
 
 auto GraphBuilderTflite::SerializeMatmul(const mojom::Matmul& matmul)
     -> base::expected<OperatorOffset, std::string> {
+  const mojom::Operand& a_operand = GetOperand(matmul.a_operand_id);
+  const mojom::Operand& b_operand = GetOperand(matmul.b_operand_id);
   CHECK(context_properties_.data_type_limits.matmul_input.SupportsAll(
-      {GetOperand(matmul.a_operand_id).descriptor,
-       GetOperand(matmul.b_operand_id).descriptor}));
+      {a_operand.descriptor, b_operand.descriptor}));
   ASSIGN_OR_RETURN(const TensorInfo& a_tensor_info,
                    SerializeInputTensorInfo(matmul.a_operand_id));
   ASSIGN_OR_RETURN(const TensorInfo& b_tensor_info,
@@ -8605,17 +8640,88 @@ auto GraphBuilderTflite::SerializeMatmul(const mojom::Matmul& matmul)
   ASSIGN_OR_RETURN(const TensorInfo output_tensor_info,
                    SerializeOutputTensorInfo(matmul.output_operand_id));
 
-  return SerializeMatmulOperation(a_tensor_info.index, b_tensor_info.index,
+  TensorIndex a_tensor_index = a_tensor_info.index;
+  TensorIndex b_tensor_index = b_tensor_info.index;
+  if (context_device_ == mojom::Device::kGpu &&
+      output_tensor_info.dimensions.size() <= kMaxBHWCRank) {
+    // The LiteRT ML Drift GPU delegate's `BATCH_MATMUL` operation flattens
+    // leading dimensions into a single batch axis without numpy-style batch
+    // broadcasting (taking the output batch count solely from `a`) and maps
+    // lower-rank tensors into BHWC with `dims[0]` in `B`, which can cause
+    // out-of-bounds GPU shader reads when inputs have mismatched ranks or
+    // broadcastable batch dimensions of extent 1.
+    // TODO(crbug.com/541102407): File an upstream issue with ML Drift to
+    // support batch broadcasting in `BATCH_MATMUL` and remove this broadcast
+    // handling once fixed.
+    CHECK_GE(a_tensor_info.dimensions.size(), 2u);
+    CHECK_GE(b_tensor_info.dimensions.size(), 2u);
+    CHECK_GE(output_tensor_info.dimensions.size(), 2u);
+
+    std::vector<int32_t> target_a_dimensions(output_tensor_info.dimensions);
+    base::span(target_a_dimensions)
+        .last(2u)
+        .copy_from(base::span(a_tensor_info.dimensions).last(2u));
+    if (a_tensor_info.dimensions != target_a_dimensions &&
+        CanBroadcastToAsReshapeAndTile(a_tensor_info.dimensions,
+                                       target_a_dimensions)) {
+      ASSIGN_OR_RETURN(a_tensor_index,
+                       SerializeTemporaryTensorWithByteSizeCheck(
+                           target_a_dimensions, a_tensor_info.data_type));
+      ASSIGN_OR_RETURN(
+          const OperatorOffset broadcast_a_op,
+          SerializeBroadcastToAsReshapeAndTile(
+              a_tensor_info.index, a_tensor_info.dimensions,
+              a_tensor_info.data_type, target_a_dimensions, a_tensor_index));
+      operators_.emplace_back(broadcast_a_op);
+    }
+
+    // When `a` is a runtime tensor and `b` is a 2D constant tensor, ML Drift
+    // lowers `BATCH_MATMUL` to `FullyConnected`, which natively applies the 2D
+    // weights across all batch dimensions of `a`. Skip broadcasting `b` to
+    // preserve that fast path and avoid tiling constant weights.
+    const bool is_constant_2d_rhs =
+        a_operand.kind != mojom::Operand::Kind::kConstant &&
+        b_operand.kind == mojom::Operand::Kind::kConstant &&
+        b_tensor_info.dimensions.size() == 2;
+    std::vector<int32_t> target_b_dimensions(output_tensor_info.dimensions);
+    base::span(target_b_dimensions)
+        .last(2u)
+        .copy_from(base::span(b_tensor_info.dimensions).last(2u));
+    if (!is_constant_2d_rhs &&
+        b_tensor_info.dimensions != target_b_dimensions &&
+        CanBroadcastToAsReshapeAndTile(b_tensor_info.dimensions,
+                                       target_b_dimensions)) {
+      ASSIGN_OR_RETURN(b_tensor_index,
+                       SerializeTemporaryTensorWithByteSizeCheck(
+                           target_b_dimensions, b_tensor_info.data_type));
+      ASSIGN_OR_RETURN(
+          const OperatorOffset broadcast_b_op,
+          SerializeBroadcastToAsReshapeAndTile(
+              b_tensor_info.index, b_tensor_info.dimensions,
+              b_tensor_info.data_type, target_b_dimensions, b_tensor_index));
+      operators_.emplace_back(broadcast_b_op);
+    }
+  }
+
+  return SerializeMatmulOperation(a_tensor_index, b_tensor_index,
                                   output_tensor_info.index);
 }
 
 auto GraphBuilderTflite::SerializePad(const mojom::Pad& pad)
-    -> base::expected<OperatorOffset, std::string> {
+    -> base::expected<std::optional<OperatorOffset>, std::string> {
   CHECK_EQ(pad.beginning_padding.size(), pad.ending_padding.size());
   const OperandDescriptor& input_descriptor =
       GetOperand(pad.input_operand_id).descriptor;
   CHECK(context_properties_.data_type_limits.pad_input.Supports(
       input_descriptor));
+
+  // A scalar input would yield an empty [0, 2] paddings tensor, which LiteRT
+  // delegates (e.g. the ML Drift delegate) can't handle and may crash.
+  // Padding a scalar is a no-op, so emit an identity instead.
+  if (input_descriptor.Rank() == 0) {
+    return SerializeIdentityOperation(pad.input_operand_id,
+                                      pad.output_operand_id);
+  }
 
   std::vector<int32_t> paddings;
   paddings.resize(pad.beginning_padding.size() * 2);
@@ -9044,7 +9150,9 @@ base::FixedArray<int64_t> GraphBuilderTflite::GetInt64ZeroPointFromInt4(
   const mojom::Operand& operand = GetOperand(zero_point_operand_id);
   const size_t size = operand.descriptor.NumberOfElements();
   CHECK_EQ(operand.kind, mojom::Operand::Kind::kConstant);
-  CHECK_EQ(operand.descriptor.data_type(), OperandDataType::kInt4);
+  const bool is_uint4 =
+      operand.descriptor.data_type() == OperandDataType::kUint4;
+  CHECK(is_uint4 || operand.descriptor.data_type() == OperandDataType::kInt4);
 
   auto it = constant_operands_->find(zero_point_operand_id);
   CHECK(it != constant_operands_->end());
@@ -9055,8 +9163,12 @@ base::FixedArray<int64_t> GraphBuilderTflite::GetInt64ZeroPointFromInt4(
   for (size_t i = 0; i < size; ++i) {
     const size_t byte_index = i / 2;
     int64_t value = (byte_span[byte_index] >> ((i % 2) * 4)) & 0xF;
-    // Sign-extend if necessary.
-    if (value & int4_sign_mask) {
+    if (is_uint4) {
+      // uint4 values are serialized as int4 shifted by 8, see
+      // `SerializeOperand()`.
+      value -= 8;
+    } else if (value & int4_sign_mask) {
+      // Sign-extend if necessary.
       value |= 0xFFFFFFFFFFFFFFF0;
     }
     int64_value[i] = value;
@@ -9069,7 +9181,8 @@ base::FixedArray<int64_t> GraphBuilderTflite::GetConstantInt64Value(
   const mojom::Operand& operand = GetOperand(operand_id);
   base::FixedArray<int64_t> typed_value(operand.descriptor.NumberOfElements());
   switch (operand.descriptor.data_type()) {
-    case OperandDataType::kInt4: {
+    case OperandDataType::kInt4:
+    case OperandDataType::kUint4: {
       return GetInt64ZeroPointFromInt4(operand_id);
     }
     case OperandDataType::kInt8: {
@@ -9100,7 +9213,6 @@ base::FixedArray<int64_t> GraphBuilderTflite::GetConstantInt64Value(
     case OperandDataType::kFloat32:
     case OperandDataType::kFloat16:
     case OperandDataType::kUint64:
-    case OperandDataType::kUint4:
       NOTREACHED() << "This data type is not supported.";
   }
   return typed_value;
@@ -9494,6 +9606,10 @@ auto GraphBuilderTflite::SerializeDequantizeLinear(
       GetOperand(dequantize_linear.scale_operand_id);
   CHECK(context_properties_.data_type_limits.dequantize_linear_scale.Supports(
       scale_operand.descriptor));
+
+  // A uint4 input is only serialized (as int4) when it is a constant.
+  CHECK(input_operand.descriptor.data_type() != OperandDataType::kUint4 ||
+        input_operand.kind == mojom::Operand::Kind::kConstant);
 
   std::optional<QuantizateParametersOffset> quantize_params =
       SerializeQuantizeParams(dequantize_linear.zero_point_operand_id,

@@ -113,7 +113,6 @@
 #include "third_party/blink/renderer/core/resize_observer/resize_observer_utilities.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/fonts/plain_text_painter.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_resource.h"
 #include "third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.h"
 #include "third_party/blink/renderer/platform/graphics/compositing/paint_artifact_compositor.h"
 #include "third_party/blink/renderer/platform/graphics/exported_canvas_resource.h"
@@ -125,6 +124,7 @@
 #include "third_party/blink/renderer/platform/graphics/memory_managed_paint_recorder.h"
 #include "third_party/blink/renderer/platform/graphics/paint/float_clip_rect.h"
 #include "third_party/blink/renderer/platform/graphics/paint/paint_canvas.h"
+#include "third_party/blink/renderer/platform/graphics/paint_invalidation_reason.h"
 #include "third_party/blink/renderer/platform/graphics/skia/skia_utils.h"
 #include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
 #include "third_party/blink/renderer/platform/graphics/static_bitmap_image_to_video_frame_copier.h"
@@ -487,11 +487,10 @@ void HTMLCanvasElement::SetSize(gfx::Size new_size) {
 HTMLCanvasElement::ContextFactoryVector&
 HTMLCanvasElement::RenderingContextFactories() {
   DCHECK(IsMainThread());
-  DEFINE_STATIC_LOCAL(
-      ContextFactoryVector, context_factories,
-      (static_cast<int>(CanvasRenderingContext::CanvasRenderingAPI::kMaxValue) +
-       1));
-  return context_factories;
+  static base::NoDestructor<ContextFactoryVector> context_factories(
+      static_cast<int>(CanvasRenderingContext::CanvasRenderingAPI::kMaxValue) +
+      1);
+  return *context_factories;
 }
 
 CanvasRenderingContextFactory* HTMLCanvasElement::GetRenderingContextFactory(
@@ -728,6 +727,19 @@ void HTMLCanvasElement::PostFinalizeFrame(FlushReason reason) {
     context_->ClearMarkedCanvasDirty();
   }
 
+  // If the canvas is visible and not low-latency, notifying listeners is taken
+  // care of in DoDeferredPaintInvalidation(), which allows the frame to be
+  // grabbed prior to compositing, which is critically important because
+  // compositing may clear the canvas's image (e.g. WebGL context with
+  // preserveDrawingBuffer=false). If the canvas is not visible or is
+  // low-latency, DoDeferredPaintInvalidation() will not notify listeners, so
+  // we need to take care of business here before dispatching a low-latency
+  // frame below.
+  if (!did_notify_listeners_for_current_frame_) {
+    NotifyListenersCanvasChanged();
+  }
+  did_notify_listeners_for_current_frame_ = false;
+
   // Note: LowLatencyEnabled() could be true for any context type as it just
   // checks whether the `desynchronized` attribute is set on the context, but
   // only WebGL and Canvas2D have specific flows for low latency (for other
@@ -744,16 +756,6 @@ void HTMLCanvasElement::PostFinalizeFrame(FlushReason reason) {
       dirty_rect_ = gfx::Rect();
     }
   }
-
-  // If the canvas is visible, notifying listeners is taken care of in
-  // DoDeferredPaintInvalidation(), which allows the frame to be grabbed prior
-  // to compositing, which is critically important because compositing may clear
-  // the canvas's image. (e.g. WebGL context with preserveDrawingBuffer=false).
-  // If the canvas is not visible, DoDeferredPaintInvalidation will not get
-  // called, so we need to take care of business here.
-  if (!did_notify_listeners_for_current_frame_)
-    NotifyListenersCanvasChanged();
-  did_notify_listeners_for_current_frame_ = false;
 
   if (accessibility_manager_ &&
       accessibility_manager_->ShouldCaptureRenderedText()) {
@@ -1752,8 +1754,6 @@ void HTMLCanvasElement::UpdatePreferred2DRasterMode() {
       context_ &&
       context_->CreationAttributes().will_read_frequently ==
           CanvasContextCreationAttributesCore::WillReadFrequently::kTrue;
-  UMA_HISTOGRAM_BOOLEAN("Blink.Canvas.2DLayerBridge.WillReadFrequently",
-                        will_read_frequently);
 
   RasterModeHint hint = ShouldAccelerate() && !will_read_frequently
                             ? RasterModeHint::kPreferGPU
@@ -2106,6 +2106,18 @@ void HTMLCanvasElement::SetOffscreenCanvasResource(
   SetSize(OffscreenCanvasFrame()->Size());
   NotifyOutOfBandFrame();
   NotifyListenersCanvasChanged();
+
+  // A placeholder canvas normally displays its frames through a surface layer
+  // and needs no repaint. A placeholder in a canvas subtree is instead painted
+  // into its ancestor canvas's drawable paint record, so each new frame must
+  // invalidate paint, as DidDraw() does for other contexts, so that ancestor
+  // canvases fire paint events.
+  if (IsInCanvasSubtree()) {
+    if (LayoutObject* layout_object = GetLayoutObject()) {
+      layout_object->SetShouldDoFullPaintInvalidationWithoutLayoutChange(
+          PaintInvalidationReason::kImage);
+    }
+  }
 
   if (accessibility_manager_) {
     // OffscreenCanvas taint state is carried per-frame on the exported resource

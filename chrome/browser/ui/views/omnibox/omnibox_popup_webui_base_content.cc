@@ -36,7 +36,6 @@
 #include "chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.h"
 #include "chrome/browser/ui/webui/omnibox_popup/omnibox_popup_ui.h"
 #include "chrome/browser/ui/webui/omnibox_popup/omnibox_popup_web_contents_helper.h"
-#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_profile.h"
 #include "chrome/browser/ui/webui/webui_embedding_context.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/input/native_web_keyboard_event.h"
@@ -47,6 +46,7 @@
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
+#include "extensions/common/mojom/view_type.mojom-shared.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
@@ -557,14 +557,9 @@ void OmniboxPopupWebUIBaseContent::LoadContent() {
                     GetMetricPrefix()})),
                "url", content_url_.spec());
   CHECK(!content_url_.is_empty(), base::NotFatalUntil::M162);
-  // With kTopChromeWebUISharedRenderer, the popup of a browser window is
-  // created in TopChromeWebUIProfile, which is shared by the windows of all
-  // profiles.
   contents_wrapper_ = std::make_unique<WebUIContentsWrapperT<OmniboxPopupUI>>(
-      content_url_,
-      &webui::GetProfileForTopChromeWebUIContents(location_bar_->GetProfile()),
-      IDS_TASK_MANAGER_OMNIBOX, EscClosesUI(),
-      /*supports_draggable_regions=*/false, location_bar_->GetProfile());
+      content_url_, location_bar_->GetProfile(), IDS_TASK_MANAGER_OMNIBOX,
+      EscClosesUI());
   BindContentsToWindow();
 }
 
@@ -625,9 +620,7 @@ void OmniboxPopupWebUIBaseContent::BindContentsToWindow() {
   permissions::PermissionRequestManager::CreateForWebContents(GetWebContents());
 
   OnLocationBarBoundsChanged();
-  if (base::FeatureList::IsEnabled(omnibox::kOmniboxWebUIPopupMarkAsHidden)) {
-    GetWebContents()->WasHidden();
-  }
+  GetWebContents()->WasHidden();
 }
 
 #if BUILDFLAG(IS_MAC)
@@ -696,10 +689,8 @@ content::WebContents* OmniboxPopupWebUIBaseContent::GetWrappedWebContents() {
 }
 
 void OmniboxPopupWebUIBaseContent::HideUI() {
-  if (base::FeatureList::IsEnabled(omnibox::kOmniboxWebUIPopupMarkAsHidden)) {
-    if (content::WebContents* web_contents = GetWrappedWebContents()) {
-      web_contents->WasHidden();
-    }
+  if (content::WebContents* web_contents = GetWrappedWebContents()) {
+    web_contents->WasHidden();
   }
   Clear();
 }

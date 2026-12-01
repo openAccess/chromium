@@ -36,6 +36,7 @@
 #include <utility>
 
 #include "base/auto_reset.h"
+#include "base/check.h"
 #include "base/check_op.h"
 #include "base/containers/to_vector.h"
 #include "base/debug/crash_logging.h"
@@ -44,6 +45,7 @@
 #include "base/functional/function_ref.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/no_destructor.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
@@ -145,6 +147,7 @@
 #include "third_party/blink/renderer/core/layout/layout_embedded_content.h"
 #include "third_party/blink/renderer/core/layout/layout_html_canvas.h"
 #include "third_party/blink/renderer/core/layout/layout_object.h"
+#include "third_party/blink/renderer/core/layout/layout_object_inlines.h"
 #include "third_party/blink/renderer/core/layout/layout_shift_tracker.h"
 #include "third_party/blink/renderer/core/layout/layout_text.h"
 #include "third_party/blink/renderer/core/loader/document_loader.h"
@@ -188,6 +191,7 @@
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
+#include "third_party/blink/renderer/platform/wtf/wtf.h"
 #include "third_party/perfetto/include/perfetto/tracing/track.h"
 #include "third_party/perfetto/include/perfetto/tracing/track_event_args.h"
 #include "ui/base/dragdrop/mojom/drag_drop_types.mojom-blink.h"
@@ -363,13 +367,13 @@ viz::FrameSinkId GetRemoteFrameSinkId(const HitTestResult& result) {
     return viz::FrameSinkId();
   }
 
-  LayoutObject* object = node->GetLayoutObject();
-  if (!object || !object->IsBox()) {
+  auto* embedded_content =
+      DynamicTo<LayoutEmbeddedContent>(node->GetLayoutObject());
+  if (!embedded_content) {
     return viz::FrameSinkId();
   }
 
-  PhysicalOffset local_point(ToRoundedPoint(result.LocalPoint()));
-  if (!To<LayoutBox>(object)->PhysicalContentBoxRect().Contains(local_point)) {
+  if (!embedded_content->IsPointInEmbeddedContent(result.LocalPoint())) {
     return viz::FrameSinkId();
   }
 
@@ -411,9 +415,10 @@ bool IsElementNotNullAndEditable(Element* element) {
 
 bool& InputDisabledPerBrowsingContextGroup(
     const base::UnguessableToken& token) {
+  DCHECK(IsMainThread());
   using BrowsingContextGroupMap = std::map<base::UnguessableToken, bool>;
-  DEFINE_STATIC_LOCAL(BrowsingContextGroupMap, values, ());
-  return values[token];
+  static base::NoDestructor<BrowsingContextGroupMap> values;
+  return (*values)[token];
 }
 
 // Get the root editable HTMLElement container that supports stylus handwriting.
@@ -1047,18 +1052,19 @@ viz::FrameSinkId WebFrameWidgetImpl::GetFrameSinkIdAtPoint(
   viz::FrameSinkId remote_frame_sink_id = GetRemoteFrameSinkId(result);
   if (remote_frame_sink_id.is_valid()) {
     gfx::PointF local_point(result.LocalPoint());
-    LayoutObject* object = result_node->GetLayoutObject();
-    if (auto* box = DynamicTo<LayoutBox>(object)) {
-      local_point -= gfx::Vector2dF(box->PhysicalContentBoxRect().offset);
-    }
+    local_point -=
+        gfx::Vector2dF(To<LayoutEmbeddedContent>(result_node->GetLayoutObject())
+                           ->ReplacedContentRect()
+                           .offset);
 
     *local_point_in_dips = widget_base_->BlinkSpaceToDIPs(local_point);
     return remote_frame_sink_id;
   }
 
   // Return the FrameSinkId for the current widget if the point did not hit
-  // test to a remote frame, or the point is outside of the remote frame's
-  // content box, or the remote frame doesn't have a valid FrameSinkId yet.
+  // test to a remote frame, or the point is outside the part of the content
+  // box that the remote frame covers, or the remote frame doesn't have a valid
+  // FrameSinkId yet.
   return frame_sink_id_;
 }
 
@@ -2260,8 +2266,21 @@ void WebFrameWidgetImpl::UpdateVisualProperties(
       unbounded_surface_state_->host_.is_bound()) {
     CHECK(RuntimeEnabledFeatures::UnboundedElementEnabled());
     if (auto* active_element = GetActiveUnboundedElement()) {
+      // Monitor work area, zoom, or scale can change without resizing the page.
+      // Force re-layout and paint so the unbounded element re-checks screen
+      // bounds.
+      if (auto* layout_object = active_element->GetLayoutObject()) {
+        layout_object->SetNeedsLayoutAndFullPaintInvalidation(
+            layout_invalidation_reason::kAnchorPositioning);
+        layout_object->SetNeedsPaintPropertyUpdate();
+      }
       active_element->GetDocument().UpdateStyleAndLayoutForNode(
           active_element, DocumentUpdateReason::kJavaScript);
+      if (!unbounded_surface_state_ ||
+          !unbounded_surface_state_->host_.is_bound() ||
+          GetActiveUnboundedElement() != active_element) {
+        return;
+      }
       gfx::Rect bounds;
       if (auto* layout_object = active_element->GetLayoutObject()) {
         bounds = layout_object->AbsoluteBoundingBoxRectForUnboundedElement();
@@ -3067,12 +3086,14 @@ void WebFrameWidgetImpl::DismissUnboundedSurfaceState(
             : ((reason == UnboundedDismissReason::kInteractive)
                    ? UnboundedEvents::kFireCancelable
                    : UnboundedEvents::kFireNonCancelable);
-    if (!active_element->SetUnboundedElementActive(false, events)) {
+    if (!active_element->SetUnboundedElementActive(false, events,
+                                                   /*source=*/nullptr)) {
       if (unbounded_surface_state_ != state) {
         // Another element became active during beforetoggle; finish
         // deactivating this element without firing events.
         active_element->SetUnboundedElementActive(false,
-                                                  UnboundedEvents::kSuppress);
+                                                  UnboundedEvents::kSuppress,
+                                                  /*source=*/nullptr);
         cleanup_displaced_state_resources(state.Get(), reason);
         return;
       }
@@ -3314,13 +3335,16 @@ void WebFrameWidgetImpl::BeginMainFrame(const viz::BeginFrameArgs& args) {
   GetPage()->GetValidationMessageClient().LayoutOverlay();
 }
 
+void WebFrameWidgetImpl::WillSnapshotCommitState() {
+  GetPage()->GetChromeClient().WillSnapshotCommitState();
+}
+
 void WebFrameWidgetImpl::BeginCommitCompositorFrame() {
   if (commit_compositor_frame_start_time_.has_value()) {
     next_commit_compositor_frame_start_time_.emplace(base::TimeTicks::Now());
   } else {
     commit_compositor_frame_start_time_.emplace(base::TimeTicks::Now());
   }
-  GetPage()->GetChromeClient().WillCommitCompositorFrame();
   probe::LayerTreePainted(LocalRootImpl()->GetFrame());
   if (ForTopMostMainFrame()) {
     Document* doc = local_root_->GetFrame()->GetDocument();
@@ -5838,6 +5862,23 @@ bool WebFrameWidgetImpl::UpdateScreenRects(
   if (device_emulator_ && widget_base_ && !widget_base_->WillBeDestroyed()) {
     device_emulator_->OnUpdateScreenRects(widget_screen_rect,
                                           window_screen_rect);
+  }
+
+  if (unbounded_surface_state_ && widget_base_ &&
+      widget_base_->WidgetScreenRect() != widget_screen_rect) {
+    // Handles both top-level window moves on screen and cross-process OOPIFs
+    // moved or scrolled by their embedder (since an OOPIF is the root widget of
+    // its process, the browser sends `UpdateScreenRects` to it in both cases).
+    // Neither resizes the page viewport, so Blink will not re-layout on its
+    // own; force re-layout and paint so the unbounded element flips if it
+    // approaches a monitor edge.
+    if (HTMLElement* active_element = GetActiveUnboundedElement()) {
+      if (LayoutObject* layout_object = active_element->GetLayoutObject()) {
+        layout_object->SetNeedsLayoutAndFullPaintInvalidation(
+            layout_invalidation_reason::kAnchorPositioning);
+        layout_object->SetNeedsPaintPropertyUpdate();
+      }
+    }
   }
 
   // Check movement from the committed `WindowScreenRect()`, not `WindowRect()`,

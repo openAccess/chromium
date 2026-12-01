@@ -340,6 +340,7 @@ class CreditCardSaveManager {
   // completes.
   void OnDidUpdateCard(
       int64_t instrument_id,
+      base::TimeTicks request_timestamp,
       payments::PaymentsAutofillClient::PaymentsRpcResult result);
 
 #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
@@ -409,12 +410,6 @@ class CreditCardSaveManager {
   // Returns true if the CVC save flow is allowed. This is the case if CVC
   // storage is enabled and the client supports saving CVC.
   bool IsCvcSaveFlowAllowed() const;
-
-  // Returns true if upload save's legal message lines contain the word
-  // "personalization" at any point. This is a temporary, best-effort metric for
-  // feature launch verification.
-  // TODO(crbug.com/542654292): Clean up once the project launches.
-  bool DoLegalMessageLinesMentionPersonalization() const;
 
   PaymentsDataManager& payments_data_manager();
   const PaymentsDataManager& payments_data_manager() const;
@@ -500,6 +495,13 @@ class CreditCardSaveManager {
 
   // May be null.
   raw_ptr<ObserverForTest> observer_for_testing_ = nullptr;
+
+  // Used only for the `GetCardUploadDetails()` response callback. Its weak
+  // pointers are invalidated at the start of each upload save attempt, so a
+  // pending response for an older form is never run on the state of a newer
+  // one.
+  base::WeakPtrFactory<CreditCardSaveManager> upload_details_weak_ptr_factory_{
+      this};
 
   base::WeakPtrFactory<CreditCardSaveManager> weak_ptr_factory_{this};
 };

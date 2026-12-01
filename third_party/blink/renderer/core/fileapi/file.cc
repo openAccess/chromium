@@ -68,9 +68,7 @@ static scoped_refptr<BlobDataHandle> CreateBlobDataHandleForFile(
     ExecutionContext* context,
     const String& path,
     const std::optional<String>& name,
-    File::ContentTypeLookupPolicy policy,
-    mojo::PendingRemote<mojom::blink::SnapshotPermissionToken>
-        snapshot_permission_token) {
+    File::ContentTypeLookupPolicy policy) {
   if (path.empty() && !name) {
     auto blob_data = std::make_unique<BlobData>();
     blob_data->SetContentType("application/octet-stream");
@@ -80,23 +78,19 @@ static scoped_refptr<BlobDataHandle> CreateBlobDataHandleForFile(
       FileBackedBlobFactoryDispatcher::GetFileBackedBlobFactory(context), path,
       /*offset=*/0, BlobData::kToEndOfFile,
       /*expected_modification_time=*/std::nullopt,
-      GetContentTypeFromFileName(name.value_or(path), policy),
-      std::move(snapshot_permission_token));
+      GetContentTypeFromFileName(name.value_or(path), policy));
 }
 
 static scoped_refptr<BlobDataHandle> CreateBlobDataHandleForFileWithMetadata(
     ExecutionContext* context,
     const String& file_system_name,
-    const FileMetadata& metadata,
-    mojo::PendingRemote<mojom::blink::SnapshotPermissionToken>
-        snapshot_permission_token) {
+    const FileMetadata& metadata) {
   return BlobDataHandle::CreateForFile(
       FileBackedBlobFactoryDispatcher::GetFileBackedBlobFactory(context),
       metadata.platform_path,
       /*offset=*/0, metadata.length, metadata.modification_time,
       GetContentTypeFromFileName(file_system_name,
-                                 File::kWellKnownContentTypes),
-      std::move(snapshot_permission_token));
+                                 File::kWellKnownContentTypes));
 }
 
 // static
@@ -183,7 +177,11 @@ File* File::CreateForFileSystemFile(ExecutionContext& context,
 
   scoped_refptr<BlobDataHandle> handle;
   CoreInitializer::GetInstance().GetFileSystemManager(&context).RegisterBlob(
-      content_type, url, metadata.length, metadata.modification_time, &handle);
+      content_type, url,
+      metadata.length < 0
+          ? std::nullopt
+          : std::make_optional(static_cast<uint64_t>(metadata.length)),
+      metadata.modification_time, &handle);
 
   return MakeGarbageCollected<File>(url, metadata, user_visibility, handle);
 }
@@ -192,14 +190,8 @@ File::File(ExecutionContext* context,
            const String& path,
            const std::optional<String>& name,
            ContentTypeLookupPolicy policy,
-           UserVisibility user_visibility,
-           mojo::PendingRemote<mojom::blink::SnapshotPermissionToken>
-               snapshot_permission_token)
-    : Blob(CreateBlobDataHandleForFile(context,
-                                       path,
-                                       name,
-                                       policy,
-                                       std::move(snapshot_permission_token))),
+           UserVisibility user_visibility)
+    : Blob(CreateBlobDataHandleForFile(context, path, name, policy)),
       has_backing_file_(true),
       user_visibility_(user_visibility),
       path_(path),
@@ -241,14 +233,8 @@ File::File(const String& name,
 File::File(ExecutionContext* context,
            const String& name,
            const FileMetadata& metadata,
-           UserVisibility user_visibility,
-           mojo::PendingRemote<mojom::blink::SnapshotPermissionToken>
-               snapshot_permission_token)
-    : Blob(CreateBlobDataHandleForFileWithMetadata(
-          context,
-          name,
-          metadata,
-          std::move(snapshot_permission_token))),
+           UserVisibility user_visibility)
+    : Blob(CreateBlobDataHandleForFileWithMetadata(context, name, metadata)),
       has_backing_file_(true),
       user_visibility_(user_visibility),
       path_(metadata.platform_path),
@@ -269,9 +255,10 @@ File::File(const KURL& file_system_url,
       name_(DecodeUrlEscapeSequences(file_system_url.LastPathComponent(),
                                      DecodeUrlMode::kUtf8OrIsomorphic)),
       file_system_url_(file_system_url),
-      snapshot_size_(metadata.length),
       snapshot_modification_time_(metadata.modification_time) {
-  DCHECK_GE(metadata.length, 0);
+  if (metadata.length >= 0) {
+    snapshot_size_ = metadata.length;
+  }
 }
 
 File::File(const File& other)

@@ -79,7 +79,7 @@
 <translation id="124678866338384709">Fechar a guia atual</translation>
 <translation id="1246905108078336582">Remover sugestão da área de transferência?</translation>
 <translation id="1258753120186372309">Doodle do Google: <ph name="DOODLE_DESCRIPTION" /></translation>
-<translation id="1263231323834454256">Lista de Leitura</translation>
+<translation id="1263231323834454256">Lista de leitura</translation>
 <translation id="1269129608791067105">Seu histórico será mostrado aqui</translation>
 <translation id="1280921956537356716">Ativar notificações de dicas</translation>
 <translation id="1287449971634955609">Remover as extensões e excluir os dados salvos por elas neste dispositivo</translation>
@@ -150,7 +150,6 @@ Para conferir mais configurações que usam dados para melhorar sua experiência
 <translation id="1543035591122163372">Faça login para acessar suas senhas e muito mais do <ph name="DEVICE_TYPE" /></translation>
 <translation id="1544084554881119930">Formas de pagamento e endereços não serão criptografados. O histórico de navegação do Chrome não será sincronizado.
 Só uma pessoa com sua senha longa pode ler seus dados criptografados. Essa senha longa não é enviada ao Google nem armazenada por ele. Se você esquecer a senha longa ou quiser mudar essa configuração, <ph name="BEGIN_LINK" />limpe os dados do Chrome na sua conta<ph name="END_LINK" />.</translation>
-<translation id="1544826120773021464">Para gerenciar sua Conta do Google, toque no botão "Gerenciar conta".</translation>
 <translation id="1549000191223877751">Mover para outra janela</translation>
 <translation id="1553358976309200471">Atualizar o Chrome</translation>
 <translation id="1554352084785952638"><ph name="SEARCH_ENGINE" /> "<ph name="SEARCH_TERMS" />"</translation>
@@ -167,7 +166,6 @@ Só uma pessoa com sua senha longa pode ler seus dados criptografados. Essa senh
 <translation id="1600756129506222718"><ph name="TAB_TITLE" />, guia de compartilhamento</translation>
 <translation id="1601378265092360672">Os dados de navegação incluem seu histórico de navegação, cookies e outros dados de sites, imagens e arquivos em cache e guias abertas</translation>
 <translation id="160275202205869636">Se estas opções forem ativadas, seus dados serão salvos na sua Conta do Google. Se forem desativadas, as informações serão salvas apenas neste dispositivo.</translation>
-<translation id="160403827062749147">Este é o Google Chrome, o navegador mais seguro do mundo</translation>
 <translation id="1628019612362412531">{NUM_SELECTED,plural, =1{Remover 1 item selecionado}one{Remover # item selecionado}other{Remover # itens selecionados}}</translation>
 <translation id="1639239467298939599">Carregando</translation>
 <translation id="1641113438599504367">Navegação Segura</translation>
@@ -212,6 +210,7 @@ Só uma pessoa com sua senha longa pode ler seus dados criptografados. Essa senh
 <translation id="1820408774134375111">Página inferior de login</translation>
 <translation id="1824902652744048041">Toque em Excluir Dados de Navegação.</translation>
 <translation id="1829244130665387512">Encontrar na página</translation>
+<translation id="1831587114257679402">Criado para você navegar com segurança</translation>
 <translation id="1832459821645506983">Sim, vamos lá</translation>
 <translation id="1845958458910716240">Para proteger seus dados, permita que o Chrome remova permissões de sites que você não visitou recentemente</translation>
 <translation id="1851551847729706116">Compartilhando <ph name="TAB_NAME" /> com esta guia</translation>
@@ -283,6 +282,7 @@ Só uma pessoa com sua senha longa pode ler seus dados criptografados. Essa senh
 <translation id="2122601567107267586">Não foi possível abrir o aplicativo</translation>
 <translation id="2128579426409352593"><ph name="TAB_TITLE" />, guia de compartilhamento fixada e de seleção múltipla</translation>
 <translation id="213279576345780926"><ph name="TAB_TITLE" /> fechada</translation>
+<translation id="2133857665503360653">Tentar de novo: <ph name="FILE_NAME" /></translation>
 <translation id="2138283760993967204">Ícone de gerenciamento</translation>
 <translation id="2138632817776076519"><ph name="TAB_TITLE" />, guia com gravação selecionada</translation>
 <translation id="2141396931810938595">Com base no seu uso</translation>
@@ -386,6 +386,7 @@ Só uma pessoa com sua senha longa pode ler seus dados criptografados. Essa senh
 <translation id="2496180316473517155">Histórico de navegação</translation>
 <translation id="250020030759455918">Seu status de login, dados de navegação e dados do site para <ph name="SITE_NAME" /> serão exibidos no Chrome</translation>
 <translation id="2501278716633472235">Voltar</translation>
+<translation id="2505742559092758182">{COUNT,plural, =1{# download em andamento}one{# download em andamento}other{# downloads em andamento}}</translation>
 <translation id="2510106555128151389">Instalando <ph name="WEBAPK_NAME" />…</translation>
 <translation id="2512234228327349533">Pesquisar opções de compra</translation>
 <translation id="2513403576141822879">Para acessar mais configurações relacionadas à privacidade, segurança e coleta de dados, acesse <ph name="BEGIN_LINK" />Serviços do Google e de sincronização<ph name="END_LINK" /></translation>
@@ -449,6 +450,7 @@ Só uma pessoa com sua senha longa pode ler seus dados criptografados. Essa senh
 <translation id="2762000892062317888">agora mesmo</translation>
 <translation id="276378135349383280">Mostrar o Gemini na barra de ferramentas inferior</translation>
 <translation id="276969039800130567">Conectado como <ph name="USER_EMAIL_ADDRESS" />.</translation>
+<translation id="2770082596325051055">Pausar <ph name="FILE_NAME" /></translation>
 <translation id="2777555524387840389"><ph name="SECONDS" /> segundos restantes</translation>
 <translation id="2779651927720337254">falha</translation>
 <translation id="2781151931089541271">Um segundo restante</translation>
@@ -530,6 +532,7 @@ Só uma pessoa com sua senha longa pode ler seus dados criptografados. Essa senh
 <translation id="3036750288708366620"><ph name="BEGIN_LINK" />Receber ajuda<ph name="END_LINK" /></translation>
 <translation id="3037177537145227281">Monitorando preço</translation>
 <translation id="3037517125981011456">Mostra solicitações para fazer login no Chrome</translation>
+<translation id="3038505649933066250">Filtrar por data</translation>
 <translation id="3044436568790455247">O painel "Escolha um dispositivo" está aberto na altura máxima.</translation>
 <translation id="3057938290530993634">Toque e segure para fixar os sites mais visitados e acessar com facilidade na próxima vez</translation>
 <translation id="3060635849835183725">{BOOKMARKS_COUNT,plural, =1{<ph name="BOOKMARKS_COUNT_ONE" /> favorito}one{<ph name="BOOKMARKS_COUNT_MANY" /> favorito}other{<ph name="BOOKMARKS_COUNT_MANY" /> favoritos}}</translation>
@@ -576,6 +579,7 @@ Só uma pessoa com sua senha longa pode ler seus dados criptografados. Essa senh
 <translation id="3243650379537999343">Desenhar</translation>
 <translation id="3244271242291266297">MM</translation>
 <translation id="3245429137663807393">Se você também compartilhar os relatórios de uso do Chrome, eles vão incluir os URLs acessados</translation>
+<translation id="3248185426436836442">Pendente</translation>
 <translation id="3250563604907490871">As descrições de imagens serão retomadas quando você se conectar ao Wi-Fi</translation>
 <translation id="3254409185687681395">Adicionar esta página aos favoritos</translation>
 <translation id="3265093782546847662">Todas as páginas <ph name="DOMAIN" /></translation>
@@ -695,6 +699,7 @@ Só uma pessoa com sua senha longa pode ler seus dados criptografados. Essa senh
 <translation id="3740290940447881599">Confirme se a página é confiável</translation>
 <translation id="3740525748616366977">A pesquisa por voz não está disponível neste dispositivo</translation>
 <translation id="3749289110408117711">Nome do arquivo</translation>
+<translation id="3751708358601675711">Editar monitoramento de preços</translation>
 <translation id="3756823472711156529">Restaurar grupo</translation>
 <translation id="3759306015475526475">Gerenciar configurações de dados de uso e erros</translation>
 <translation id="3763110477555836428">Quando você finalizar uma compra com este cartão, os dados serão preenchidos com um número do cartão virtual para sua proteção. Gerencie pela Carteira do Google. <ph name="BEGIN_LINK1" />Saiba mais sobre os cartões virtuais<ph name="END_LINK1" /></translation>
@@ -787,6 +792,7 @@ Só uma pessoa com sua senha longa pode ler seus dados criptografados. Essa senh
 <translation id="4121654769234887259">Você não precisa se lembrar dessa senha. Ela vai ficar salva na conta <ph name="USERNAME" /> do Gerenciador de senhas do Google</translation>
 <translation id="4128312955780560730">Bloquear suas guias anônimas</translation>
 <translation id="4132137475637520539">Permitir que qualquer pessoa com o link participe</translation>
+<translation id="4132969033912447558">Retomar <ph name="FILE_NAME" /></translation>
 <translation id="4136632885151622181"><ph name="TAB_TITLE" />, guia com gravação fixada e de seleção múltipla</translation>
 <translation id="4137746084635924146">Idioma atual do dispositivo</translation>
 <translation id="414128724510021958">Sites para computador solicitados por padrão</translation>
@@ -862,7 +868,6 @@ Só uma pessoa com sua senha longa pode ler seus dados criptografados. Essa senh
 <translation id="4374192654218566997">\n\nVocê também pode remover estes dados do dispositivo:</translation>
 <translation id="4378154925671717803">Telefone</translation>
 <translation id="4380055775103003110">Se o problema persistir, tente outras maneiras de continuar no <ph name="SITE_ETLD_PLUS_ONE" />.</translation>
-<translation id="4381351546374507910">Faça login para acessar seus favoritos, senhas e informações de preenchimento automático em todos os seus dispositivos.</translation>
 <translation id="4384468725000734951">Usando o Sogou para pesquisar</translation>
 <translation id="4387647248986092471">Criar um bloqueio de perfil para o carro</translation>
 <translation id="4387817230000841154">Abrir página de downloads</translation>
@@ -918,6 +923,7 @@ Só uma pessoa com sua senha longa pode ler seus dados criptografados. Essa senh
 <translation id="4585793705637313973">Editar página</translation>
 <translation id="4587589328781138893">Sites</translation>
 <translation id="4587590257937792551">O Chrome tem uma nova barra de ferramentas inferior, criada para facilitar sua vida. Você pode voltar a qualquer momento nas <ph name="BEGIN_LINK" />configurações<ph name="END_LINK" />.</translation>
+<translation id="4592634244097223647">Pergunte ao Google sobre esta imagem</translation>
 <translation id="4594952190837476234">Esta página off-line é de <ph name="CREATION_TIME" /> e pode ser diferente da versão on-line.</translation>
 <translation id="4595237294768457124">Abra uma página Nova Guia.</translation>
 <translation id="4595276580892809760">Anexar imagens da galeria</translation>
@@ -977,7 +983,6 @@ Só uma pessoa com sua senha longa pode ler seus dados criptografados. Essa senh
 <translation id="4777866634702576038">Excluir grupo de guias?</translation>
 <translation id="4778653490315793244">Nada para mostrar no momento</translation>
 <translation id="4782929588435725897">O <ph name="SEARCH_ENGINE" /> é seu mecanismo de pesquisa padrão</translation>
-<translation id="4784349455504343791"><ph name="WEBSITE_ORIGIN" /> quer usar informações pessoais da sua carteira digital.</translation>
 <translation id="4787736314074622408">Quer excluir o arquivo <ph name="ITEM_TITLE" />?</translation>
 <translation id="4793679854893018356">Saiba como o Chrome protege você</translation>
 <translation id="4794291718671962615">(<ph name="MEGABYTES" />) <ph name="URL" /></translation>
@@ -1100,6 +1105,7 @@ Só uma pessoa com sua senha longa pode ler seus dados criptografados. Essa senh
 <translation id="5257142004843671642">Redimensionar painel lateral</translation>
 <translation id="5264813352784073502">nas últimas 24 horas</translation>
 <translation id="5267572070504076962">Ative a Navegação Segura para ter proteção contra sites perigosos</translation>
+<translation id="526760395289305534">Abrir ou fechar guias verticais</translation>
 <translation id="5273031377282080577">O administrador gerencia essa configuração.</translation>
 <translation id="5284295735376057059">Propriedades do documento</translation>
 <translation id="5286907366254680517">Detectado</translation>
@@ -1123,7 +1129,6 @@ Só uma pessoa com sua senha longa pode ler seus dados criptografados. Essa senh
 <translation id="5370504953185181057"><ph name="TAB_TITLE" />, guia anônima de compartilhamento fixada</translation>
 <translation id="5375374982898812658">Você vai perder imediatamente o acesso ao grupo de guias "<ph name="GROUP_NAME" />" e ele será excluído de todos seus dispositivos</translation>
 <translation id="537865165090710757">Salvar e compartilhar</translation>
-<translation id="5390367025924544771"><ph name="WEBSITE_ORIGIN" /> quer usar informações pessoais da sua carteira digital. Continue apenas se confiar neste site. Sites perigosos podem induzir você a revelar dados como nome civil ou número de documento de identificação.</translation>
 <translation id="5395376160638294582">Garanta que você sempre possa usar os dados do Chrome na sua Conta do Google</translation>
 <translation id="5397794290049113714">Você</translation>
 <translation id="539881862970320163">Senha forte sugerida. Teclado oculto.</translation>
@@ -1135,6 +1140,7 @@ Só uma pessoa com sua senha longa pode ler seus dados criptografados. Essa senh
 <translation id="5415871492522952905">Seu histórico e suas guias vão estar em todos os dispositivos para que você possa continuar o que estava fazendo</translation>
 <translation id="542073632571549028"><ph name="MEMBER_FULL_NAME" /> (<ph name="EMAIL" />) vai perder imediatamente o acesso ao grupo de guias "<ph name="GROUP_NAME" />"</translation>
 <translation id="5424588387303617268"><ph name="GIGABYTES" /> GB disponível(is)</translation>
+<translation id="5430861625274552852">Pergunte sobre o conteúdo de uma página ou compare entre guias</translation>
 <translation id="543271133149552180"><ph name="TAB_TITLE" />, guia anônima picture-in-picture com várias seleções</translation>
 <translation id="5436928407363358055">Para continuar de onde parou, sincronize o histórico e as guias</translation>
 <translation id="5438292632479953702">Fazer o download novamente</translation>
@@ -1171,6 +1177,7 @@ Só uma pessoa com sua senha longa pode ler seus dados criptografados. Essa senh
 <translation id="557018954714092179">Criar pasta</translation>
 <translation id="5578795271662203820">Pesquisar imagem no <ph name="SEARCH_ENGINE" /></translation>
 <translation id="558563010977877295">Abrir uma página específica ou um conjunto de páginas</translation>
+<translation id="5594132774273121146">Usuário e conta</translation>
 <translation id="5596627076506792578">Mais opções</translation>
 <translation id="5599455543593328020">Modo de navegação anônima</translation>
 <translation id="5601180634394228718">Para conferir mais configurações que usam dados para melhorar sua experiência do Chrome, acesse os <ph name="BEGIN_LINK" />Serviços do Google<ph name="END_LINK" />.</translation>
@@ -1228,6 +1235,7 @@ Só uma pessoa com sua senha longa pode ler seus dados criptografados. Essa senh
 <translation id="583281660410589416">Desconhecido</translation>
 <translation id="5833984609253377421">Compartilhar link</translation>
 <translation id="5839058148541733625">Dinossauro do Chrome</translation>
+<translation id="5839059463554891940">Segurança e proteção</translation>
 <translation id="5841444063256914865">Quer baixar "<ph name="FILE_NAME" />" mesmo assim?</translation>
 <translation id="5847265694842662173">O Chrome impediu o envio de notificações de sites abusivos e sem uso</translation>
 <translation id="5848257610304005265">Abrir PDF com o <ph name="APP_NAME" />?</translation>
@@ -1344,7 +1352,6 @@ Por exemplo, alguns sites podem responder a esse pedido mostrando anúncios que 
 <translation id="6259107733340311168">A página inferior de exoneração de responsabilidade dos indicadores empresariais está aberta no tamanho máximo</translation>
 <translation id="6260260490042862943">Controles do site</translation>
 <translation id="6264376385120300461">Baixar mesmo assim</translation>
-<translation id="6264485186158353794">Voltar à segurança</translation>
 <translation id="6267106249090587268">Notificações <ph name="SEPARATOR" /> O Chrome removeu essas permissões devido a spam ou conteúdo enganoso</translation>
 <translation id="6276708887952587684">Ver código-fonte da página</translation>
 <translation id="62768169905160414">Copiar frame do vídeo</translation>
@@ -1372,7 +1379,7 @@ Por exemplo, alguns sites podem responder a esse pedido mostrando anúncios que 
 <translation id="6338345532044450921"><ph name="TAB_TITLE" />, guia anônima com áudio</translation>
 <translation id="6340526405444716530">Personalização</translation>
 <translation id="6341580099087024258">Perguntar onde salvar os arquivos</translation>
-<translation id="6342069812937806050">Neste instante</translation>
+<translation id="6342069812937806050">Agora</translation>
 <translation id="634208815998129842">Gerenciador de tarefas</translation>
 <translation id="6343495912647200061">{SHIPPING_ADDRESS,plural, =1{<ph name="SHIPPING_ADDRESS_PREVIEW" />\u2026 e mais <ph name="NUMBER_OF_ADDITIONAL_ADDRESSES" />}one{<ph name="SHIPPING_ADDRESS_PREVIEW" />\u2026 e mais <ph name="NUMBER_OF_ADDITIONAL_ADDRESSES" />}other{<ph name="SHIPPING_ADDRESS_PREVIEW" />\u2026 e mais <ph name="NUMBER_OF_ADDITIONAL_ADDRESSES" />}}</translation>
 <translation id="6345878117466430440">Marcar como lida</translation>
@@ -1463,7 +1470,6 @@ Por exemplo, alguns sites podem responder a esse pedido mostrando anúncios que 
 <translation id="6659594942844771486">Tab</translation>
 <translation id="666731172850799929">Abrir no <ph name="APP_NAME" /></translation>
 <translation id="6669390930482049506">Receber notificações</translation>
-<translation id="6670742294143102726">Selecione uma ou mais guias para adicionar à pesquisa</translation>
 <translation id="6671495933530132209">Copiar imagem</translation>
 <translation id="6672697278890207089">Digite sua senha</translation>
 <translation id="6675622031235530028">Mantenha Ctrl+Q pressionado para sair</translation>
@@ -1729,6 +1735,7 @@ Para mudar essa configuração, <ph name="BEGIN_LINK" />exclua os dados do Chrom
 <translation id="7597601275223325603">{NUMBER_OF_TABS,plural, =1{<ph name="TABS_COUNT_ONE" /> guia padrão}one{<ph name="TABS_COUNT_MANY" /> guia padrão}other{<ph name="TABS_COUNT_MANY" /> guias padrão}}</translation>
 <translation id="7603168929588204083">Data inválida</translation>
 <translation id="7605594153474022051">A sincronização não está funcionando</translation>
+<translation id="7607002721634913082">Pausado</translation>
 <translation id="7608245556672190037">A opção de ativar a função de descoberta no Chrome foi aberta no tamanho máximo.</translation>
 <translation id="7612619742409846846">Conta conectada ao Google como</translation>
 <translation id="7612989789287281429">Fazendo login…</translation>
@@ -1837,6 +1844,7 @@ Para mudar essa configuração, <ph name="BEGIN_LINK" />exclua os dados do Chrom
 <translation id="800155843932969169">Crie e armazene suas senhas com segurança, faça login mais rápido e identifique problemas de segurança de senha para se proteger</translation>
 <translation id="8004582292198964060">Navegador</translation>
 <translation id="8006630792898017994">Espaço ou Tab</translation>
+<translation id="802154636333426148">Falha no download</translation>
 <translation id="8023190977980579548"><ph name="TAB_TITLE" />, guia anônima de compartilhamento fixada e de seleção múltipla</translation>
 <translation id="8025972204417227828">Novo atalho</translation>
 <translation id="8027863900915310177">Escolha um local para fazer o download</translation>
@@ -1844,6 +1852,7 @@ Para mudar essa configuração, <ph name="BEGIN_LINK" />exclua os dados do Chrom
 <translation id="8032569120109842252">Seguindo</translation>
 <translation id="8035522026858423976"><ph name="TAB_TITLE" />, guia anônima com áudio desativado selecionada</translation>
 <translation id="8036587585440959897">Algumas extensões podem adicionar mecanismos de pesquisa ao Chrome.</translation>
+<translation id="803703704549420287">Limpar filtros</translation>
 <translation id="8037750541064988519"><ph name="DAYS" /> dias restantes</translation>
 <translation id="8037801708772278989">Verificado agora mesmo</translation>
 <translation id="804335162455518893">Cartão SD não encontrado</translation>
@@ -1885,6 +1894,7 @@ Para mudar essa configuração, <ph name="BEGIN_LINK" />exclua os dados do Chrom
 <translation id="8152331954420209374">Acessar o Lens</translation>
 <translation id="8153206878708357851">Ativar/desativar Caret Browsing</translation>
 <translation id="8154784523622173959">Personalize o plano de fundo desta página</translation>
+<translation id="8161480780962562636">Verifique se suas senhas estão seguras, descubra se elas foram comprometidas e receba conselhos de proteção on-line</translation>
 <translation id="8163820386638255770">Confirme sua identidade para usar e salvar senhas na sua Conta do Google</translation>
 <translation id="8174047975335711832">Informações do dispositivo</translation>
 <translation id="8175940240143658258">{ARCHIVED_TAB_COUNT,plural, =1{(1) item inativo}one{(#) item inativo}other{(#) itens inativos}}</translation>
@@ -1899,7 +1909,6 @@ Para mudar essa configuração, <ph name="BEGIN_LINK" />exclua os dados do Chrom
 <translation id="8210770465353466621">Suas guias aparecem aqui</translation>
 <translation id="8212799748012101103">Abrir pesquisa em todas as guias</translation>
 <translation id="8215740705341534369">Página lateral</translation>
-<translation id="8218622182176210845">Gerenciar sua conta</translation>
 <translation id="8221985041778490865">Excluindo dados de navegação</translation>
 <translation id="8223642481677794647">Menu do card do feed</translation>
 <translation id="82296173028782770">Editar consulta de pesquisa: <ph name="SEARCH_QUERY" /></translation>
@@ -2030,6 +2039,7 @@ Para mudar essa configuração, <ph name="BEGIN_LINK" />exclua os dados do Chrom
 <translation id="8676789164135894283">Verificações de login</translation>
 <translation id="867914734596684889">Mostrar ou ocultar barra de favoritos</translation>
 <translation id="8683039184091909753">imagem</translation>
+<translation id="8687103160920393343">Cancelar <ph name="FILE_NAME" /></translation>
 <translation id="8688183792442786085"><ph name="TAB_TITLE" /> (guia selecionada)</translation>
 <translation id="8694622119922491927">O <ph name="APP_NAME" /> precisa de permissão para acessar dispositivos de interface humana (HIDs, na sigla em inglês) neste site. Você pode mudar essa configuração mais tarde em Configurações &gt; Apps &gt; Acesso Especial para Apps.</translation>
 <translation id="8696297579102085705">Enviar ao dispositivo</translation>
@@ -2078,6 +2088,7 @@ Para mudar essa configuração, <ph name="BEGIN_LINK" />exclua os dados do Chrom
 <translation id="8865415417596392024">Dados do Chrome na sua conta</translation>
 <translation id="886968456388055613">Filtrar por quem navegou</translation>
 <translation id="8872506776304248286">Abrir no app</translation>
+<translation id="8876112961028111440">Faça login para acessar seus favoritos, senhas, informações de preenchimento automático e muito mais em todos os seus dispositivos.</translation>
 <translation id="8880275451109933094">Visualização de duas páginas</translation>
 <translation id="8890668505403261809">Pesquise nas guias anônimas</translation>
 <translation id="8892234476517513962">Você já fez login</translation>
@@ -2158,7 +2169,6 @@ Para mudar essa configuração, <ph name="BEGIN_LINK" />exclua os dados do Chrom
 <translation id="9153056436992761257">Escolha a posição que preferir</translation>
 <translation id="9157212632995922070">Escolha uma conta para continuar no site <ph name="SITE_ETLD_PLUS_ONE" /></translation>
 <translation id="9158770349521403363">Compartilhar apenas o conteúdo</translation>
-<translation id="9161172953291434881">Você confia seus dados a este site?</translation>
 <translation id="916607977885256133">Picture-in-picture</translation>
 <translation id="9168847423516963845">Mover a barra de endereço para baixo</translation>
 <translation id="9169507124922466868">Histórico de navegação parcialmente aberto</translation>

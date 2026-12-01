@@ -37,6 +37,25 @@ class MockSharingMessageSender : public SharingMessageSender {
           components_sharing_message::SharingMessage,
           ResponseCallback));
 
+  MOCK_METHOD(
+      void,
+      SendAckMessageToFcmTarget,
+      (const components_sharing_message::FCMChannelConfiguration& fcm_channel,
+       std::string original_message_id,
+       std::unique_ptr<components_sharing_message::ResponseMessage> response,
+       SendAckCallback callback),
+      (override));
+
+  MOCK_METHOD(
+      void,
+      SendAckMessageToServerTarget,
+      (const components_sharing_message::ServerChannelConfiguration&
+           server_channel,
+       std::string original_message_id,
+       std::unique_ptr<components_sharing_message::ResponseMessage> response,
+       SendAckCallback callback),
+      (override));
+
   MOCK_METHOD2(OnAckReceived,
                void(const std::string& fcm_message_id,
                     std::unique_ptr<components_sharing_message::ResponseMessage>
@@ -47,7 +66,7 @@ class MockSharingMessageSender : public SharingMessageSender {
                                  sync_pb::UnencryptedSharingMessage,
                                  ResponseCallback));
 
-  MOCK_METHOD0(ClearPendingMessages, void());
+  MOCK_METHOD0(FailPendingMessages, void());
 };
 
 #endif  // COMPONENTS_SHARING_MESSAGE_MOCK_SHARING_MESSAGE_SENDER_H_

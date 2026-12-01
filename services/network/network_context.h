@@ -243,6 +243,13 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
     return client_.is_bound() ? client_.get() : nullptr;
   }
 
+  mojom::URLLoaderNetworkServiceObserver*
+  default_url_loader_network_observer() {
+    return default_url_loader_network_observer_.is_bound()
+               ? default_url_loader_network_observer_.get()
+               : nullptr;
+  }
+
   ResourceScheduler* resource_scheduler() { return resource_scheduler_.get(); }
 
   CookieManager* cookie_manager() { return cookie_manager_.get(); }
@@ -300,6 +307,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
       const net::CookieSettingOverrides& cookie_setting_overrides,
       const net::CookieSettingOverrides& devtools_cookie_setting_overrides,
       bool prefer_bound_cookie_context,
+      bool is_storage_access_potentially_allowed,
       mojo::PendingRemote<mojom::CookieAccessObserver> observer) override;
   void GetRestrictedDeviceBoundSessionManager(
       mojo::PendingReceiver<mojom::RestrictedDeviceBoundSessionManager>
@@ -1128,6 +1136,22 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
       device_bound_session_service_delegate_;
 #endif
 
+  // Used by `http_auth_merged_preferences_`'s scheme filter, via
+  // IsAllowedToUseAllHttpAuthSchemes(), so these must outlive the
+  // URLRequestContext, and be declared before it.
+  std::unique_ptr<url_matcher::URLMatcher> url_matcher_;
+  std::unique_ptr<url_matcher::URLMatcher> proxy_url_matcher_;
+
+  // Each network context holds its own HttpAuthPreferences.
+  // The dynamic preferences of `NetworkService` and the static
+  // preferences from `NetworkContext` are merged into
+  // `http_auth_merged_preferences_` which is then used to create
+  // HttpAuthHandlers via `NetworkContext::CreateHttpAuthHandlerFactory`.
+  //
+  // The URLRequestContext's HttpAuthHandlerFactory holds a raw pointer to this,
+  // so it must outlive the URLRequestContext, and be declared before it.
+  NetworkContextHttpAuthPreferences http_auth_merged_preferences_;
+
   // Holds owning pointer to |url_request_context_|. Will contain a nullptr for
   // |url_request_context| when the NetworkContextImpl doesn't own its own
   // URLRequestContext.
@@ -1289,13 +1313,6 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
   std::unique_ptr<NetworkQualitiesPrefDelegate>
       network_qualities_pref_delegate_;
 
-  // Each network context holds its own HttpAuthPreferences.
-  // The dynamic preferences of |NetworkService| and the static
-  // preferences from |NetworkContext| would be merged to
-  // `http_auth_merged_preferences_` which would then be used to create
-  // HttpAuthHandle via |NetworkContext::CreateHttpAuthHandlerFactory|.
-  NetworkContextHttpAuthPreferences http_auth_merged_preferences_;
-
   // Each network context holds its own WebBundleManager, which
   // manages the lifetiem of a WebBundleURLLoaderFactory object.
   WebBundleManager web_bundle_manager_;
@@ -1330,6 +1347,9 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
   cors::NonWildcardRequestHeadersSupport
       cors_non_wildcard_request_headers_support_;
 
+  mojo::Remote<mojom::URLLoaderNetworkServiceObserver>
+      default_url_loader_network_observer_;
+
   // CorsURLLoaderFactory assumes that fields owned by the NetworkContext always
   // live longer than the factory.  Therefore we want the factories to be
   // destroyed before other fields above.  This is accomplished by explicitly
@@ -1344,9 +1364,6 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
   std::set<std::unique_ptr<net::ConnectionChangeNotifier::Observer>,
            base::UniquePtrComparator>
       connection_change_observers_;
-
-  std::unique_ptr<url_matcher::URLMatcher> url_matcher_;
-  std::unique_ptr<url_matcher::URLMatcher> proxy_url_matcher_;
 
   scoped_refptr<MojoBackendFileOperationsFactory>
       http_cache_file_operations_factory_;

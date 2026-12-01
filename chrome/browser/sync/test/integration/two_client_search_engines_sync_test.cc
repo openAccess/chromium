@@ -5,7 +5,6 @@
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/sync/test/integration/search_engines_helper.h"
-#include "chrome/browser/sync/test/integration/sync_datatype_helper.h"
 #include "chrome/browser/sync/test/integration/sync_service_impl_harness.h"
 #include "chrome/browser/sync/test/integration/sync_test.h"
 #include "chrome/test/base/search_test_utils.h"
@@ -252,7 +251,8 @@ IN_PROC_BROWSER_TEST_P(TwoClientSearchEnginesSyncTest, DisableSync) {
 
   ASSERT_TRUE(GetClient(1)->DisableAllSelectableTypes());
   AddSearchEngine(/*profile_index=*/0, "test0");
-  ASSERT_TRUE(FakeServerHasSearchEngineChecker("test0").Wait());
+  ASSERT_TRUE(
+      FakeServerHasSearchEngineChecker(GetFakeServer(), "test0").Wait());
   EXPECT_TRUE(HasSearchEngine(/*profile_index=*/0, "test0"));
   EXPECT_FALSE(HasSearchEngine(/*profile_index=*/1, "test0"));
 

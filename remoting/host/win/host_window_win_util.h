@@ -62,6 +62,10 @@ inline constexpr int kBaseHintFontSize = 14;
 inline constexpr int kBaseVerticalSpacing = 16;
 inline constexpr int kBaseButtonTopOffset = 72;
 
+// Preferred horizontal screen-edge margin (in 96-DPI base pixels) on each side
+// of the Disconnect button dialog before wrapping onto multiple lines.
+inline constexpr int kBaseButtonOuterMargin = 16;
+
 // Maximum width ratio (numerator / denominator) of the monitor width allocated
 // to centered text blocks on the backdrop before word-wrapping.
 inline constexpr int kMaxTextWidthNumerator = 4;
@@ -76,8 +80,44 @@ inline constexpr int kMouseJitterThresholdPx = 1;
 // after local input stops.
 inline constexpr base::TimeDelta kAutoHideTimeout = base::Seconds(10);
 
+// Supported range for the user's OS Accessibility text scale factor
+// ("Settings -> Accessibility -> Text size", 100%–225%) and the baseline 96-DPI
+// typeface and pixel height of the default Windows 9pt message font
+// (`lfMessageFont`).
+inline constexpr double kMinTextScaleFactor = 1.0;
+inline constexpr double kMaxTextScaleFactor = 2.25;
+inline constexpr wchar_t kDefaultSystemMessageFontFaceName[] = L"Segoe UI";
+inline constexpr int kDefaultSystemMessageFontHeightPx = 12;
+
 // Scales a 96-DPI base pixel measurement to the specified `dpi`.
 int ScaleForDpi(int value, UINT dpi);
+
+// Queries the active user's OS text scale multiplier (clamped to
+// `[kMinTextScaleFactor, kMaxTextScaleFactor]`). Prefers the Windows
+// Accessibility `TextScaleFactor` registry preference (treating the logged-in
+// WTS session user's `HKEY_USERS\<sid>` hive as authoritative when running as
+// `SYSTEM`, and falling back to `HKEY_CURRENT_USER` only when
+// `WTSQueryUserToken()` fails), and falls back to the 96-DPI-normalized
+// `SPI_GETNONCLIENTMETRICS` `Segoe UI` message font character height when
+// `TextScaleFactor` is unset.
+double GetSystemTextScaleFactor();
+
+// Returns the text scale implied by a 96-DPI `SPI_GETNONCLIENTMETRICS`
+// `lfMessageFont` relative to `kDefaultSystemMessageFontHeightPx` (12px for 9pt
+// `Segoe UI`), or `kMinTextScaleFactor` (1.0) if `message_font` uses a positive
+// cell height (`lfHeight >= 0`, which includes internal leading) or a
+// non-`Segoe UI` typeface whose default baseline may exceed 12px.
+double ComputeNonClientMessageFontScale(const LOGFONTW& message_font);
+
+// Scales a 96-DPI base pixel measurement (such as a font height or
+// text-dependent control dimension) by both `dpi` and `text_scale` (clamped to
+// `[kMinTextScaleFactor, kMaxTextScaleFactor]`) in a single rounding step.
+int ScaleForDpiAndTextScale(int value, UINT dpi, double text_scale);
+
+// Overrides `GetSystemTextScaleFactor()` in unit tests so font layout tests run
+// hermetically regardless of the host machine's accessibility settings.
+base::AutoReset<std::optional<double>> ScopedOverrideTextScaleFactorForTesting(
+    double text_scale);
 
 // Queries the effective per-monitor DPI for `monitor`, falling back to the
 // window DPI of `hwnd` or `USER_DEFAULT_SCREEN_DPI` (96) if unavailable.
@@ -131,13 +171,26 @@ bool GetControlTextWidth(HWND control,
                          bool is_rtl,
                          LONG* width);
 
+// Measures the multi-line word-wrapped pixel width and height of `text` within
+// `max_width` when rendered in `control`'s current font. Note that GDI
+// `DT_WORDBREAK` does not break within a single word, so `text_size->cx` may
+// exceed `max_width` when `text` contains an unbroken word wider than
+// `max_width`.
+bool MeasureControlWrappedText(HWND control,
+                               std::wstring_view text,
+                               bool is_rtl,
+                               LONG max_width,
+                               SIZE* text_size);
+
 // Loads a localized string resource from the current module's `STRINGTABLE`
 // using a zero-copy read-only resource pointer.
 std::wstring LoadModuleString(UINT resource_id);
 
-// Creates a GDI font derived from the system UI message font (via
-// `SPI_GETNONCLIENTMETRICS`) at the specified pixel height and weight so CJK,
-// Indic, and RTL scripts use the appropriate localized system font family and
+// Creates a GDI font using the localized typeface from the system UI message
+// font (`SPI_GETNONCLIENTMETRICS` `lfMessageFont`) while explicitly overriding
+// `lfHeight` to `-abs(pixel_height)` and `lfWeight` to `weight` (avoiding
+// double-scaling if `lfMessageFont` is already enlarged), so CJK, Indic, and
+// RTL scripts use the appropriate localized system font family and
 // `DEFAULT_CHARSET` GDI font linking.
 base::win::ScopedGDIObject<HFONT> CreateOverlayFont(int pixel_height,
                                                     LONG weight);
@@ -177,7 +230,7 @@ struct BackdropContentLayout {
 };
 
 // Computes the centered backdrop content layout for a `client_width` x
-// `client_height` surface at `dpi`. Shared by
+// `client_height` surface at `dpi` and `text_scale`. Shared by
 // `PrivacyOverlayWin::PaintBackdrop` and
 // `PrivacyOverlayWin::PositionDisconnectButton` (as well as unit tests) so
 // Disconnect button placement and backdrop text rendering never drift out of
@@ -186,6 +239,7 @@ BackdropContentLayout ComputeBackdropContentLayout(HDC dc,
                                                    int client_width,
                                                    int client_height,
                                                    UINT dpi,
+                                                   double text_scale,
                                                    bool is_rtl,
                                                    BackdropTextBlock title,
                                                    BackdropTextBlock body,

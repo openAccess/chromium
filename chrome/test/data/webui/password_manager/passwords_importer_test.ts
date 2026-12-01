@@ -42,9 +42,7 @@ async function triggerImportHelper(
   await importer.updateComplete;
 
   // In progress state after the click.
-  const spinner = importer.shadowRoot.querySelector('.spinner');
-  assertTrue(!!spinner);
-  assertTrue(isVisible(spinner));
+  assertTrue(isVisible(importer.$.spinner));
   assertFalse(isVisible(chooseFile));
 
   // Import flow should have been triggered.
@@ -121,6 +119,7 @@ suite('PasswordsImporterTest', function() {
         importer.i18n('importPasswordsDescriptionDevice');
     assertEquals(expectedDescription, importer.$.linkRow.subLabel);
     assertTrue(importer.$.linkRow.hasAttribute('hide-icon'));
+    assertTrue(importer.$.linkRow.hasAttribute('no-hover'));
   });
 
   test('has correct syncing initial state', async function() {
@@ -133,6 +132,7 @@ suite('PasswordsImporterTest', function() {
         importer.i18n('localPasswordManager'), 'test@test.com');
     assertEquals(expectedDescription, importer.$.linkRow.subLabel);
     assertTrue(importer.$.linkRow.hasAttribute('hide-icon'));
+    assertTrue(importer.$.linkRow.hasAttribute('no-hover'));
   });
 
   test('has correct initial state for account store users', async function() {
@@ -144,6 +144,7 @@ suite('PasswordsImporterTest', function() {
         importer.i18n('importPasswordsGenericDescription');
     assertEquals(expectedDescription, importer.$.linkRow.subLabel);
     assertFalse(importer.$.linkRow.hasAttribute('hide-icon'));
+    assertFalse(importer.$.linkRow.hasAttribute('no-hover'));
   });
 
   test('can trigger import', async function() {
@@ -275,8 +276,6 @@ suite('PasswordsImporterTest', function() {
 
     assertTrue(
         isChildVisible(dialog, '#deleteFileOption', /*checkLightDom=*/ true));
-
-    assertFalse(isChildVisible(dialog, '#tipBox', /*checkLightDom=*/ true));
     assertFalse(
         isChildVisible(dialog, '#failuresSummary', /*checkLightDom=*/ true));
 
@@ -392,9 +391,7 @@ suite('PasswordsImporterTest', function() {
     await importer.updateComplete;
 
     // In progress state after the click.
-    const spinner = importer.shadowRoot.querySelector('.spinner');
-    assertTrue(!!spinner);
-    assertTrue(isVisible(spinner));
+    assertTrue(isVisible(importer.$.spinner));
 
     assertFalse(
         !!importer.shadowRoot.querySelector<CrDialogElement>('#dialog'));
@@ -450,9 +447,7 @@ suite('PasswordsImporterTest', function() {
     await importer.updateComplete;
 
     // In progress state after the click.
-    const spinner = importer.shadowRoot.querySelector('.spinner');
-    assertTrue(!!spinner);
-    assertTrue(isVisible(spinner));
+    assertTrue(isVisible(importer.$.spinner));
 
     assertFalse(
         !!importer.shadowRoot.querySelector<CrDialogElement>('#dialog'));
@@ -713,8 +708,6 @@ suite('PasswordsImporterTest', function() {
     assertVisibleTextContent(
         dialog, '#title', importer.i18n('importPasswordsCompleteTitle'));
 
-    // Success tip should not be visible.
-    assertFalse(isChildVisible(dialog, '#tipBox', /*checkLightDom=*/ true));
     assertFalse(
         isChildVisible(dialog, '#deleteFileOption', /*checkLightDom=*/ true));
 

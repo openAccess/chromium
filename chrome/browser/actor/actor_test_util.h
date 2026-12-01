@@ -30,6 +30,7 @@
 #include "chrome/browser/actor/execution_engine.h"
 #include "chrome/browser/actor/tools/scroll_tool_request.h"
 #include "chrome/browser/actor/tools/tool_request.h"
+#include "chrome/browser/actor/tools/tool_result.h"
 #include "chrome/browser/actor/ui/event_dispatcher.h"
 #include "chrome/common/actor.mojom-forward.h"
 #include "chrome/common/actor/action_result.h"
@@ -73,22 +74,22 @@ auto UiEventDispatcherCallback(
 }
 
 class ActResultFuture
-    : public base::test::TestFuture<std::vector<ActionResultWithLatencyInfo>,
+    : public base::test::TestFuture<std::vector<ToolResultWithLatencyInfo>,
                                     TabObservationStrategy> {
  public:
-  const std::vector<ActionResultWithLatencyInfo>& Get() {
+  const std::vector<ToolResultWithLatencyInfo>& Get() {
     return std::get<0>(
-        base::test::TestFuture<std::vector<ActionResultWithLatencyInfo>,
+        base::test::TestFuture<std::vector<ToolResultWithLatencyInfo>,
                                TabObservationStrategy>::Get());
   }
-  std::vector<ActionResultWithLatencyInfo> Take() {
+  std::vector<ToolResultWithLatencyInfo> Take() {
     return std::get<0>(
-        base::test::TestFuture<std::vector<ActionResultWithLatencyInfo>,
+        base::test::TestFuture<std::vector<ToolResultWithLatencyInfo>,
                                TabObservationStrategy>::Take());
   }
   const TabObservationStrategy& GetStrategy() {
     return std::get<1>(
-        base::test::TestFuture<std::vector<ActionResultWithLatencyInfo>,
+        base::test::TestFuture<std::vector<ToolResultWithLatencyInfo>,
                                TabObservationStrategy>::Get());
   }
 };
@@ -239,10 +240,9 @@ std::unique_ptr<ToolRequest> MakeNavigateRequest(tabs::TabInterface& tab,
                                                  std::string_view target_url);
 std::unique_ptr<ToolRequest> MakePerformSearchRequest(tabs::TabInterface& tab,
                                                       std::string_view query);
-std::unique_ptr<ToolRequest> MakeSiteBasedSearchRequest(
-    tabs::TabInterface& tab,
-    std::string_view query,
-    std::optional<std::string> document_identifier = std::nullopt);
+std::unique_ptr<ToolRequest> MakeSiteBasedSearchRequest(tabs::TabInterface& tab,
+                                                        const GURL& site_url,
+                                                        std::string_view query);
 std::unique_ptr<ToolRequest> MakeTypeRequest(content::RenderFrameHost& rfh,
                                              int content_node_id,
                                              std::string_view text,
@@ -302,6 +302,7 @@ std::unique_ptr<ToolRequest> MakeTranslatePageRequest(
 std::unique_ptr<ToolRequest> MakeFindAndHighlightRequest(
     tabs::TabInterface& tab,
     const std::string& query);
+std::unique_ptr<ToolRequest> MakeGetScreenshotRequest(tabs::TabInterface& tab);
 
 // A helper to create a vector of ToolRequests suitable for passing to
 // ExecutionEngine::Act. Note that this will necessarily move the ToolRequest
@@ -467,7 +468,16 @@ class MockActorTaskDelegate : public ActorTaskDelegate {
               RequestToShowGmailOtpConfirmationDialog,
               (TaskId task_id,
                const std::string& verification_code,
+               const std::string& sender_address,
                GmailOtpConfirmationCallback callback),
+              (override));
+
+  // Approves by default.
+  MOCK_METHOD(void,
+              DidToolValidation,
+              (TaskId task_id,
+               const ToolRequest& request,
+               ToolValidationCallback callback),
               (override));
 
   base::WeakPtr<MockActorTaskDelegate> GetWeakPtr() {

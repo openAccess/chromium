@@ -75,7 +75,6 @@ import org.chromium.chrome.browser.back_press.BackPressMetrics.PredictiveGesture
 import org.chromium.chrome.browser.bookmarks.BookmarkModel;
 import org.chromium.chrome.browser.bookmarks.BookmarkModelObserver;
 import org.chromium.chrome.browser.bookmarks.TabBookmarker;
-import org.chromium.chrome.browser.bottombar.BottomBarContainerCoordinator;
 import org.chromium.chrome.browser.browser_controls.BottomControlsStacker;
 import org.chromium.chrome.browser.browser_controls.BottomControlsStacker.LayerType;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsSizer;
@@ -238,6 +237,7 @@ import org.chromium.chrome.browser.ui.appmenu.AppMenuCoordinator;
 import org.chromium.chrome.browser.ui.appmenu.AppMenuDelegate;
 import org.chromium.chrome.browser.ui.appmenu.MenuButtonDelegate;
 import org.chromium.chrome.browser.ui.bottombar.BottomBarConfigUtils;
+import org.chromium.chrome.browser.ui.bottombar.BottomBarContainerCoordinator;
 import org.chromium.chrome.browser.ui.bottombar.BottomBarEducationDialogCoordinator;
 import org.chromium.chrome.browser.ui.bottombar.BottomBarHostManager;
 import org.chromium.chrome.browser.ui.bottombar.BottomBarMetrics;
@@ -2600,9 +2600,10 @@ public class ToolbarManager
         assert mBottomUiThemeColorProvider != null : "BottomUiThemeColorProvider should be set";
         mTabGroupUiOneshotSupplier =
                 new TabGroupUiOneshotSupplier(
-                        mActivityTabProvider,
+                        mActivityTabProvider.asObservable(),
                         mTabModelSelector,
                         mActivity,
+                        mWindowAndroid,
                         tabGroupUiContainer.findViewById(R.id.bottom_container_slot),
                         mBrowserControlsSizer,
                         mScrimManager,
@@ -2965,9 +2966,10 @@ public class ToolbarManager
 
         PictureInPictureWindowManagerBridge.initializeWithNative();
 
-        if (DownloadFeatures.isDownloadToolbarButtonEnabled()) {
-            // The offline content aggregator requires native, so the download model, controller and
-            // tray are created here.
+        if (DownloadFeatures.isDownloadToolbarButtonEnabled()
+                && mToolbarLayout instanceof ToolbarTablet) {
+            // Only ToolbarTablet has the download button stub, and the offline content aggregator
+            // requires native, so the download model, controller and tray are created here.
             mDownloadStateModel = new DownloadStateModel(OfflineContentAggregatorFactory.get());
             mDownloadToolbarButtonController =
                     new DownloadToolbarButtonController(
@@ -2992,9 +2994,12 @@ public class ToolbarManager
         TraceEvent.end("ToolbarManager.initializeWithNative");
     }
 
-    private void onDownloadButtonClicked() {
+    private void onDownloadButtonClicked(boolean openedByTouch) {
+        if (mDownloadToolbarButtonController != null) {
+            mDownloadToolbarButtonController.recordButtonClicked();
+        }
         if (mDownloadTrayCoordinator != null) {
-            mDownloadTrayCoordinator.toggleFullTray();
+            mDownloadTrayCoordinator.toggleFullTray(openedByTouch);
         }
         if (mDownloadToolbarButtonController != null) {
             mDownloadToolbarButtonController.markActioned();
@@ -3454,6 +3459,7 @@ public class ToolbarManager
     public void onTintChanged(
             @Nullable ColorStateList tint,
             @Nullable ColorStateList activityFocusTint,
+            float unfocusedAlpha,
             @BrandedColorScheme int brandedColorScheme) {
         updateBookmarkButtonStatus();
 
@@ -3836,7 +3842,6 @@ public class ToolbarManager
             OmniboxStub omniboxStub = mLocationBar.getOmniboxStub();
             assert omniboxStub != null;
             ntp.setOmniboxStub(omniboxStub);
-            mLocationBarModel.notifyNtpStartedLoading();
         }
 
         checkIfNtpShowingWithNoPendingLoad();

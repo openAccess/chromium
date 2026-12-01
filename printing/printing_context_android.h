@@ -33,14 +33,13 @@ class COMPONENT_EXPORT(PRINTING) PrintingContextAndroid
   // failure.
   static void PdfWritingDone(int page_count, ui::WindowAndroid* window);
 
-  static void SetPendingPrint(
+  // Returns true if the system print dialog took the job, i.e. if a teardown
+  // callback (PdfWritingDone()/finishPrint()) can be expected to follow.
+  static bool StartPrint(
       ui::WindowAndroid* window,
       const base::android::ScopedJavaLocalRef<jobject>& printable,
       int render_process_id,
       int render_frame_id);
-
-  // Called from Java, when a printing process initiated by a script finishes.
-  void ShowSystemDialogDone(JNIEnv* env);
 
   // PrintingContext implementation.
   void AskUserForSettings(int max_pages,
@@ -59,13 +58,6 @@ class COMPONENT_EXPORT(PRINTING) PrintingContextAndroid
   void Cancel() override;
   void ReleaseContext() override;
   printing::NativeDrawingContext context() const override;
-
- private:
-  base::android::ScopedJavaGlobalRef<jobject> j_printing_context_;
-
-  // The callback from AskUserForSettings to be called when the settings are
-  // ready on the Java side
-  PrintSettingsCallback callback_;
 };
 
 }  // namespace printing

@@ -6,7 +6,6 @@
 
 #include <memory>
 #include <optional>
-#include <string>
 #include <utility>
 
 #include "base/containers/flat_map.h"
@@ -60,25 +59,17 @@ class FakeOrganizerPanelPage : public organizer_panel::mojom::Page {
     return receiver_.BindNewPipeAndPassRemote();
   }
 
-  void OnVerticalTabsEnabledChanged(bool vertical_tabs_enabled) override {
-    vertical_tabs_enabled_ = vertical_tabs_enabled;
-    Notify(vertical_tabs_enabled_changed_quit_closure_);
-  }
-
   void OnIsInTrayViewChanged(bool in_tray_view) override {
     is_in_tray_view_ = in_tray_view;
     Notify(is_in_tray_view_changed_quit_closure_);
   }
 
   void OnSectionsStateChanged(
-      base::flat_map<std::string, organizer_panel::mojom::SectionStatePtr>
-          sections_state) override {
+      base::flat_map<organizer_panel::mojom::SectionId,
+                     organizer_panel::mojom::SectionStatePtr> sections_state)
+      override {
     sections_state_ = std::move(sections_state);
     Notify(sections_state_changed_quit_closure_);
-  }
-
-  void WaitForVerticalTabsEnabledChanged() {
-    WaitFor(vertical_tabs_enabled_changed_quit_closure_);
   }
 
   void WaitForIsInTrayViewChanged() {
@@ -89,13 +80,10 @@ class FakeOrganizerPanelPage : public organizer_panel::mojom::Page {
     WaitFor(sections_state_changed_quit_closure_);
   }
 
-  std::optional<bool> vertical_tabs_enabled() const {
-    return vertical_tabs_enabled_;
-  }
-
   std::optional<bool> is_in_tray_view() const { return is_in_tray_view_; }
 
-  const base::flat_map<std::string, organizer_panel::mojom::SectionStatePtr>&
+  const base::flat_map<organizer_panel::mojom::SectionId,
+                       organizer_panel::mojom::SectionStatePtr>&
   sections_state() const {
     return sections_state_;
   }
@@ -114,11 +102,10 @@ class FakeOrganizerPanelPage : public organizer_panel::mojom::Page {
   }
 
   mojo::Receiver<organizer_panel::mojom::Page> receiver_{this};
-  std::optional<bool> vertical_tabs_enabled_;
   std::optional<bool> is_in_tray_view_;
-  base::flat_map<std::string, organizer_panel::mojom::SectionStatePtr>
+  base::flat_map<organizer_panel::mojom::SectionId,
+                 organizer_panel::mojom::SectionStatePtr>
       sections_state_;
-  base::OnceClosure vertical_tabs_enabled_changed_quit_closure_;
   base::OnceClosure is_in_tray_view_changed_quit_closure_;
   base::OnceClosure sections_state_changed_quit_closure_;
 };
@@ -149,7 +136,7 @@ class TestHandlerHarness {
   }
 
   organizer_panel::mojom::SectionStatePtr GetSectionState(
-      const std::string& section_id) {
+      organizer_panel::mojom::SectionId section_id) {
     base::test::TestFuture<organizer_panel::mojom::SectionStatePtr> future;
     handler_remote_->GetSectionState(section_id, future.GetCallback());
     return future.Take();
@@ -255,10 +242,12 @@ IN_PROC_BROWSER_TEST_F(OrganizerPanelPageHandlerBrowserTest,
                        GetAndSetSectionExpandedUpdatesPrefAndNotifiesPage) {
   TestHandlerHarness harness(active_web_contents());
 
-  EXPECT_EQ(organizer_panel::mojom::SectionState::New(true, false),
-            harness.GetSectionState("open-tabs"));
+  EXPECT_EQ(
+      organizer_panel::mojom::SectionState::New(true, false),
+      harness.GetSectionState(organizer_panel::mojom::SectionId::kOpenTabs));
 
-  harness.handler_remote()->SetSectionExpanded("open-tabs", false);
+  harness.handler_remote()->SetSectionExpanded(
+      organizer_panel::mojom::SectionId::kOpenTabs, false);
   harness.page().WaitForSectionsStateChanged();
 
   const base::DictValue& sections_expanded =
@@ -268,15 +257,21 @@ IN_PROC_BROWSER_TEST_F(OrganizerPanelPageHandlerBrowserTest,
   EXPECT_THAT(
       harness.page().sections_state(),
       testing::ElementsAre(
-          testing::Pair("cross-device-tabs", IsSectionState(true, false)),
-          testing::Pair("open-tabs", IsSectionState(false, false)),
-          testing::Pair("recently-closed", IsSectionState(true, false)),
-          testing::Pair("tab-groups", IsSectionState(true, false))));
+          testing::Pair(organizer_panel::mojom::SectionId::kCrossDeviceTabs,
+                        IsSectionState(true, false)),
+          testing::Pair(organizer_panel::mojom::SectionId::kOpenTabs,
+                        IsSectionState(false, false)),
+          testing::Pair(organizer_panel::mojom::SectionId::kRecentlyClosed,
+                        IsSectionState(true, false)),
+          testing::Pair(organizer_panel::mojom::SectionId::kTabGroups,
+                        IsSectionState(true, false))));
 
-  EXPECT_EQ(organizer_panel::mojom::SectionState::New(false, false),
-            harness.GetSectionState("open-tabs"));
-  EXPECT_EQ(organizer_panel::mojom::SectionState::New(true, false),
-            harness.GetSectionState("tab-groups"));
+  EXPECT_EQ(
+      organizer_panel::mojom::SectionState::New(false, false),
+      harness.GetSectionState(organizer_panel::mojom::SectionId::kOpenTabs));
+  EXPECT_EQ(
+      organizer_panel::mojom::SectionState::New(true, false),
+      harness.GetSectionState(organizer_panel::mojom::SectionId::kTabGroups));
 
   {
     ScopedDictPrefUpdate update(browser()->GetProfile()->GetPrefs(),
@@ -287,17 +282,22 @@ IN_PROC_BROWSER_TEST_F(OrganizerPanelPageHandlerBrowserTest,
   EXPECT_THAT(
       harness.page().sections_state(),
       testing::ElementsAre(
-          testing::Pair("cross-device-tabs", IsSectionState(true, false)),
-          testing::Pair("open-tabs", IsSectionState(false, false)),
-          testing::Pair("recently-closed", IsSectionState(true, false)),
-          testing::Pair("tab-groups", IsSectionState(false, false))));
+          testing::Pair(organizer_panel::mojom::SectionId::kCrossDeviceTabs,
+                        IsSectionState(true, false)),
+          testing::Pair(organizer_panel::mojom::SectionId::kOpenTabs,
+                        IsSectionState(false, false)),
+          testing::Pair(organizer_panel::mojom::SectionId::kRecentlyClosed,
+                        IsSectionState(true, false)),
+          testing::Pair(organizer_panel::mojom::SectionId::kTabGroups,
+                        IsSectionState(false, false))));
 }
 
 IN_PROC_BROWSER_TEST_F(OrganizerPanelPageHandlerBrowserTest,
                        GetAndSetSectionShowAllUpdatesPrefAndNotifiesPage) {
   TestHandlerHarness harness(active_web_contents());
 
-  harness.handler_remote()->SetSectionShowAll("open-tabs", true);
+  harness.handler_remote()->SetSectionShowAll(
+      organizer_panel::mojom::SectionId::kOpenTabs, true);
   harness.page().WaitForSectionsStateChanged();
 
   const base::DictValue& sections_show_all =
@@ -307,13 +307,18 @@ IN_PROC_BROWSER_TEST_F(OrganizerPanelPageHandlerBrowserTest,
   EXPECT_THAT(
       harness.page().sections_state(),
       testing::ElementsAre(
-          testing::Pair("cross-device-tabs", IsSectionState(true, false)),
-          testing::Pair("open-tabs", IsSectionState(true, true)),
-          testing::Pair("recently-closed", IsSectionState(true, false)),
-          testing::Pair("tab-groups", IsSectionState(true, false))));
+          testing::Pair(organizer_panel::mojom::SectionId::kCrossDeviceTabs,
+                        IsSectionState(true, false)),
+          testing::Pair(organizer_panel::mojom::SectionId::kOpenTabs,
+                        IsSectionState(true, true)),
+          testing::Pair(organizer_panel::mojom::SectionId::kRecentlyClosed,
+                        IsSectionState(true, false)),
+          testing::Pair(organizer_panel::mojom::SectionId::kTabGroups,
+                        IsSectionState(true, false))));
 
-  EXPECT_EQ(organizer_panel::mojom::SectionState::New(true, true),
-            harness.GetSectionState("open-tabs"));
+  EXPECT_EQ(
+      organizer_panel::mojom::SectionState::New(true, true),
+      harness.GetSectionState(organizer_panel::mojom::SectionId::kOpenTabs));
 
   {
     ScopedDictPrefUpdate update(browser()->GetProfile()->GetPrefs(),
@@ -324,30 +329,14 @@ IN_PROC_BROWSER_TEST_F(OrganizerPanelPageHandlerBrowserTest,
   EXPECT_THAT(
       harness.page().sections_state(),
       testing::ElementsAre(
-          testing::Pair("cross-device-tabs", IsSectionState(true, false)),
-          testing::Pair("open-tabs", IsSectionState(true, true)),
-          testing::Pair("recently-closed", IsSectionState(true, false)),
-          testing::Pair("tab-groups", IsSectionState(true, true))));
-}
-
-IN_PROC_BROWSER_TEST_F(OrganizerPanelPageHandlerBrowserTest,
-                       OnVerticalTabsEnabledChangedNotifiesPage) {
-  auto* vt_controller = tabs::VerticalTabStripStateController::From(browser());
-  ASSERT_TRUE(vt_controller);
-  vt_controller->SetVerticalTabsEnabled(false);
-
-  TestHandlerHarness harness(active_web_contents());
-
-  harness.page().WaitForVerticalTabsEnabledChanged();
-  EXPECT_EQ(false, harness.page().vertical_tabs_enabled());
-
-  vt_controller->SetVerticalTabsEnabled(true);
-  harness.page().WaitForVerticalTabsEnabledChanged();
-  EXPECT_EQ(true, harness.page().vertical_tabs_enabled());
-
-  vt_controller->SetVerticalTabsEnabled(false);
-  harness.page().WaitForVerticalTabsEnabledChanged();
-  EXPECT_EQ(false, harness.page().vertical_tabs_enabled());
+          testing::Pair(organizer_panel::mojom::SectionId::kCrossDeviceTabs,
+                        IsSectionState(true, false)),
+          testing::Pair(organizer_panel::mojom::SectionId::kOpenTabs,
+                        IsSectionState(true, true)),
+          testing::Pair(organizer_panel::mojom::SectionId::kRecentlyClosed,
+                        IsSectionState(true, false)),
+          testing::Pair(organizer_panel::mojom::SectionId::kTabGroups,
+                        IsSectionState(true, true))));
 }
 
 IN_PROC_BROWSER_TEST_F(OrganizerPanelPageHandlerBrowserTest,
@@ -384,24 +373,17 @@ IN_PROC_BROWSER_TEST_F(OrganizerPanelPageHandlerBrowserTest,
 
   // Initially not attached to any BrowserWindowInterface, so page was not
   // notified.
-  EXPECT_FALSE(harness.page().vertical_tabs_enabled().has_value());
   EXPECT_FALSE(harness.page().is_in_tray_view().has_value());
 
   // Attach BrowserWindowInterface to simulated preloaded contents.
   webui::SetBrowserWindowInterface(web_contents.get(), browser());
-  ASSERT_TRUE(base::test::RunUntil([&]() {
-    return harness.page().vertical_tabs_enabled().has_value() &&
-           harness.page().is_in_tray_view().has_value();
-  }));
-  EXPECT_EQ(true, harness.page().vertical_tabs_enabled());
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return harness.page().is_in_tray_view().has_value(); }));
   EXPECT_EQ(false, harness.page().is_in_tray_view());
 
   vt_controller->SetVerticalTabsEnabled(false);
-  ASSERT_TRUE(base::test::RunUntil([&]() {
-    return harness.page().vertical_tabs_enabled() == false &&
-           harness.page().is_in_tray_view() == true;
-  }));
-  EXPECT_EQ(false, harness.page().vertical_tabs_enabled());
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return harness.page().is_in_tray_view() == true; }));
   EXPECT_EQ(true, harness.page().is_in_tray_view());
 }
 
@@ -413,6 +395,74 @@ IN_PROC_BROWSER_TEST_F(OrganizerPanelPageHandlerBrowserTest,
   harness.handler_remote()->ShowUI();
   harness.handler_remote().FlushForTesting();
   EXPECT_TRUE(embedder.ui_shown());
+}
+
+IN_PROC_BROWSER_TEST_F(OrganizerPanelPageHandlerBrowserTest,
+                       RecordTimeToActionIgnoresClosedOrUnattachedPanel) {
+  base::HistogramTester histogram_tester;
+  auto* const controller = OrganizerPanelController::From(browser());
+  ASSERT_TRUE(controller);
+  ASSERT_FALSE(controller->IsOrganizerPanelVisible());
+
+  TestHandlerHarness closed_harness(active_web_contents());
+  closed_harness.handler_remote()->RecordTimeToAction(
+      organizer_panel::mojom::Action::kSwitchTab, /*is_filtered=*/false);
+  closed_harness.handler_remote().FlushForTesting();
+
+  std::unique_ptr<content::WebContents> unattached_contents =
+      content::WebContents::Create(
+          content::WebContents::CreateParams(browser()->GetProfile()));
+  TestHandlerHarness unattached_harness(unattached_contents.get());
+  unattached_harness.handler_remote()->RecordTimeToAction(
+      organizer_panel::mojom::Action::kSwitchTab, /*is_filtered=*/true);
+  unattached_harness.handler_remote().FlushForTesting();
+
+  EXPECT_THAT(
+      histogram_tester.GetTotalCountsForPrefix("Tabs.Organizer.WebUI.TimeTo"),
+      testing::IsEmpty());
+}
+
+IN_PROC_BROWSER_TEST_F(OrganizerPanelPageHandlerBrowserTest,
+                       RecordTimeToActionRecordsFilteredAndUnfilteredMetrics) {
+  base::HistogramTester histogram_tester;
+  auto* const controller = OrganizerPanelController::From(browser());
+  ASSERT_TRUE(controller);
+  controller->SetOrganizerVisible(true, /*immediate=*/true);
+
+  TestHandlerHarness harness(active_web_contents());
+  harness.handler_remote()->RecordTimeToAction(
+      organizer_panel::mojom::Action::kCloseTab, /*is_filtered=*/false);
+  harness.handler_remote()->RecordTimeToAction(
+      organizer_panel::mojom::Action::kOpenCrossDeviceTab,
+      /*is_filtered=*/true);
+  harness.handler_remote()->RecordTimeToAction(
+      organizer_panel::mojom::Action::kOpenRecentlyClosedEntry,
+      /*is_filtered=*/false);
+  harness.handler_remote()->RecordTimeToAction(
+      organizer_panel::mojom::Action::kOpenTabGroup, /*is_filtered=*/true);
+  // Queue `RecordTimeToAction()` before `ClosePanel()` on the same Mojo pipe
+  // to ensure it executes before the panel closes and clears
+  // `displayed_timer_`.
+  harness.handler_remote()->RecordTimeToAction(
+      organizer_panel::mojom::Action::kSwitchTab, /*is_filtered=*/false);
+  harness.handler_remote()->ClosePanel();
+  harness.handler_remote()->RecordTimeToAction(
+      organizer_panel::mojom::Action::kSwitchTab, /*is_filtered=*/true);
+  harness.handler_remote().FlushForTesting();
+
+  EXPECT_FALSE(controller->IsOrganizerPanelVisible());
+  histogram_tester.ExpectTotalCount(
+      "Tabs.Organizer.WebUI.TimeToCloseTabInUnfilteredList", 1);
+  histogram_tester.ExpectTotalCount(
+      "Tabs.Organizer.WebUI.TimeToOpenCrossDeviceTabInFilteredList", 1);
+  histogram_tester.ExpectTotalCount(
+      "Tabs.Organizer.WebUI.TimeToOpenRecentlyClosedEntryInUnfilteredList", 1);
+  histogram_tester.ExpectTotalCount(
+      "Tabs.Organizer.WebUI.TimeToOpenTabGroupInFilteredList", 1);
+  histogram_tester.ExpectTotalCount(
+      "Tabs.Organizer.WebUI.TimeToSwitchTabInUnfilteredList", 1);
+  histogram_tester.ExpectTotalCount(
+      "Tabs.Organizer.WebUI.TimeToSwitchTabInFilteredList", 0);
 }
 
 class OrganizerPanelPreloadBrowserTest : public InProcessBrowserTest {

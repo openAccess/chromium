@@ -4,6 +4,8 @@
 
 #include "chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.h"
 
+#include <utility>
+
 #include "base/feature_list.h"
 #include "base/i18n/rtl.h"
 #include "base/metrics/histogram_functions.h"
@@ -22,6 +24,7 @@
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_avatar_icon_util.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_fre_controller.h"
 #include "chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_prefs.h"
@@ -74,6 +77,7 @@
 #include "content/public/browser/web_ui_data_source.h"
 #include "services/network/public/mojom/content_security_policy.mojom.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
+#include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/accelerators/command.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -224,6 +228,18 @@ OmniboxEverywhereUI::OmniboxEverywhereUI(content::WebUI* web_ui)
   bool is_enterprise_profile =
       enterprise_util::CanShowEnterpriseBadgingForAvatar(profile_);
   source->AddBoolean("isEnterpriseProfile", is_enterprise_profile);
+
+  auto search_engine_info = OmniboxEverywhereHandler::GetSearchEngineInfo(
+      TemplateURLServiceFactory::GetForProfile(profile_));
+  source->AddBoolean("hasDefaultSearchEngine", !!search_engine_info);
+  source->AddString(
+      "searchEnginePlaceholderText",
+      search_engine_info ? search_engine_info->placeholder_text : "");
+  source->AddString("searchEngineIconPath",
+                    search_engine_info ? search_engine_info->icon_path : "");
+  source->AddString(
+      "searchEngineDarkModeIconPath",
+      search_engine_info ? search_engine_info->dark_mode_icon_path : "");
   static constexpr webui::LocalizedString kStrings[] = {
       {"loomniboxFreChangeShortcutIn", IDS_LOOMNIBOX_FRE_CHANGE_SHORTCUT_IN},
       {"loomniboxFreCloseButtonAria", IDS_LOOMNIBOX_FRE_CLOSE_BUTTON_ARIA},
@@ -334,8 +350,6 @@ OmniboxEverywhereUI::OmniboxEverywhereUI(content::WebUI* web_ui)
   source->AddBoolean(
       "caretAnimationEnabled",
       base::FeatureList::IsEnabled(omnibox::kOmniboxAnimatedCaret));
-  source->AddBoolean("composeboxContextMenuEnableMultiTabSelection",
-                     omnibox::kContextMenuEnableMultiTabSelection.Get());
   source->AddBoolean("composeboxShowContextMenu",
                      omnibox::kShowContextMenu.Get());
   source->AddBoolean(
@@ -569,6 +583,18 @@ void OmniboxEverywhereUI::ShowRegionSelectOverlay(
   if (auto* service =
           OmniboxEverywhereServiceFactory::GetForProfile(profile_)) {
     service->ShowRegionSelectOverlay(screenshot, source, std::move(callback));
+    return;
+  }
+  std::move(callback).Run(SkBitmap());
+}
+
+void OmniboxEverywhereUI::ShowRegionSelectOverlayForDisplays(
+    RegionSelectDisplaysParams params,
+    RegionSelectedCallback callback) {
+  if (auto* service =
+          OmniboxEverywhereServiceFactory::GetForProfile(profile_)) {
+    service->ShowRegionSelectOverlayForDisplays(std::move(params),
+                                                std::move(callback));
     return;
   }
   std::move(callback).Run(SkBitmap());
@@ -979,7 +1005,7 @@ void OmniboxEverywhereUI::OnContextUploadCanceled() {
     SetIsComposebox(false);
   }
   if (page_handler_) {
-    page_handler_->OnScreenshotCaptureCancelled();
+    page_handler_->OnContextUploadCancelled();
   }
   context_upload_origin_was_searchbox_ = false;
 }

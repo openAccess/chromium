@@ -896,7 +896,10 @@ INSTANTIATE_TEST_SUITE_P(
         std::tuple(PolicyFetchReason::kTest,
                    enterprise_management::DevicePolicyRequest::TEST),
         std::tuple(PolicyFetchReason::kUserRequest,
-                   enterprise_management::DevicePolicyRequest::USER_REQUEST)));
+                   enterprise_management::DevicePolicyRequest::USER_REQUEST),
+        std::tuple(
+            PolicyFetchReason::kDmTokenRenewal,
+            enterprise_management::DevicePolicyRequest::DM_TOKEN_RENEWAL)));
 
 class CloudPolicyClientFetchPolicyCriticalTest
     : public CloudPolicyClientTest,
@@ -967,7 +970,8 @@ INSTANTIATE_TEST_SUITE_P(
         std::tuple(PolicyFetchReason::kScheduled, false),
         std::tuple(PolicyFetchReason::kSignin, false),
         std::tuple(PolicyFetchReason::kTest, false),
-        std::tuple(PolicyFetchReason::kUserRequest, false)));
+        std::tuple(PolicyFetchReason::kUserRequest, false),
+        std::tuple(PolicyFetchReason::kDmTokenRenewal, false)));
 
 class CloudPolicyClientWithRemoteCommandsFetchReasonTest
     : public CloudPolicyClientTest,
@@ -2825,15 +2829,10 @@ TEST_P(CloudPolicyClientUploadSecurityEventTest, TestWithProtoFormat) {
     EXPECT_EQ(GetOSPlatform(), request.device().os_platform());
     EXPECT_EQ(GetOSVersion(), request.device().os_version());
     EXPECT_EQ(policy::GetDeviceName(), request.device().name());
-    if (policy::features::IsEnhancedSecurityEventFieldsEnabled()) {
-      EXPECT_EQ(policy::GetDeviceFqdn(), request.device().device_fqdn());
-      // No `NetworkNameCache` is set on the test `DeviceManagementService`.
-      EXPECT_EQ(policy::GetNetworkName(/*network_name_cache=*/nullptr),
-                request.device().network_name());
-    } else {
-      EXPECT_EQ(request.device().device_fqdn(), "");
-      EXPECT_EQ(request.device().network_name(), "");
-    }
+    EXPECT_EQ(policy::GetDeviceFqdn(), request.device().device_fqdn());
+    // No `NetworkNameCache` is set on the test `DeviceManagementService`.
+    EXPECT_EQ(policy::GetNetworkName(/*network_name_cache=*/nullptr),
+              request.device().network_name());
   } else {
     EXPECT_EQ(request.device().dm_token(), "");
     EXPECT_EQ(request.device().client_id(), "");

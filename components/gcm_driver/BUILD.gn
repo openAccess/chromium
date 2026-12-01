@@ -146,6 +146,8 @@ static_library("test_support") {
       "fake_gcm_client.h",
       "fake_gcm_client_factory.cc",
       "fake_gcm_client_factory.h",
+      "fake_gcm_registration_manager.cc",
+      "fake_gcm_registration_manager.h",
       "fake_gcm_server.cc",
       "fake_gcm_server.h",
     ]
@@ -186,7 +188,9 @@ source_set("unit_tests") {
     sources += [ "gcm_stats_recorder_android_unittest.cc" ]
   }
 
-  if (!use_gcm_from_platform) {
+  if (use_gcm_from_platform) {
+    sources += [ "gcm_driver_android_unittest.cc" ]
+  } else {
     sources += [
       "gcm_client_impl_unittest.cc",
       "gcm_driver_desktop_integration_unittest.cc",

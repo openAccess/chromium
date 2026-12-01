@@ -4,6 +4,7 @@
 
 #import "ios/chrome/browser/toolbar/coordinator/main_toolbar_coordinator.h"
 
+#import "base/apple/foundation_util.h"
 #import "base/memory/raw_ptr.h"
 #import "base/notreached.h"
 #import "base/test/metrics/user_action_tester.h"
@@ -14,6 +15,7 @@
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_controller.h"
 #import "ios/chrome/browser/infobars/model/infobar_badge_tab_helper.h"
 #import "ios/chrome/browser/infobars/model/infobar_manager_impl.h"
+#import "ios/chrome/browser/ntp/model/new_tab_page_tab_helper.h"
 #import "ios/chrome/browser/omnibox/model/omnibox_focus/omnibox_focus_browser_agent.h"
 #import "ios/chrome/browser/reading_list/model/reading_list_model_factory.h"
 #import "ios/chrome/browser/saved_tab_groups/model/tab_group_sync_service_factory.h"
@@ -30,9 +32,11 @@
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
+#import "ios/chrome/browser/shared/model/url/chrome_url_constants.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_opener.h"
 #import "ios/chrome/browser/shared/public/commands/activity_service_commands.h"
+#import "ios/chrome/browser/shared/public/commands/actor_overlay_commands.h"
 #import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/contextual_panel_entrypoint_iph_commands.h"
@@ -54,12 +58,16 @@
 #import "ios/chrome/browser/shared/public/commands/text_zoom_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
+#import "ios/chrome/browser/shared/ui/util/vertical_bar_util.h"
+#import "ios/chrome/browser/toolbar/coordinator/buttons/toolbar_buttons_mediator.h"
 #import "ios/chrome/browser/toolbar/coordinator/toolbar_mediator.h"
 #import "ios/chrome/browser/toolbar/legacy/ui_bundled/fullscreen/toolbars_size_browser_agent.h"
 #import "ios/chrome/browser/toolbar/legacy/ui_bundled/legacy_toolbar_mediator.h"
 #import "ios/chrome/browser/toolbar/legacy/ui_bundled/public/toolbar_type.h"
 #import "ios/chrome/browser/toolbar/legacy/ui_bundled/public/toolbar_utils.h"
+#import "ios/chrome/browser/toolbar/ui/buttons/toolbar_button.h"
 #import "ios/chrome/browser/toolbar/ui/toolbar_constants.h"
+#import "ios/chrome/browser/toolbar/ui/vertical_sidebar_view_controller.h"
 #import "ios/chrome/browser/web/model/web_navigation_browser_agent.h"
 #import "ios/chrome/browser/web/model/web_view_proxy/web_view_proxy_tab_helper.h"
 #import "ios/chrome/grit/ios_strings.h"
@@ -75,9 +83,10 @@
 #import "ui/base/l10n/l10n_util.h"
 #import "url/gurl.h"
 
-// Exposes `LegacyToolbarMediatorDelegate` and `ToolbarMediatorDelegate` in
-// order to invoke delegate methods in tests.
+// Exposes `LegacyToolbarMediatorDelegate`, `ToolbarButtonsMediatorDelegate`
+// and `ToolbarMediatorDelegate` in order to invoke delegate methods in tests.
 @interface MainToolbarCoordinator (Testing) <LegacyToolbarMediatorDelegate,
+                                             ToolbarButtonsMediatorDelegate,
                                              ToolbarMediatorDelegate>
 @property(nonatomic, strong, readonly)
     LegacyToolbarMediator* legacyToolbarMediator;
@@ -234,6 +243,12 @@ class MainToolbarCoordinatorTest : public PlatformTest {
         startDispatchingToTarget:tab_picker_commands_handler
                      forProtocol:@protocol(TabPickerCommands)];
 
+    id mock_actor_overlay_handler =
+        OCMProtocolMock(@protocol(ActorOverlayCommands));
+    [browser->GetCommandDispatcher()
+        startDispatchingToTarget:mock_actor_overlay_handler
+                     forProtocol:@protocol(ActorOverlayCommands)];
+
     OmniboxFocusBrowserAgent::CreateForBrowser(browser);
     AutocompleteBrowserAgent::CreateForBrowser(browser);
     WebNavigationBrowserAgent::CreateForBrowser(browser);
@@ -281,6 +296,27 @@ class MainToolbarCoordinatorTest : public PlatformTest {
     EXPECT_EQ(observer.toolbarPosition, ToolbarPosition::kBottom);
 
     [browserLayoutState removeObserver:observer];
+  }
+
+  // Inserts and activates a `FakeWebState` at index 0 configured with `url`,
+  // `is_loading`, and required tab helpers, returning the inserted `WebState`.
+  web::FakeWebState* InsertActiveWebState(const GURL& url, bool is_loading) {
+    auto test_web_state = std::make_unique<web::FakeWebState>();
+    test_web_state->SetBrowserState(profile_.get());
+    test_web_state->SetNavigationManager(
+        std::make_unique<web::FakeNavigationManager>());
+    test_web_state->SetCurrentURL(url);
+    test_web_state->SetLoading(is_loading);
+    NewTabPageTabHelper::CreateForWebState(test_web_state.get());
+    WebViewProxyTabHelper::CreateForWebState(test_web_state.get());
+    InfoBarManagerImpl::CreateForWebState(test_web_state.get());
+    InfobarBadgeTabHelper::CreateForWebState(test_web_state.get());
+
+    web::FakeWebState* web_state = test_web_state.get();
+    browser()->GetWebStateList()->InsertWebState(
+        std::move(test_web_state),
+        WebStateList::InsertionParams::AtIndex(0).Activate());
+    return web_state;
   }
 
   Browser* browser() {
@@ -342,21 +378,7 @@ TEST_F(MainToolbarCoordinatorTest,
 TEST_F(MainToolbarCoordinatorTest, SideSwipeSnapshotForToolbarNotInHierarchy) {
   coordinator_ = [[MainToolbarCoordinator alloc] initWithBrowser:browser()];
   [coordinator_ start];
-  // Add a dummy WebState to the WebStateList.
-  auto test_web_state = std::make_unique<web::FakeWebState>();
-  test_web_state->SetBrowserState(profile_.get());
-  test_web_state->SetNavigationManager(
-      std::make_unique<web::FakeNavigationManager>());
-
-  // Add required web state service dependencies.
-  web::WebState* web_state = test_web_state.get();
-  WebViewProxyTabHelper::CreateForWebState(web_state);
-  InfoBarManagerImpl::CreateForWebState(web_state);
-  InfobarBadgeTabHelper::CreateForWebState(web_state);
-
-  browser()->GetWebStateList()->InsertWebState(
-      std::move(test_web_state),
-      WebStateList::InsertionParams::AtIndex(0).Activate());
+  web::WebState* web_state = InsertActiveWebState(GURL(), /*is_loading=*/false);
 
   // Add the coordinator's view to a window to ensure it has a window property.
   UIWindow* window = [[UIWindow alloc]
@@ -400,7 +422,7 @@ TEST_F(MainToolbarCoordinatorTest, TestAssistantButtonTappedInIncognito) {
                 }]
              completionAction:[OCMArg any]]);
 
-  [coordinator_ toolbarMediatorDidTapAssistantInIncognito:nil];
+  [coordinator_ toolbarButtonsMediatorDidTapAssistantInIncognito:nil];
 
   EXPECT_EQ(user_action_tester.GetActionCount(
                 "MobileToolbarAssistantIncognitoTapped"),
@@ -426,21 +448,9 @@ TEST_F(MainToolbarCoordinatorTest,
   coordinator_ = [[MainToolbarCoordinator alloc] initWithBrowser:browser()];
   [coordinator_ start];
 
-  // 1. Add an active WebState loading a webpage.
-  auto test_web_state = std::make_unique<web::FakeWebState>();
-  test_web_state->SetBrowserState(profile_.get());
-  test_web_state->SetNavigationManager(
-      std::make_unique<web::FakeNavigationManager>());
-  WebViewProxyTabHelper::CreateForWebState(test_web_state.get());
-  InfoBarManagerImpl::CreateForWebState(test_web_state.get());
-  InfobarBadgeTabHelper::CreateForWebState(test_web_state.get());
-  test_web_state->SetCurrentURL(GURL("https://chromium.org"));
-  test_web_state->SetLoading(true);
-  browser()->GetWebStateList()->InsertWebState(
-      std::move(test_web_state),
-      WebStateList::InsertionParams::AtIndex(0).Activate());
+  InsertActiveWebState(GURL("https://chromium.org"), /*is_loading=*/true);
 
-  // 2. Simulate the primary toolbar view being hidden during transition.
+  // Simulate the primary toolbar view being hidden during transition.
   coordinator_.primaryToolbarViewController.view.hidden = YES;
 
   // Verify the expanded height is non-zero even while the view is hidden.
@@ -465,21 +475,9 @@ TEST_F(MainToolbarCoordinatorTest,
   coordinator_ = [[MainToolbarCoordinator alloc] initWithBrowser:browser()];
   [coordinator_ start];
 
-  // 1. Add an active WebState loading a webpage.
-  auto test_web_state = std::make_unique<web::FakeWebState>();
-  test_web_state->SetBrowserState(profile_.get());
-  test_web_state->SetNavigationManager(
-      std::make_unique<web::FakeNavigationManager>());
-  WebViewProxyTabHelper::CreateForWebState(test_web_state.get());
-  InfoBarManagerImpl::CreateForWebState(test_web_state.get());
-  InfobarBadgeTabHelper::CreateForWebState(test_web_state.get());
-  test_web_state->SetCurrentURL(GURL("https://chromium.org"));
-  test_web_state->SetLoading(true);
-  browser()->GetWebStateList()->InsertWebState(
-      std::move(test_web_state),
-      WebStateList::InsertionParams::AtIndex(0).Activate());
+  InsertActiveWebState(GURL("https://chromium.org"), /*is_loading=*/true);
 
-  // 2. Set omnibox to bottom position and simulate secondary view hidden.
+  // Set omnibox to bottom position and simulate secondary view hidden.
   GetApplicationContext()->GetLocalState()->SetBoolean(
       omnibox::kIsOmniboxInBottomPosition, true);
   coordinator_.secondaryToolbarViewController.view.hidden = YES;
@@ -511,18 +509,7 @@ TEST_F(MainToolbarCoordinatorTest,
   coordinator_ = [[MainToolbarCoordinator alloc] initWithBrowser:browser()];
   [coordinator_ start];
 
-  auto test_web_state = std::make_unique<web::FakeWebState>();
-  test_web_state->SetBrowserState(profile_.get());
-  test_web_state->SetNavigationManager(
-      std::make_unique<web::FakeNavigationManager>());
-  WebViewProxyTabHelper::CreateForWebState(test_web_state.get());
-  InfoBarManagerImpl::CreateForWebState(test_web_state.get());
-  InfobarBadgeTabHelper::CreateForWebState(test_web_state.get());
-  test_web_state->SetCurrentURL(GURL("https://chromium.org"));
-  test_web_state->SetLoading(true);
-  browser()->GetWebStateList()->InsertWebState(
-      std::move(test_web_state),
-      WebStateList::InsertionParams::AtIndex(0).Activate());
+  InsertActiveWebState(GURL("https://chromium.org"), /*is_loading=*/true);
 
   GetApplicationContext()->GetLocalState()->SetBoolean(
       omnibox::kIsOmniboxInBottomPosition, true);
@@ -550,4 +537,84 @@ TEST_F(MainToolbarCoordinatorTest,
   fullscreen_agent->InvalidateInsetRange();
   EXPECT_LE(fullscreen_agent->min_insets().bottom,
             fullscreen_agent->max_insets().bottom);
+}
+
+// Tests that primary and secondary toolbar heights are zero when an active NTP
+// is still loading.
+TEST_F(MainToolbarCoordinatorTest,
+       TestToolbarHeightsOnLoadingNTP_ChromeNextIa) {
+  // Toolbar hiding on the NTP and bottom omnibox only apply on iPhone.
+  if (!IsBottomOmniboxAvailable()) {
+    return;
+  }
+
+  feature_list_.InitAndEnableFeature(kChromeNextIa);
+  coordinator_ = [[MainToolbarCoordinator alloc] initWithBrowser:browser()];
+  [coordinator_ start];
+
+  InsertActiveWebState(GURL(kChromeUINewTabURL), /*is_loading=*/true);
+
+  EXPECT_EQ([coordinator_ collapsedPrimaryToolbarHeight], 0.0);
+  EXPECT_EQ([coordinator_ expandedPrimaryToolbarHeight], 0.0);
+
+  GetApplicationContext()->GetLocalState()->SetBoolean(
+      omnibox::kIsOmniboxInBottomPosition, true);
+
+  EXPECT_EQ([coordinator_ collapsedSecondaryToolbarHeight], 0.0);
+  EXPECT_EQ([coordinator_ expandedSecondaryToolbarHeight], 0.0);
+}
+
+// Tests that there's no vertical sidebar on devices without the iPhone Duo
+// layout.
+TEST_F(MainToolbarCoordinatorTest, NoVerticalSidebarWithoutDuoSupport) {
+  if (IsDuoVerticalBarSupported()) {
+    GTEST_SKIP() << "Requires a non-Duo simulator.";
+  }
+  // The Next IA doesn't create the sidebar on any device yet.
+  feature_list_.InitAndDisableFeature(kChromeNextIa);
+  coordinator_ = [[MainToolbarCoordinator alloc] initWithBrowser:browser()];
+  [coordinator_ start];
+  EXPECT_FALSE(coordinator_.verticalSidebarViewController);
+}
+
+// Tests that the Next IA doesn't create the vertical sidebar yet, even on
+// iPhone Duo (crbug.com/585168435).
+TEST_F(MainToolbarCoordinatorTest, NoVerticalSidebarInNextIaYet) {
+  ScopedDuoVerticalBarSupportedForTesting duo_supported;
+  feature_list_.InitAndEnableFeature(kChromeNextIa);
+  coordinator_ = [[MainToolbarCoordinator alloc] initWithBrowser:browser()];
+  [coordinator_ start];
+  EXPECT_FALSE(coordinator_.verticalSidebarViewController);
+}
+
+// Tests that on iPhone Duo, the vertical sidebar exists as soon as the
+// coordinator starts, and that a tools menu blue dot and IPH highlight set
+// before its first activation show on it.
+TEST_F(MainToolbarCoordinatorTest, VerticalSidebarCreatedAtStartOnDuo) {
+  ScopedDuoVerticalBarSupportedForTesting duo_supported;
+  feature_list_.InitAndDisableFeature(kChromeNextIa);
+  coordinator_ = [[MainToolbarCoordinator alloc] initWithBrowser:browser()];
+  [coordinator_ start];
+  VerticalSidebarViewController* sidebar =
+      base::apple::ObjCCastStrict<VerticalSidebarViewController>(
+          coordinator_.verticalSidebarViewController);
+  ASSERT_TRUE(sidebar);
+  // The browser view loads the toolbars before the sidebar shows.
+  [coordinator_.primaryToolbarViewController loadViewIfNeeded];
+  [coordinator_.secondaryToolbarViewController loadViewIfNeeded];
+
+  [coordinator_ setOverflowMenuBlueDot:YES];
+  [coordinator_ updateUIForOverflowMenuIPHDisplayed];
+  [coordinator_ setVerticalSidebarActive:YES];
+  ToolbarButton* tools_menu_button =
+      chrome_test_util::FindViewById<ToolbarButton>(
+          sidebar.view, kToolbarToolsMenuButtonIdentifier);
+  ASSERT_TRUE(tools_menu_button);
+  EXPECT_TRUE(tools_menu_button.hasBlueDot);
+  EXPECT_TRUE(tools_menu_button.iphHighlighted);
+
+  // The browser view tells which screen edge the column is on.
+  [coordinator_ setVerticalSidebarOuterEdge:UIRectEdgeLeft];
+  EXPECT_EQ(UIRectEdgeLeft, sidebar.view.outerEdge);
+  [coordinator_ setVerticalSidebarActive:NO];
 }

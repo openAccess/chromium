@@ -44,6 +44,12 @@ inline constexpr char kAIOmniboxAskPlaceholderDescription[] =
     "Enables the placeholder text to be 'Ask...' instead of 'Search...' when "
     "AI Omnibox is available.";
 
+inline constexpr char kActorBackgroundedSceneRenderingModeName[] =
+    "Actor Backgrounded Scene Rendering Mode";
+inline constexpr char kActorBackgroundedSceneRenderingModeDescription[] =
+    "When enabled, keeps tabs controlled by an actor task rendering while "
+    "backgrounded. Requires iOS Actor Tools (kActorTools) to be enabled.";
+
 inline constexpr char kActorServiceLoggingName[] = "ActorServiceLogging";
 inline constexpr char kActorServiceLoggingDescription[] =
     "Enables Actor logging, which is for debugging only.";
@@ -52,7 +58,8 @@ inline constexpr char kAiSubscriptionAvatarRingFollowupIosName[] =
     "AiAvatarFollowupRing";
 inline constexpr char kAiSubscriptionAvatarRingFollowupIosDescription[] =
     "Display a ring around the avatar in the Overflow Menu, Settings and "
-    "Manage Accounts views if the primary account has a AI Tier";
+    "Manage Accounts views if the primary account has a AI Tier. Requires "
+    "#ai-subscription-avatar-ring-ios.";
 
 inline constexpr char kAiSubscriptionAvatarRingIosName[] = "AiAvatarRing";
 inline constexpr char kAiSubscriptionAvatarRingIosDescription[] =
@@ -62,6 +69,13 @@ inline constexpr char kAiSubscriptionAvatarRingIosDescription[] =
 inline constexpr char kAim3pEntrypointName[] = "AIM 3P entrypoint";
 inline constexpr char kAim3pEntrypointDescription[] =
     "Enables AIM entrypoint for third-party search engines that support it.";
+
+inline constexpr char kAimAsMvtDebugReactivateName[] =
+    "AIM as MVT Debug Reactivate";
+inline constexpr char kAimAsMvtDebugReactivateDescription[] =
+    "When enabled alongside the AIM as MVT arm of AimButtonRefactor, adds a "
+    "debug button to the Add Pinned Site form to reactivate an unpinned AIM "
+    "tile.";
 
 inline constexpr char kAimButtonRefactorName[] = "AIM Button Refactor";
 inline constexpr char kAimButtonRefactorDescription[] =
@@ -156,6 +170,11 @@ inline constexpr char kAskGeminiChipIgnoreCriteriaName[] =
 inline constexpr char kAskGeminiChipIgnoreCriteriaDescription[] =
     "Enables the Ask Gemini Chip ignoring FET and time criteria.";
 
+inline constexpr char kAssistantAimLargeStateName[] = "AssistantAimLargeState";
+inline constexpr char kAssistantAimLargeStateDescription[] =
+    "When enabled, the Assistant AIM (Co-browse) interface initially appears "
+    "in a large state instead of the default medium state.";
+
 inline constexpr char kAssistantAimMinimizedStateName[] =
     "AssistantAimMinimizedState";
 inline constexpr char kAssistantAimMinimizedStateDescription[] =
@@ -174,11 +193,6 @@ inline constexpr char kAssistantContainerDescription[] =
 inline constexpr char kAssistantSidePanelName[] = "AssistantSidePanel";
 inline constexpr char kAssistantSidePanelDescription[] =
     "Enables the AssistantSidePanel feature.";
-
-inline constexpr char kAtMemoryContextMenuEntryPointName[] =
-    "AtMemory context menu entry point";
-inline constexpr char kAtMemoryContextMenuEntryPointDescription[] =
-    "Enables an entry point in the edit context menu for the AtMemory feature.";
 
 inline constexpr char kAutofillAiAlwaysShowPrivateAiNoticeName[] =
     "Autofill AI always show Private AI notice";
@@ -205,6 +219,12 @@ inline constexpr char kAutofillAiReauthRequiredName[] =
     "Autofill AI Reauth Required";
 inline constexpr char kAutofillAiReauthRequiredDescription[] =
     "Enables Autofill AI Reauth Required.";
+
+inline constexpr char kAutofillAiSpiiVerificationName[] =
+    "Autofill AI SPII Verification";
+inline constexpr char kAutofillAiSpiiVerificationDescription[] =
+    "Enables in-context source verification when filling sensitive personal "
+    "context entities.";
 
 inline constexpr char kAutofillAiValuablesIPHName[] =
     "IPH Autofill AI Valuables";
@@ -320,22 +340,30 @@ inline constexpr char
         "When enabled, shows the Wallet Reminder Notice after submitting a "
         "form with a public pass.";
 
+inline constexpr char kAutofillFixVcnStrikeDatabaseFallbackName[] =
+    "Fix Autofill virtual card enrollment strike database fallback";
+inline constexpr char kAutofillFixVcnStrikeDatabaseFallbackDescription[] =
+    "When enabled, the virtual card enrollment strike database is checked "
+    "when deciding whether to offer virtual card enrollment, allowing other "
+    "flows to be offered if enrollment is blocked by strikes.";
+
 inline constexpr char kAutofillPaymentsFieldSwappingName[] =
     "Swap credit card suggestions";
 inline constexpr char kAutofillPaymentsFieldSwappingDescription[] =
     "When enabled, swapping autofilled payment suggestions would result"
     "in overriding all of the payments fields with the swapped profile data";
 
-inline constexpr char kAutofillPaymentsSheetV2Name[] =
-    "Enable the payments suggestion bottom sheet V2";
-inline constexpr char kAutofillPaymentsSheetV2Description[] =
-    "When enabled, the V2 of the payments suggestion bottom sheet will be "
-    "used.";
-
 inline constexpr char kAutofillPruneSuggestionsName[] =
     "Autofill Prune Suggestions";
 inline constexpr char kAutofillPruneSuggestionsDescription[] =
     "Further limits the number of suggestions in the Autofill dropdown.";
+
+inline constexpr char kAutofillRegionalizedPrivatePassesUxRefineName[] =
+    "Autofill AI regionalized private passes UX refinements";
+inline constexpr char kAutofillRegionalizedPrivatePassesUxRefineDescription[] =
+    "When enabled, applies regionalized UX refinements to Autofill AI "
+    "private pass save and update prompts, including updated Google Wallet "
+    "storage notices and equally-weighted action buttons where required.";
 
 inline constexpr char kAutofillRejectFormSubmissionsWithoutUserGestureName[] =
     "Reject autofill form submissions without a user gesture";
@@ -392,12 +420,6 @@ inline constexpr char kBWGPromoConsentName[] = "BWG Promo Consent";
 inline constexpr char kBWGPromoConsentDescription[] =
     "Whether the promo consent flow is composed of a single or a double screen "
     "view.";
-
-inline constexpr char kBackgroundRefreshRegressionTestName[] =
-    "Background Refresh Regression Test";
-inline constexpr char kBackgroundRefreshRegressionTestDescription[] =
-    "Enables the Background Refresh Regression Test with multiple arms "
-    "to test various refresh and persistence parameters.";
 
 inline constexpr char kBestFeaturesScreenInFirstRunName[] =
     "Display Best Features screen in the FRE";
@@ -614,12 +636,6 @@ inline constexpr char kDefaultBrowserOffCyclePromoName[] =
 inline constexpr char kDefaultBrowserOffCyclePromoDescription[] =
     "When enabled, an off-cycle default browser promo will be shown.";
 
-inline constexpr char kDefaultBrowserPictureInPictureName[] =
-    "Default Browser Promo Picture in Picture";
-inline constexpr char kDefaultBrowserPictureInPictureDescription[] =
-    "When enabled, default browser instructions will be displayed in "
-    "picture-in-picture format over the iOS settings.";
-
 inline constexpr char kDefaultBrowserPipTextVideoName[] =
     "Default Browser PiP Text Video";
 inline constexpr char kDefaultBrowserPipTextVideoDescription[] =
@@ -717,6 +733,11 @@ inline constexpr char kDownloadServiceForegroundSessionName[] =
 inline constexpr char kDownloadServiceForegroundSessionDescription[] =
     "Enable download service to download in app foreground only";
 
+inline constexpr char kDynamicAimFulfillmentName[] = "Dynamic AIM Fulfillment";
+inline constexpr char kDynamicAimFulfillmentDescription[] =
+    "Routes Composebox queries to the Search results page unless active "
+    "tools, models, or inputs require AI Mode.";
+
 inline constexpr char kEditPasswordsInSettingsName[] =
     "Edit passwords in settings";
 inline constexpr char kEditPasswordsInSettingsDescription[] =
@@ -810,6 +831,18 @@ inline constexpr char kEnableFuseboxKeyboardAccessoryName[] =
 inline constexpr char kEnableFuseboxKeyboardAccessoryDescription[] =
     "Enables parts or all of omnibox keyboard accessory.";
 
+inline constexpr char kEnableGeminiLiveInBottomSheetName[] =
+    "Enable Gemini Live in Bottom Sheet";
+inline constexpr char kEnableGeminiLiveInBottomSheetDescription[] =
+    "When enabled, allows Gemini Live when the iOS Gemini bottom sheet "
+    "migration is enabled.";
+
+inline constexpr char kEnableIosLiveActivityManagerName[] =
+    "Enable iOS Live Activity Manager";
+inline constexpr char kEnableIosLiveActivityManagerDescription[] =
+    "When enabled, activates management for iOS Live Activities (no "
+    "user-visible effect).";
+
 inline constexpr char kEnableLensInOmniboxCopiedImageName[] =
     "Enable Google Lens in the Omnibox for Copied Images";
 inline constexpr char kEnableLensInOmniboxCopiedImageDescription[] =
@@ -901,6 +934,13 @@ inline constexpr char kForceStartupSigninPromoName[] =
 inline constexpr char kForceStartupSigninPromoDescription[] =
     "When enabled, the startup sign-in promo is always displayed when starting "
     "Chrome.";
+
+inline constexpr char kFreLiveActivityName[] =
+    "Enable First Run Experience Live Activity";
+inline constexpr char kFreLiveActivityDescription[] =
+    "When enabled, starts an iOS Live Activity on the Lock Screen and Dynamic "
+    "Island when the user backgrounds Chrome during the First Run Experience. "
+    "Requires #enable-live-activity-manager to also be enabled.";
 
 inline constexpr char kFullscreenEasedTransitionsName[] =
     "FullscreenEasedTransitions";
@@ -995,6 +1035,12 @@ inline constexpr char kGeminiLuminousName[] = "Gemini Luminous";
 inline constexpr char kGeminiLuminousDescription[] =
     "Enables Gemini Luminous UI.";
 
+inline constexpr char kGeminiModelQualityClientIDName[] =
+    "Gemini Feedback Data Donation";
+inline constexpr char kGeminiModelQualityClientIDDescription[] =
+    "When enabled, Gemini feedback offers an option to donate conversation "
+    "data to help improve Gemini.";
+
 inline constexpr char kGeminiMultiTabContextName[] = "Gemini Multi Tab Context";
 inline constexpr char kGeminiMultiTabContextDescription[] =
     "Enables attaching multiple tabs in Gemini.";
@@ -1050,6 +1096,13 @@ inline constexpr char kHttpsUpgradesName[] = "HTTPS Upgrades";
 inline constexpr char kHttpsUpgradesDescription[] =
     "When enabled, eligible navigations will automatically be upgraded to "
     "HTTPS.";
+
+inline constexpr char kIOSActorSuppressDialogsName[] =
+    "iOS Actor Suppress Dialogs";
+inline constexpr char kIOSActorSuppressDialogsDescription[] =
+    "When enabled, permission-gated web API requests (such as camera, "
+    "microphone, and geolocation) made while an AI agent is acting on the "
+    "tab are automatically denied without prompting the user.";
 
 inline constexpr char kIOSActorToolsName[] = "iOS Actor Tools";
 inline constexpr char kIOSActorToolsDescription[] =
@@ -1134,6 +1187,12 @@ inline constexpr char kIOSGeminiBottomSheetMigrationDescription[] =
     " of a overlay view. This feature requires both 'Gemini Copresence'"
     " and 'Assistant Container' features to be enabled.";
 
+inline constexpr char kIOSGeolocationSitePermissionsName[] =
+    "iOS Geolocation Site Permissions";
+inline constexpr char kIOSGeolocationSitePermissionsDescription[] =
+    "Enables site-level geolocation permissions and Site Settings on iOS 27+. "
+    "Requires 'New Geolocation Permission Delegate' to be enabled.";
+
 inline constexpr char kIOSLevelUpName[] = "Level Up";
 inline constexpr char kIOSLevelUpDescription[] =
     "Enables the 'Level Up' feature on iOS.";
@@ -1165,12 +1224,6 @@ inline constexpr char kIOSOneTapMiniMapRestrictionsName[] =
 inline constexpr char kIOSOneTapMiniMapRestrictionsDescription[] =
     "Different restrictions to block false positive for one tap Mini Map.";
 
-inline constexpr char kIOSOneTimeDefaultBrowserNotificationName[] =
-    "One-time default browser notification";
-inline constexpr char kIOSOneTimeDefaultBrowserNotificationDescription[] =
-    "Enables a one-time notification to prompt the user to set the app as the "
-    "default browser.";
-
 inline constexpr char kIOSPasskeyConditionalLoginWithShimName[] =
     "Conditional Passkey Login with JS Shim";
 inline constexpr char kIOSPasskeyConditionalLoginWithShimDescription[] =
@@ -1192,12 +1245,6 @@ inline constexpr char kIOSPasswordManagerSortAndFilterName[] =
     "Password Manager Sort and Filter";
 inline constexpr char kIOSPasswordManagerSortAndFilterDescription[] =
     "Enables sorting and credential filter chips in the Password Manager UI.";
-
-inline constexpr char kIOSProactivePasswordGenerationBottomSheetName[] =
-    "IOS Proactive Password Generation Bottom Sheet";
-inline constexpr char kIOSProactivePasswordGenerationBottomSheetDescription[] =
-    "Enables the display of the proactive password generation bottom sheet on "
-    "IOS.";
 
 inline constexpr char kIOSProvidesAppNotificationSettingsName[] =
     "IOS Provides App Notification Settings";
@@ -1231,11 +1278,6 @@ inline constexpr char kIOSTabRemindersName[] = "Tab Reminders";
 inline constexpr char kIOSTabRemindersDescription[] =
     "Enables the Tab Reminder notifications feature on iOS.";
 
-inline constexpr char kIOSTipsNotificationsStringAlternativesName[] =
-    "Tips notifications alternative string experiment";
-inline constexpr char kIOSTipsNotificationsStringAlternativesDescription[] =
-    "Enables different alternative strings for tips notifications";
-
 inline constexpr char kIOSTrustedVaultNotificationName[] =
     "Enable the trusted vault notification on iOS";
 inline constexpr char kIOSTrustedVaultNotificationDescription[] =
@@ -1247,12 +1289,6 @@ inline constexpr char kIOSUnifiedManualFallbackSheetName[] =
 inline constexpr char kIOSUnifiedManualFallbackSheetDescription[] =
     "Enables the unified manual fallback bottom sheet with a single entry "
     "point, all Autofill entity categories, and entity detail views on iOS.";
-
-inline constexpr char kIOSWebContextMenuNewTitleName[] =
-    "Use the new title for the Web context menu";
-inline constexpr char kIOSWebContextMenuNewTitleDescription[] =
-    "Enables actions in context menu title instead of customized action for "
-    "web context menu.";
 
 inline constexpr char kIdentityConfirmationSnackbarName[] =
     "Identity Confirmation Snackbar";
@@ -1416,6 +1452,13 @@ inline constexpr char kMagicStackNTPThemeTipIosDescription[] =
     "Enables the NTP Theme tip on iOS with Non-Actionable or Actionable "
     "variations";
 
+inline constexpr char kMagicStackSurfaceAwareRankingName[] =
+    "Magic Stack surface-aware ranking";
+inline constexpr char kMagicStackSurfaceAwareRankingDescription[] =
+    "When enabled, Magic Stack adjusts card ranking based on the surface, "
+    "prioritizing Tab Resumption on the Start surface and Shortcuts on the New "
+    "Tab Page.";
+
 inline constexpr char kMagicStackTipsNotificationTipIosName[] =
     "Magic Stack Tips Notification tip";
 inline constexpr char kMagicStackTipsNotificationTipIosDescription[] =
@@ -1466,6 +1509,13 @@ inline constexpr char kMobilePromoOnDesktopWave1Description[] =
     "When enabled, shows a mobile promo with a reminder flow on desktop for "
     "eligible users. This version highlights features not included in the "
     "existing mobile promos.";
+
+inline constexpr char kMobilePromoOnDesktopWave2Name[] =
+    "Mobile Promo On Desktop (Wave 2)";
+inline constexpr char kMobilePromoOnDesktopWave2Description[] =
+    "When enabled, shows a mobile promo with a reminder flow on desktop for "
+    "eligible users. This version highlights thematic areas as opposed to "
+    "specific features.";
 
 inline constexpr char kModelBasedPageClassificationName[] =
     "Model Based Page Classification";
@@ -1793,18 +1843,6 @@ inline constexpr char kPriceTrackingPromoName[] =
 inline constexpr char kPriceTrackingPromoDescription[] =
     "Enables being able to show the card in the Magic Stack";
 
-inline constexpr char kProactiveSuggestionsFrameworkName[] =
-    "Proactive Suggestions Framework";
-inline constexpr char kProactiveSuggestionsFrameworkDescription[] =
-    "When enabled, consolidates omnibox proactive suggestions (Reader Mode, "
-    "Translate, Price History, etc.) into a unified badge system with "
-    "centralized settings access through the AI Hub Page Tools.";
-
-inline constexpr char kProactiveSuggestionsFrameworkPopupBlockerName[] =
-    "Popup Blocker";
-inline constexpr char kProactiveSuggestionsFrameworkPopupBlockerDescription[] =
-    "Enables the popup blocker feature row in the Page Action Menu.";
-
 inline constexpr char kRecoverTabsOfLastClosedWindowName[] =
     "Recover Tabs of last closed window";
 inline constexpr char kRecoverTabsOfLastClosedWindowDescription[] =
@@ -1815,12 +1853,43 @@ inline constexpr char kRefactorToolbarsSizeName[] = "Refactor toolbars size";
 inline constexpr char kRefactorToolbarsSizeDescription[] =
     "When enabled, the toolbars size does not use broadcaster but observers.";
 
+inline constexpr char kRemoteActorCredentialSharingAlreadyConsentedName[] =
+    "Enable pre-consented remote actor credential sharing";
+inline constexpr char
+    kRemoteActorCredentialSharingAlreadyConsentedDescription[] =
+        "When enabled, immediately uploads a single matching password "
+        "without waiting for confirmation or reauthentication if the "
+        "remote actor request indicates the user has already consented.";
+
 inline constexpr char kRemoteActorCredentialSharingName[] =
     "Enable password sharing with remote actors";
 inline constexpr char kRemoteActorCredentialSharingDescription[] =
     "Enables remote actors to request passwords from the signed in Google "
     "account. When requested, the user will be prompted to select a password "
     "and authenticate.";
+
+inline constexpr char kRemoteActorCredentialSharingNoPasswordsUIName[] =
+    "Enable the no-passwords UI for remote actor credential sharing";
+inline constexpr char kRemoteActorCredentialSharingNoPasswordsUIDescription[] =
+    "When enabled, shows an informational screen in the remote actor "
+    "credential bottom sheet when no saved password is found for the requested "
+    "site, instead of returning immediately to the actor.";
+
+inline constexpr char kRemoteActorCredentialSharingSaveNewCredentialName[] =
+    "Enable saving new credentials for remote actors";
+inline constexpr char
+    kRemoteActorCredentialSharingSaveNewCredentialDescription[] =
+        "When enabled, remote actors can request saving a newly provided "
+        "credential. When disabled, incoming add-password requests are "
+        "ignored.";
+
+inline constexpr char kRemoteActorCredentialSharingUploadNewCredentialName[] =
+    "Enable uploading new credentials for remote actors";
+inline constexpr char
+    kRemoteActorCredentialSharingUploadNewCredentialDescription[] =
+        "When enabled, newly saved credentials are also shared with the remote "
+        "actor. When disabled, credentials are saved to Google Password "
+        "Manager without sharing them with the remote actor.";
 
 inline constexpr char kRemoveExcessNTPsExperimentName[] =
     "Remove extra New Tab Pages";
@@ -2025,12 +2094,6 @@ inline constexpr char kUniversalOptOutSettingsDescription[] =
 inline constexpr char kUpdateTabGroupColorsName[] = "UpdateTabGroupColors";
 inline constexpr char kUpdateTabGroupColorsDescription[] =
     "Enables the UpdateTabGroupColors feature.";
-
-inline constexpr char kUpdatedFRESequenceName[] =
-    "Update the sequence of the First Run screens";
-inline constexpr char kUpdatedFRESequenceDescription[] =
-    "Updates the sequence of the FRE screens to show the DB promo first, "
-    "remove the Sin-In & Sync screens, or both.";
 
 inline constexpr char kUseFeedEligibilityServiceName[] =
     "[iOS] Use the new feed eligibility service";

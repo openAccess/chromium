@@ -1158,7 +1158,11 @@ class CORE_EXPORT Element : public ContainerNode {
   ShadowRoot& EnsureUserAgentShadowRoot(
       SlotAssignmentMode = SlotAssignmentMode::kNamed);
 
-  // Implements manual slot assignment for user agent shadow roots.
+  // Implements manual slot assignment for user agent shadow roots. Called
+  // during pass 1 of slot assignment recalc, so implementations must only call
+  // HTMLSlotElement::SetManuallyAssignedNodesForRecalc(), and must not read
+  // the flat tree, mutate the DOM, or run script. See the rules and
+  // "Recalc hooks" in slot_assignment.h.
   virtual void ManuallyAssignSlots() { DCHECK(false); }
 
   // Returns the Element’s ComputedStyle. If the ComputedStyle is not already
@@ -1206,6 +1210,10 @@ class CORE_EXPORT Element : public ContainerNode {
   // Called when `IsInCanvasSubtree()` changes, or when content should be
   // invalidated *as if* `IsInCanvasSubtree()` changed (e.g., when showing
   // or hiding a popover).
+  // This is reachable from slot assignment recalc (via FlatTreeParentChanged()
+  // and RemovedFromFlatTree()), so overrides must follow "Recalc hooks" in
+  // slot_assignment.h: no script, no DOM mutation, no focus change. Post a
+  // task for anything else.
   virtual void DidChangeIsInCanvasSubtree(CanvasSubtreePropagation);
 #if DCHECK_IS_ON()
   void VerifySubtreeIsInCanvas(bool value);
@@ -1312,6 +1320,7 @@ class CORE_EXPORT Element : public ContainerNode {
   void FocusStateChanged();
   void FocusVisibleStateChanged();
   void FocusWithinStateChanged();
+  void UpdateFocusWithinAfterMove(Element* old_focus_within_parent);
   void ActiveViewTransitionStateChanged();
   void ActiveViewTransitionTypeStateChanged();
   void OverscrollTargetStateChanged();
@@ -1672,6 +1681,11 @@ class CORE_EXPORT Element : public ContainerNode {
   // Returns true if this element contains any ::scroll-button or
   // ::scroll-marker-group pseudos.
   bool HasScrollButtonOrMarkerGroupPseudos() const;
+  // Returns true if this element contains any pseudo-elements whose originating
+  // element must be included in the accessibility tree.
+  bool HasAXIncludedPseudos() const {
+    return RareData() && HasAXIncludedPseudosInternal();
+  }
   // Returns true if this element contains an ::interest-button pseudo.
   bool HasInterestButtonPseudo() const;
 
@@ -1780,6 +1794,10 @@ class CORE_EXPORT Element : public ContainerNode {
   // https://html.spec.whatwg.org/C/#reset-the-insertion-mode-appropriately
   virtual bool HasNonInBodyInsertionMode() const { return false; }
 
+  // 3.2.5.2.5 Phrasing content
+  // https://html.spec.whatwg.org/multipage/dom.html#phrasing-content
+  bool IsPhrasingContent() const;
+
   bool CanContainRangeEndPoint() const override { return true; }
 
   // Used for disabled form elements; if true, prevents mouse events from being
@@ -1876,6 +1894,9 @@ class CORE_EXPORT Element : public ContainerNode {
 
   ElementAnimations* GetElementAnimations() const;
   ElementAnimations& EnsureElementAnimations();
+  void SetPseudoElement(PseudoId,
+                        PseudoElement*,
+                        const AtomicString& pseudo_argument = g_null_atom);
   bool HasAnimations() const;
 
   void SynchronizeAttribute(const AtomicString& local_name) const {
@@ -2396,8 +2417,6 @@ class CORE_EXPORT Element : public ContainerNode {
   void AttachPseudoElement(PseudoId, AttachContext&);
   void DetachPseudoElement(PseudoId, bool performing_reattach);
 
-  void ProcessElementRenderBlocking(const AtomicString& id_or_name);
-
   virtual bool SupportsBaseAppearanceInternal(BaseAppearanceValue) const {
     return false;
   }
@@ -2718,6 +2737,7 @@ class CORE_EXPORT Element : public ContainerNode {
   virtual int DefaultTabIndex() const;
 
   bool WasLastFocusFromUserGestureInternal() const;
+  bool HasAXIncludedPseudosInternal() const;
 
   inline void UpdateCallbackSelectors(const ComputedStyle* old_style,
                                       const ComputedStyle* new_style);

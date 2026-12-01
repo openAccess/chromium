@@ -5,9 +5,11 @@
 #ifndef SERVICES_WEBNN_WEBNN_TEST_ENVIRONMENT_H_
 #define SERVICES_WEBNN_WEBNN_TEST_ENVIRONMENT_H_
 
+#include <memory>
+
 #include "base/functional/callback_helpers.h"
+#include "base/memory/weak_ptr.h"
 #include "base/test/task_environment.h"
-#include "gpu/command_buffer/service/scheduler.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "mojo/public/cpp/bindings/unique_receiver_set.h"
 #include "services/webnn/webnn_context_provider_impl.h"
@@ -20,6 +22,11 @@
 #if BUILDFLAG(IS_WIN)
 #include "services/webnn/host/execution_provider_initializer.h"
 #endif
+
+namespace gpu {
+class Scheduler;
+class SyncPointManager;
+}  // namespace gpu
 
 namespace webnn {
 
@@ -85,12 +92,11 @@ class WebNNTestEnvironment {
           WebNNContextProviderImpl::WebNNStatus::kWebNNEnabled,
       WebNNContextProviderImpl::LoseAllContextsCallback
           lose_all_contexts_callback = base::DoNothing(),
-      std::unique_ptr<base::test::TaskEnvironment> task_environment =
-          std::make_unique<base::test::TaskEnvironment>());
+      std::unique_ptr<base::test::TaskEnvironment> task_environment = nullptr);
 
   ~WebNNTestEnvironment();
 
-  void RunUntilIdle() { task_environment_->RunUntilIdle(); }
+  void RunUntilIdle();
 
   // Waits until all WebNNContextImpl instances have been fully destroyed
   // (destructor has run). Call after resetting context remotes to ensure
@@ -117,10 +123,13 @@ class WebNNTestEnvironment {
 
   FakeWebNNBrowserHostForTesting fake_webnn_browser_host_;
   std::unique_ptr<base::test::TaskEnvironment> task_environment_;
+  std::unique_ptr<gpu::SyncPointManager> sync_point_manager_;
+  std::unique_ptr<gpu::Scheduler> scheduler_;
   std::unique_ptr<WebNNContextProviderImpl> context_provider_;
   size_t pending_receiver_count_ = 0;
+  size_t initial_created_context_count_ = 0;
   size_t destroyed_context_count_ = 0;
-  base::RepeatingClosure destruction_callback_;
+  base::WeakPtrFactory<WebNNTestEnvironment> weak_factory_{this};
 };
 
 }  // namespace test

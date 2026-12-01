@@ -12,6 +12,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -27,6 +28,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -36,9 +38,12 @@ import android.app.Activity;
 import android.app.Application;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.util.SparseArray;
+import android.view.ContextThemeWrapper;
 import android.view.View;
 import android.view.ViewStructure;
 import android.view.autofill.AutofillManager;
@@ -72,10 +77,15 @@ import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
+import org.chromium.chrome.R;
+import org.chromium.chrome.browser.IntentHandler;
+import org.chromium.chrome.browser.SwipeRefreshHandler;
 import org.chromium.chrome.browser.content.WebContentsFactory;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.pdf.PdfUtils;
+import org.chromium.chrome.browser.price_tracking.PriceTrackingFeatures;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.rlz.RevenueStats;
 import org.chromium.chrome.browser.settings.SettingsInTab;
 import org.chromium.chrome.browser.settings.SettingsNavigationFactory;
 import org.chromium.chrome.browser.tab.Tab.LoadUrlResult;
@@ -91,16 +101,19 @@ import org.chromium.components.autofill.AutofillProviderUMA;
 import org.chromium.components.browser_ui.settings.SettingsNavigation;
 import org.chromium.components.browser_ui.site_settings.WebsitePreferenceBridge;
 import org.chromium.components.browser_ui.site_settings.WebsitePreferenceBridgeJni;
+import org.chromium.components.external_intents.RedirectHandler;
 import org.chromium.components.prefs.PrefChangeRegistrar;
 import org.chromium.components.prefs.PrefChangeRegistrarJni;
 import org.chromium.components.prefs.PrefService;
 import org.chromium.components.security_state.ConnectionSecurityLevel;
 import org.chromium.components.security_state.SecurityStateModel;
 import org.chromium.components.security_state.SecurityStateModelJni;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.components.tabs.DetachReason;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.components.user_prefs.UserPrefsJni;
 import org.chromium.content.browser.selection.SelectionPopupControllerImpl;
+import org.chromium.content_public.browser.AdditionalNavigationParams;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.content_public.browser.NavigationController;
 import org.chromium.content_public.browser.NavigationHandle;
@@ -126,6 +139,7 @@ public class TabUnitTest {
     @Mock private AutofillProvider mAutofillProvider;
     @Mock private Profile mProfile;
     @Mock private WindowAndroid mWindowAndroid;
+    @Mock private WindowAndroid mWindowWithoutActivity;
     @Mock private TabObserver mObserver;
     @Mock private NativePage mNativePage;
     @Mock private TabDelegateFactory mDelegateFactory;
@@ -270,25 +284,25 @@ public class TabUnitTest {
 
         long tokenHigh = 0x1234567890L;
         long tokenLow = 0xABCDEF;
-        Token token = new Token(tokenHigh, tokenLow);
-        checkTabGroupIdChange(token);
+        TabGroupId tabGroupId = TabGroupId.fromRawToken(new Token(tokenHigh, tokenLow));
+        checkTabGroupIdChange(tabGroupId);
 
         // Reverse field order so the token is unequal.
-        token = new Token(tokenLow, tokenHigh);
-        checkTabGroupIdChange(token);
+        tabGroupId = TabGroupId.fromRawToken(new Token(tokenLow, tokenHigh));
+        checkTabGroupIdChange(tabGroupId);
 
         checkTabGroupIdChange(null);
     }
 
-    private void checkTabGroupIdChange(@Nullable Token token) {
-        mTab.setTabGroupId(token);
+    private void checkTabGroupIdChange(@Nullable TabGroupId tabGroupId) {
+        mTab.setTabGroupId(tabGroupId);
 
-        verify(mObserver).onTabGroupIdChanged(mTab, token);
+        verify(mObserver).onTabGroupIdChanged(mTab, TabGroupId.toOptionalToken(tabGroupId));
 
         TabStateAttributes attributes =
                 TabStateAttributesRegistry.getAttributesFor(
                         mTab, TabStateAttributes.StoreKey.class);
-        assertThat(mTab.getTabGroupId(), equalTo(token));
+        assertThat(mTab.getTabGroupId(), equalTo(tabGroupId));
         assertThat(
                 attributes.getDirtinessState(), equalTo(TabStateAttributes.DirtinessState.DIRTY));
 
@@ -1395,10 +1409,11 @@ public class TabUnitTest {
 
         when(mWindowAndroid.isDestroyed()).thenReturn(true);
 
-        clearInvocations(mWebContents);
+        clearInvocations(mWebContents, mNativeMock);
         tab.stopOffscreenRendering();
         assertFalse(tab.isOffscreenRendering());
         verify(mWebContents).setTopLevelNativeWindow(null);
+        verify(mNativeMock).updateColorProviderSource(1);
     }
 
     @Test
@@ -1421,10 +1436,11 @@ public class TabUnitTest {
 
         when(mWindowAndroid.isDestroyed()).thenReturn(false);
 
-        clearInvocations(mWebContents);
+        clearInvocations(mWebContents, mNativeMock);
         tab.stopOffscreenRendering();
         assertFalse(tab.isOffscreenRendering());
         verify(mWebContents).setTopLevelNativeWindow(mWindowAndroid);
+        verify(mNativeMock).updateColorProviderSource(1);
     }
 
     @Test
@@ -1648,6 +1664,27 @@ public class TabUnitTest {
     }
 
     @Test
+    public void testShow_attachesSwipeRefreshHandler() {
+        setUpTabWithWebContents();
+
+        assertTrue(mTab.isHidden());
+        assertNull(SwipeRefreshHandler.get(mTab));
+
+        mTab.show(TabSelectionType.FROM_USER);
+
+        SwipeRefreshHandler swipeRefreshHandler = SwipeRefreshHandler.get(mTab);
+        assertNotNull(swipeRefreshHandler);
+        verify(mWebContents).setOverscrollRefreshHandler(swipeRefreshHandler);
+
+        mTab.hide(TabHidingType.CHANGED_TABS);
+        assertTrue(mTab.isHidden());
+
+        mTab.show(TabSelectionType.FROM_USER);
+        assertSame(swipeRefreshHandler, SwipeRefreshHandler.get(mTab));
+        verify(mWebContents).setOverscrollRefreshHandler(swipeRefreshHandler);
+    }
+
+    @Test
     @EnableFeatures(ChromeFeatureList.SKIP_DUPLICATE_ON_URL_UPDATED)
     @DisableFeatures(ChromeFeatureList.ANDROID_SETTINGS_URL)
     public void testDidFinishNavigationInPrimaryMainFrame_DoesNotFireRedundantOnUrlUpdated() {
@@ -1720,10 +1757,58 @@ public class TabUnitTest {
                 };
         mTab.getUserDataHost().setUserData(BeforeUnloadCallback.class, callback);
 
-        LoadUrlParams params = new LoadUrlParams("https://www.google.com");
+        LoadUrlParams params = spy(new LoadUrlParams("https://www.google.com"));
+        AdditionalNavigationParams additionalParams = mock(AdditionalNavigationParams.class);
+        params.setAdditionalNavigationParams(additionalParams);
         mTab.loadUrl(params);
 
         verify(mObserver, never()).onLoadUrl(any(), any(), any());
+        verify(additionalParams).destroy();
+
+        mTab.loadUrl(new LoadUrlParams("https://www.example.com"));
+        verify(params, times(1)).destroyAdditionalNavigationParams();
+    }
+
+    @Test
+    public void testLoadUrl_BeforeUnloadCallback_DestroyedWhilePending() {
+        BeforeUnloadCallback callback = (onProceed, onCancel) -> true;
+        mTab.getUserDataHost().setUserData(BeforeUnloadCallback.class, callback);
+
+        LoadUrlParams params = new LoadUrlParams("https://www.google.com");
+        AdditionalNavigationParams additionalParams = mock(AdditionalNavigationParams.class);
+        params.setAdditionalNavigationParams(additionalParams);
+        mTab.loadUrl(params);
+        verify(additionalParams, never()).destroy();
+
+        mTab.destroy();
+        verify(additionalParams).destroy();
+    }
+
+    @Test
+    public void testLoadUrl_NullWebContents_DestroysAdditionalNavigationParams() {
+        mTab.setNativePtrForTesting(1);
+        mTab.updateAttachment(mWindowAndroid, mDelegateFactory);
+        LoadUrlParams params = new LoadUrlParams("https://www.google.com");
+        AdditionalNavigationParams additionalParams = mock(AdditionalNavigationParams.class);
+        params.setAdditionalNavigationParams(additionalParams);
+
+        mTab.loadUrl(params);
+
+        verify(additionalParams).destroy();
+    }
+
+    @Test
+    public void testDestroy_DestroysPendingLoadAdditionalNavigationParams() {
+        mTab.setWebContentsForTesting(mWebContents);
+        LoadUrlParams params = new LoadUrlParams("https://www.google.com");
+        AdditionalNavigationParams additionalParams = mock(AdditionalNavigationParams.class);
+        params.setAdditionalNavigationParams(additionalParams);
+        mTab.discardAndAppendPendingNavigation(params, /* title= */ null);
+        mTab.setWebContentsForTesting(null);
+        verify(additionalParams, never()).destroy();
+
+        mTab.destroy();
+        verify(additionalParams).destroy();
     }
 
     @Test
@@ -2082,5 +2167,226 @@ public class TabUnitTest {
         assertTrue(params.getIsRendererInitiated());
         assertNotNull(params.getInitiatorOrigin());
         assertTrue(params.getInitiatorOrigin().isOpaque());
+    }
+
+    @Test
+    public void testInitialize_RestoredOpenerAppId() {
+        PriceTrackingFeatures.setPriceAnnotationsEnabledForTesting(false);
+        RevenueStats.setInstanceForTesting(mock(RevenueStats.class));
+
+        TabObserver observer = mock(TabObserver.class);
+        TabState tabStateEmpty = new TabState();
+        tabStateEmpty.contentsState = mock(WebContentsState.class);
+        tabStateEmpty.openerAppId = "";
+
+        TabImpl tabWithEmptyAppId = new TabImpl(TAB1_ID, mProfile, TabLaunchType.FROM_RESTORE);
+        tabWithEmptyAppId.updateWindowAndroid(null);
+        tabWithEmptyAppId.setNativePtrForTesting(1);
+        tabWithEmptyAppId.addObserver(observer);
+        tabWithEmptyAppId.initialize(
+                /* parent= */ null,
+                /* creationState= */ TabCreationState.FROZEN_ON_RESTORE,
+                /* loadUrlParams= */ null,
+                /* pendingTitle= */ null,
+                /* webContents= */ null,
+                mDelegateFactory,
+                /* initiallyHidden= */ true,
+                tabStateEmpty,
+                /* initializeRenderer= */ false,
+                /* isPinned= */ false);
+
+        assertNull(tabWithEmptyAppId.getUserDataHost().getUserData(TabAssociatedApp.class));
+        assertNull(TabAssociatedApp.getAppId(tabWithEmptyAppId));
+        verify(observer).onInitialized(tabWithEmptyAppId);
+
+        TabState tabStateWithAppId = new TabState();
+        tabStateWithAppId.contentsState = mock(WebContentsState.class);
+        tabStateWithAppId.openerAppId = "com.example.app";
+
+        TabImpl tabWithAppId = new TabImpl(TAB2_ID, mProfile, TabLaunchType.FROM_RESTORE);
+        tabWithAppId.updateWindowAndroid(null);
+        tabWithAppId.setNativePtrForTesting(2);
+        tabWithAppId.initialize(
+                /* parent= */ null,
+                /* creationState= */ TabCreationState.FROZEN_ON_RESTORE,
+                /* loadUrlParams= */ null,
+                /* pendingTitle= */ null,
+                /* webContents= */ null,
+                mDelegateFactory,
+                /* initiallyHidden= */ true,
+                tabStateWithAppId,
+                /* initializeRenderer= */ false,
+                /* isPinned= */ false);
+
+        assertNotNull(tabWithAppId.getUserDataHost().getUserData(TabAssociatedApp.class));
+        assertEquals("com.example.app", TabAssociatedApp.getAppId(tabWithAppId));
+    }
+
+    @Test
+    public void testSadTabRemovedOnPageLoadAfterReparenting() {
+        doReturn(new WeakReference<>(mActivity)).when(mWindowAndroid).getContext();
+        doReturn(mTabWebContentsDelegateAndroid)
+                .when(mDelegateFactory)
+                .createWebContentsDelegate(any(Tab.class));
+        when(mWebContents.getTopLevelNativeWindow()).thenReturn(mWindowAndroid);
+        mTab.setNativePtrForTesting(1);
+        mTab.setWebContentsForTesting(mWebContents);
+        mTab.updateAttachment(mWindowAndroid, mDelegateFactory);
+
+        Context themedContext =
+                new ContextThemeWrapper(mActivity, R.style.Theme_BrowserUI_DayNight);
+        SadTab.from(mTab).show(themedContext, () -> {}, () -> {});
+        assertTrue(SadTab.isShowing(mTab));
+
+        // Detach from the first window, as ReparentingTask#detach() does.
+        when(mWebContents.getTopLevelNativeWindow()).thenReturn(null);
+        mTab.updateAttachment(/* window= */ null, /* tabDelegateFactory= */ null);
+
+        // Attach to a new window.
+        WindowAndroid newWindow = mock(WindowAndroid.class);
+        Activity newActivity = Robolectric.buildActivity(Activity.class).get();
+        doReturn(new WeakReference<>(newActivity)).when(newWindow).getActivity();
+        doReturn(new WeakReference<>(newActivity)).when(newWindow).getContext();
+        doReturn(ObservableSuppliers.alwaysFalse()).when(newWindow).getOcclusionSupplier();
+        when(mWebContents.getTopLevelNativeWindow()).thenReturn(newWindow);
+        mTab.updateAttachment(newWindow, mDelegateFactory);
+
+        GURL url = new GURL("https://example.com/");
+        mTab.didStartPageLoad(url);
+        mTab.didFinishPageLoad(url);
+
+        assertFalse(SadTab.isShowing(mTab));
+    }
+
+    @Test
+    public void testRedirectHandlerTabHelperLazyInitOnInitialAboutNavigation() {
+        PriceTrackingFeatures.setPriceAnnotationsEnabledForTesting(false);
+        TabBrowserControlsConstraintsHelperJni.setInstanceForTesting(
+                mock(TabBrowserControlsConstraintsHelper.Natives.class));
+        mTab.updateWindowAndroid(null);
+        TabHelpers.initTabHelpers(mTab, null);
+
+        mTab.setWebContentsForTesting(mWebContents);
+        when(mWebContents.getNavigationController()).thenReturn(mNavigationController);
+
+        // (a) Handler starts null and stays null on non-about: or lastCommittedEntryIndex > 0
+        // navigations.
+        assertNull(RedirectHandlerTabHelper.getHandlerFor(mTab));
+
+        NavigationHandle httpNav = mock(NavigationHandle.class);
+        when(httpNav.getUrl()).thenReturn(new GURL("https://example.com"));
+        when(httpNav.isRendererInitiated()).thenReturn(true);
+        when(httpNav.isRedirect()).thenReturn(false);
+        when(mNavigationController.getLastCommittedEntryIndex()).thenReturn(0);
+
+        for (TabObserver observer : mTab.mObservers) {
+            observer.onDidFinishNavigationInPrimaryMainFrame(mTab, httpNav);
+        }
+        assertNull(RedirectHandlerTabHelper.getHandlerFor(mTab));
+
+        NavigationHandle lateAboutNav = mock(NavigationHandle.class);
+        when(lateAboutNav.getUrl()).thenReturn(new GURL("about:blank"));
+        when(lateAboutNav.isRendererInitiated()).thenReturn(true);
+        when(lateAboutNav.isRedirect()).thenReturn(false);
+        when(mNavigationController.getLastCommittedEntryIndex()).thenReturn(1);
+
+        for (TabObserver observer : mTab.mObservers) {
+            observer.onDidFinishNavigationInPrimaryMainFrame(mTab, lateAboutNav);
+        }
+        assertNull(RedirectHandlerTabHelper.getHandlerFor(mTab));
+
+        // (b) Initial renderer-initiated non-redirect about:blank with lastCommittedEntryIndex == 0
+        // lazily creates the handler.
+        NavigationHandle initialAboutNav = mock(NavigationHandle.class);
+        when(initialAboutNav.getUrl()).thenReturn(new GURL("about:blank"));
+        when(initialAboutNav.isRendererInitiated()).thenReturn(true);
+        when(initialAboutNav.isRedirect()).thenReturn(false);
+        when(initialAboutNav.pageTransition()).thenReturn(PageTransition.LINK);
+        when(initialAboutNav.hasUserGesture()).thenReturn(false);
+        when(mNavigationController.getLastCommittedEntryIndex()).thenReturn(0);
+
+        for (TabObserver observer : mTab.mObservers) {
+            observer.onDidFinishNavigationInPrimaryMainFrame(mTab, initialAboutNav);
+        }
+        RedirectHandler handler = RedirectHandlerTabHelper.getHandlerFor(mTab);
+        assertNotNull(handler);
+        assertTrue(handler.isOnNavigation());
+        RedirectHandler.InitialNavigationState initialNavState =
+                handler.getInitialNavigationState();
+        assertNotNull(initialNavState);
+        assertTrue(initialNavState.isRendererInitiated);
+        assertFalse(initialNavState.hasUserGesture);
+    }
+
+    @Test
+    public void testRedirectHandlerTabHelperUpdateIntentInTab() {
+        RedirectHandlerTabHelper.updateIntentInTab(
+                mTab, /* intent= */ null, /* isCustomTab= */ false);
+        assertNull(RedirectHandlerTabHelper.getHandlerFor(mTab));
+
+        RedirectHandlerTabHelper.updateIntentInTab(
+                mTab, new Intent(Intent.ACTION_MAIN), /* isCustomTab= */ false);
+        assertNull(RedirectHandlerTabHelper.getHandlerFor(mTab));
+
+        Intent viewIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"));
+        viewIntent.putExtra(IntentHandler.EXTRA_STARTED_TABBED_CHROME_TASK, true);
+        RedirectHandlerTabHelper.updateIntentInTab(mTab, viewIntent, /* isCustomTab= */ false);
+
+        RedirectHandler handler = RedirectHandlerTabHelper.getHandlerFor(mTab);
+        assertNotNull(handler);
+        assertTrue(handler.wasTaskStartedByExternalIntent());
+
+        RedirectHandlerTabHelper.updateIntentInTab(
+                mTab, /* intent= */ null, /* isCustomTab= */ false);
+        assertFalse(handler.wasTaskStartedByExternalIntent());
+    }
+
+    @Test
+    public void testReattachAfterDetachWithNullDelegateFactoryNotifiesObservers() {
+        doReturn(new WeakReference<>(mActivity)).when(mWindowAndroid).getContext();
+        setUpTabWithWebContents();
+        assertFalse(mTab.isDetachedFromActivity());
+        clearInvocations(mObserver);
+
+        // Detach (as ReparentingTask#detach() does).
+        clearInvocations(mNativeMock);
+        when(mWebContents.getTopLevelNativeWindow()).thenReturn(null);
+        mTab.updateAttachment(/* window= */ null, /* tabDelegateFactory= */ null);
+        assertTrue(mTab.isDetachedFromActivity());
+        verify(mObserver).onActivityAttachmentChanged(mTab, /* window= */ null);
+        verify(mNativeMock).updateColorProviderSource(1);
+
+        // Re-attach to the same window with a null TabDelegateFactory (as
+        // ReparentingTask#finishAsNoOp() does when starting the new activity fails).
+        clearInvocations(mNativeMock);
+        when(mWebContents.getTopLevelNativeWindow()).thenReturn(mWindowAndroid);
+        mTab.updateAttachment(mWindowAndroid, /* tabDelegateFactory= */ null);
+        assertFalse(mTab.isDetachedFromActivity());
+        verify(mObserver).onActivityAttachmentChanged(mTab, mWindowAndroid);
+        verify(mNativeMock).updateColorProviderSource(1);
+    }
+
+    @Test
+    public void testAttachWithNullDelegateFactoryWithoutRegainingActivityDoesNotNotify() {
+        doReturn(new WeakReference<>(mActivity)).when(mWindowAndroid).getContext();
+        setUpTabWithWebContents();
+        clearInvocations(mObserver);
+
+        // A window-only swap on an attached tab.
+        mTab.updateAttachment(mWindowAndroid, /* tabDelegateFactory= */ null);
+
+        // A detached tab given a window that has no activity stays detached.
+        when(mWebContents.getTopLevelNativeWindow()).thenReturn(null);
+        mTab.updateAttachment(/* window= */ null, /* tabDelegateFactory= */ null);
+        doReturn(new WeakReference<>(ContextUtils.getApplicationContext()))
+                .when(mWindowWithoutActivity)
+                .getContext();
+        doReturn(ObservableSuppliers.alwaysFalse())
+                .when(mWindowWithoutActivity)
+                .getOcclusionSupplier();
+        mTab.updateAttachment(mWindowWithoutActivity, /* tabDelegateFactory= */ null);
+        assertTrue(mTab.isDetachedFromActivity());
+
+        verify(mObserver, never()).onActivityAttachmentChanged(eq(mTab), notNull());
     }
 }

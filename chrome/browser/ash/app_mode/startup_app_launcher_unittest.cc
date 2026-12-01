@@ -13,6 +13,7 @@
 
 #include "ash/constants/chrome_switches.h"
 #include "ash/test/ash_test_helper.h"
+#include "base/auto_reset.h"
 #include "base/check.h"
 #include "base/command_line.h"
 #include "base/files/file_path.h"
@@ -46,6 +47,7 @@
 #include "chrome/browser/extensions/install_tracker_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/apps/chrome_app_delegate.h"
+#include "chrome/test/base/testing_browser_process.h"
 #include "chromeos/ash/components/policy/device_local_account/device_local_account_type.h"
 #include "chromeos/ash/components/settings/cros_settings_names.h"
 #include "components/account_id/account_id.h"
@@ -535,9 +537,10 @@ class StartupAppLauncherNoCreateTest
 
   // testing::Test:
   void SetUp() override {
-    ash_test_helper_.SetUp();
+    ash_test_helper_.SetUp(
+        {.users = AshTestHelper::InitParams::DefaultUsers(),
+         .local_state = TestingBrowserProcess::GetGlobal()->local_state()});
 
-    UserImageManagerImpl::SkipDefaultUserImageDownloadForTesting();
     command_line_.GetProcessCommandLine()->AppendSwitch(
         ash::chrome_switches::kForceAppMode);
     command_line_.GetProcessCommandLine()->AppendSwitch(
@@ -688,6 +691,8 @@ class StartupAppLauncherNoCreateTest
 
   std::unique_ptr<extensions::ExternalProviderImpl> primary_app_provider_;
   std::unique_ptr<extensions::ExternalProviderImpl> secondary_apps_provider_;
+  base::AutoReset<bool> skip_default_user_image_download_ =
+      UserImageManagerImpl::SkipDefaultUserImageDownloadForTesting();
 };
 
 // Tests that extension download backoff is reduced during Chrome app Kiosk

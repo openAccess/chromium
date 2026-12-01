@@ -39,9 +39,9 @@
 #include "chrome/browser/glic/public/features.h"
 #include "chrome/browser/glic/public/glic_enabling.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
-#include "chrome/browser/glic/public/glic_keyed_service_factory.h"
 #include "chrome/browser/glic/public/glic_provider_metrics.h"
 #include "chrome/browser/glic/public/glic_side_panel_coordinator.h"
+#include "chrome/browser/glic/service/glic_actuation_locality_tracker.h"
 #include "chrome/browser/glic/service/glic_instance_helper.h"
 #include "chrome/browser/glic/service/glic_instance_impl.h"
 #include "chrome/browser/glic/service/glic_invoke_preparation.h"
@@ -151,11 +151,16 @@ GlicInstanceCoordinatorImpl::GlicInstanceCoordinatorImpl(
       this, profile_, enabling);
   onboarding_tracker_ =
       std::make_unique<GlicOnboardingTracker>(profile_, enabling);
-  wayfinding_controller_ = std::make_unique<GlicWayfindingController>(
-      profile_->GetPrefs(),
-      /*was_opened_before=*/!profile_->GetPrefs()
-          ->GetTime(prefs::kGlicLastInvokedTime)
-          .is_null());
+  // Wayfinding is desktop only.
+#if !BUILDFLAG(IS_ANDROID)
+  if (base::FeatureList::IsEnabled(features::kGlicAskGeminiWayfinding)) {
+    wayfinding_controller_ = std::make_unique<GlicWayfindingController>(
+        profile_->GetPrefs(),
+        /*was_opened_before=*/!profile_->GetPrefs()
+            ->GetTime(prefs::kGlicLastInvokedTime)
+            .is_null());
+  }
+#endif  // !BUILDFLAG(IS_ANDROID)
   metrics_.StartPeriodicMetricsRecording();
 }
 
@@ -290,6 +295,37 @@ void GlicInstanceCoordinatorImpl::OnFreOptInShown(ukm::SourceId source_id) {
   }
 }
 
+void GlicInstanceCoordinatorImpl::OnUserLeftPanel(
+    BrowserWindowInterface& window) {
+  if (!wayfinding_controller_) {
+    return;
+  }
+  // Glic may be reshown on the newly active tab, e.g. one it was already open
+  // in or one opened from a link in the panel, so check after that happens.
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&GlicInstanceCoordinatorImpl::MaybeReportUserLeftPanel,
+                     weak_ptr_factory_.GetWeakPtr(), window.GetWeakPtr()));
+}
+
+void GlicInstanceCoordinatorImpl::MaybeReportUserLeftPanel(
+    base::WeakPtr<BrowserWindowInterface> window) {
+  // Only posted when the controller exists, which is for the whole lifetime of
+  // `this`.
+  CHECK(wayfinding_controller_);
+  if (!window) {
+    return;
+  }
+  TabListInterface* tab_list = TabListInterface::From(window.get());
+  tabs::TabInterface* tab = tab_list ? tab_list->GetActiveTab() : nullptr;
+  if (!tab || GlicSidePanelCoordinator::IsShowing(tab)) {
+    return;
+  }
+  // Resolved now, not at construction, so the provider is known.
+  wayfinding_controller_->OnUserLeftPanel(GlicMetricReporter(profile_),
+                                          *window);
+}
+
 void GlicInstanceCoordinatorImpl::OnPrimaryAccountChanged(
     const signin::PrimaryAccountChangeEvent& event_details) {
   if (event_details.GetEventTypeFor(signin::ConsentLevel::kSignin) ==
@@ -397,6 +433,11 @@ bool GlicInstanceCoordinatorImpl::IsConversationPresent(
   return !!GetInstanceImplForConversationId(conversation_id);
 }
 
+bool GlicInstanceCoordinatorImpl::HasActiveActuationTab(
+    const std::string& conversation_id) const {
+  return FindActiveGeminiActuationTab(profile_, conversation_id) != nullptr;
+}
+
 bool GlicInstanceCoordinatorImpl::IsConversationPanelShowingForTab(
     const std::string& conversation_id,
     const tabs::TabInterface* tab) const {
@@ -411,6 +452,37 @@ bool GlicInstanceCoordinatorImpl::IsConversationPanelShowingForTab(
 GlicInstanceCoordinator::ActivateTabResult
 GlicInstanceCoordinatorImpl::ActivateTabWithConversation(
     const std::string& conversation_id) {
+  if (IsAnyBrowserLockedFullscreen()) {
+    return GlicInstanceCoordinator::ActivateTabResult::kLockedFullscreen;
+  }
+
+  if (conversation_id.empty()) {
+    return GlicInstanceCoordinator::ActivateTabResult::kConversationNotFound;
+  }
+
+  auto activate_tab_in_window = [](tabs::TabInterface* tab) {
+    BrowserWindowInterface* target_browser = tab->GetBrowserWindowInterface();
+    if (!target_browser) {
+      return GlicInstanceCoordinator::ActivateTabResult::kTabNotInWindow;
+    }
+    auto* tab_list = TabListInterface::From(target_browser);
+    if (!tab_list || !target_browser->GetWindow()) {
+      return GlicInstanceCoordinator::ActivateTabResult::kTabNotInWindow;
+    }
+    tab_list->ActivateTab(tab->GetHandle());
+    target_browser->GetWindow()->Activate();
+    return GlicInstanceCoordinator::ActivateTabResult::kSuccess;
+  };
+
+  // Resolve the live target tab of an active Gemini `ActorTask` directly first
+  // so tab activation succeeds even when Glic is closed and no
+  // `GlicInstanceImpl` exists for `conversation_id`.
+  if (tabs::TabInterface* actor_tab =
+          FindActiveGeminiActuationTab(profile_, conversation_id)) {
+    metrics_.RecordActivateTabCandidateTabCount(1);
+    return activate_tab_in_window(actor_tab);
+  }
+
   GlicInstanceImpl* instance =
       GetInstanceImplForConversationId(conversation_id);
   if (!instance) {
@@ -436,18 +508,7 @@ GlicInstanceCoordinatorImpl::ActivateTabWithConversation(
   }
 
   tabs::TabInterface* target_tab = GetMostRecentlyActiveTab(target_tabs);
-
-  BrowserWindowInterface* target_browser =
-      target_tab->GetBrowserWindowInterface();
-  if (!target_browser) {
-    return GlicInstanceCoordinator::ActivateTabResult::kTabNotInWindow;
-  }
-
-  auto* tab_list = TabListInterface::From(target_browser);
-  tab_list->ActivateTab(target_tab->GetHandle());
-  target_browser->GetWindow()->Activate();
-
-  return GlicInstanceCoordinator::ActivateTabResult::kSuccess;
+  return activate_tab_in_window(target_tab);
 }
 
 GlicInstance* GlicInstanceCoordinatorImpl::GetInstanceForConversationId(
@@ -472,6 +533,12 @@ GlicInstance* GlicInstanceCoordinatorImpl::GetInstanceForTab(
 
 GlicInstance* GlicInstanceCoordinatorImpl::ShowInstanceForTabGroup(
     tab_groups::TabGroupId group_id) {
+  // TODO(b/585281380): Route tab group invocations through Invoke() and remove
+  // ShowInstanceForTabGroup() from GlicInstanceCoordinator.
+  if (IsAnyBrowserLockedFullscreen()) {
+    return nullptr;
+  }
+
   GlicInstanceImpl* existing_instance = GetInstanceImplForTabGroup(group_id);
 
   if (existing_instance) {
@@ -500,7 +567,7 @@ GlicInstance* GlicInstanceCoordinatorImpl::GetInstanceWithGlicWebContents(
 
 bool GlicInstanceCoordinatorImpl::MaybeInvoke(BrowserWindowInterface* bwi,
                                               mojom::InvocationSource source) {
-  if (!bwi && GlicEnabling::IsLiveAndFloatyEnabledByFlags()) {
+  if (!bwi && GlicEnabling::IsLiveAndFloatyEnabledForProfile(profile_)) {
     return false;
   }
   BrowserWindowInterface* target_bwi =
@@ -528,6 +595,10 @@ void GlicInstanceCoordinatorImpl::Show(BrowserWindowInterface* browser,
                                        mojom::InvocationSource source) {
   CHECK(GlicEnabling::ShouldShowGlicButton(profile_));
 
+  if (IsAnyBrowserLockedFullscreen()) {
+    return;
+  }
+
   // TODO(b/542727532): Follow up on whether MaybeInvoke is still needed and
   // remove if possible.
   if (MaybeInvoke(browser, source)) {
@@ -537,7 +608,7 @@ void GlicInstanceCoordinatorImpl::Show(BrowserWindowInterface* browser,
   service()->enabling().MaybeRecordRecoveryOnInteraction();
 
   if (!browser) {
-    if (!GlicEnabling::IsLiveAndFloatyEnabledByFlags()) {
+    if (!GlicEnabling::IsLiveAndFloatyEnabledForProfile(profile_)) {
 #if !BUILDFLAG(IS_ANDROID)
       browser = chrome::OpenEmptyWindow(profile_);
 #endif
@@ -584,7 +655,7 @@ std::optional<GlicInstanceCoordinatorImpl::ToggleCloseTarget>
 GlicInstanceCoordinatorImpl::FindCloseTargetForToggle(
     BrowserWindowInterface* browser) const {
   if (!browser) {
-    if (!GlicEnabling::IsLiveAndFloatyEnabledByFlags()) {
+    if (!GlicEnabling::IsLiveAndFloatyEnabledForProfile(profile_)) {
       return std::nullopt;
     }
     GlicInstanceImpl* instance = GetInstanceWithFloaty();
@@ -678,6 +749,23 @@ void GlicInstanceCoordinatorImpl::Shutdown() {
   hotkey_manager_.reset();
 }
 
+void GlicInstanceCoordinatorImpl::CloseAllForLockedFullscreen() {
+  std::vector<base::WeakPtr<GlicInstanceImpl>> instances;
+  instances.reserve(instances_.size());
+  for (auto& [id, instance] : instances_) {
+    instances.push_back(instance->GetWeakPtr());
+  }
+  for (const auto& instance : instances) {
+    if (!instance) {
+      continue;
+    }
+    CancelInvoke(instance.get());
+    instance->CancelTask();
+    instance->CloseAllEmbedders({.suppress_animations = true});
+    instance->Hibernate();
+  }
+}
+
 void GlicInstanceCoordinatorImpl::RemoveAllInstances(
     InstanceRemovalReason reason) {
   while (!instances_.empty()) {
@@ -685,14 +773,14 @@ void GlicInstanceCoordinatorImpl::RemoveAllInstances(
   }
 }
 
-base::WeakPtr<GlicInstance> GlicInstanceCoordinatorImpl::Invoke(
+GlicInvocationHandle GlicInstanceCoordinatorImpl::Invoke(
     GlicInvokeOptions options) {
   return InvokeInternal(std::nullopt, std::move(options),
                         GlicInvokeWithAutoSubmitOptions(),
                         GlicInvokeEntryPath::kInvoke);
 }
 
-base::WeakPtr<GlicInstance> GlicInstanceCoordinatorImpl::InvokeWithAutoSubmit(
+GlicInvocationHandle GlicInstanceCoordinatorImpl::InvokeWithAutoSubmit(
     InvokeWithAutoSubmitPasskey auto_submit_passkey,
     GlicInvokeOptions options) {
   return InvokeInternal(auto_submit_passkey, std::move(options),
@@ -700,7 +788,7 @@ base::WeakPtr<GlicInstance> GlicInstanceCoordinatorImpl::InvokeWithAutoSubmit(
                         GlicInvokeEntryPath::kInvokeWithAutoSubmit);
 }
 
-base::WeakPtr<GlicInstance> GlicInstanceCoordinatorImpl::InvokeWithAutoSubmit(
+GlicInvocationHandle GlicInstanceCoordinatorImpl::InvokeWithAutoSubmit(
     InvokeWithAutoSubmitPasskey auto_submit_passkey,
     GlicInvokeOptions options,
     GlicInvokeWithAutoSubmitOptions auto_submit_options) {
@@ -709,7 +797,7 @@ base::WeakPtr<GlicInstance> GlicInstanceCoordinatorImpl::InvokeWithAutoSubmit(
                         GlicInvokeEntryPath::kInvokeWithAutoSubmit);
 }
 
-base::WeakPtr<GlicInstanceImpl> GlicInstanceCoordinatorImpl::InvokeInternal(
+GlicInvocationHandle GlicInstanceCoordinatorImpl::InvokeInternal(
     std::optional<InvokeWithAutoSubmitPasskey> auto_submit_passkey,
     GlicInvokeOptions options,
     GlicInvokeWithAutoSubmitOptions auto_submit_options,
@@ -749,6 +837,12 @@ base::WeakPtr<GlicInstanceImpl> GlicInstanceCoordinatorImpl::InvokeInternal(
       notify_error(GlicInvokeError::kProfileNotEnabled);
       return nullptr;
     }
+  }
+
+  if (IsAnyBrowserLockedFullscreen()) {
+    metrics->RecordError(GlicInvokeError::kLockedFullscreen);
+    notify_error(GlicInvokeError::kLockedFullscreen);
+    return nullptr;
   }
 
   // Validate against the requested surface, before it gets resolved and
@@ -870,7 +964,8 @@ base::WeakPtr<GlicInstanceImpl> GlicInstanceCoordinatorImpl::InvokeInternal(
 
   // Leave the conversation in the floaty instead of pulling it into the
   // targeted tab's side panel.
-  if (*keep_in_floaty && tab) {
+  if (*keep_in_floaty && tab &&
+      GlicEnabling::IsLiveAndFloatyEnabledForProfile(profile_)) {
     // A `DefaultConversation` only resolves to a floating instance when the tab
     // is already bound to it. An explicitly targeted one may still need to
     // adopt the tab.
@@ -914,11 +1009,6 @@ base::WeakPtr<GlicInstanceImpl> GlicInstanceCoordinatorImpl::InvokeInternal(
       profile_, instance->GetSharingManagerInternal(), target_for_pinning,
       auto_submit_passkey.has_value(), options);
 
-  // Route eligible profiles to Android native FRE.
-  if (CanUseNativeFre(options, profile_)) {
-    options.fre_override = mojom::FreOverride::kNativeFre;
-  }
-
   // Only invocations that send an invoke message to the web client conflict
   // with each other. Invocations that merely show the UI can safely run
   // simultaneously with any other invocation on the same instance. The toggle
@@ -944,16 +1034,30 @@ base::WeakPtr<GlicInstanceImpl> GlicInstanceCoordinatorImpl::InvokeInternal(
     }
   }
 
+  // Route eligible profiles to Android native FRE. Keep after the rejections
+  // above: this logs, and can activate the Finch study.
+  const NativeFreSelectionOutcome fre_selection =
+      GetNativeFreSelectionOutcome(options, profile_);
+  metrics_.RecordNativeFreSelectionOutcome(fre_selection);
+  if (fre_selection == NativeFreSelectionOutcome::kNative) {
+    options.fre_override = mojom::FreOverride::kNativeFre;
+  }
+
   auto handler = std::make_unique<GlicInvokeHandler>(
       *instance, resolved_target, std::move(options),
       std::move(auto_submit_options), auto_submit_passkey, std::move(metrics),
       base::BindOnce(&GlicInstanceCoordinatorImpl::OnInvokeHandlerComplete,
                      base::Unretained(this)));
   GlicInvokeHandler* handler_ptr = handler.get();
+  base::WeakPtr<GlicInstance> weak_instance = instance->GetWeakPtr();
+  base::RepeatingClosure cancel_closure =
+      base::BindRepeating(&GlicInvokeHandler::Cancel, handler_ptr->GetWeakPtr(),
+                          GlicInvokeError::kCancelled);
   invoke_handlers_.emplace(instance, std::move(handler));
   handler_ptr->Invoke();
 
-  return instance->GetWeakPtr();
+  return GlicInvocationHandle(std::move(weak_instance),
+                              std::move(cancel_closure));
 }
 
 GlicInvokeHandler* GlicInstanceCoordinatorImpl::FindClientInvokeHandler(
@@ -986,6 +1090,7 @@ void GlicInstanceCoordinatorImpl::OnInvokeHandlerComplete(
   // This destroys `handler`, which is what the completion callback contract
   // requires.
   RemoveInvokeHandler(instance, handler);
+  invoke_finished_callback_list_.Notify();
 }
 
 void GlicInstanceCoordinatorImpl::CloseAndShutdownInstanceWithFrame(
@@ -993,7 +1098,10 @@ void GlicInstanceCoordinatorImpl::CloseAndShutdownInstanceWithFrame(
   for (auto& [id, instance] : instances_) {
     if (instance &&
         instance->host().IsWebContentPresentAndMatches(render_frame_host)) {
+      // Shutdown() destroys the WebContents that owns `render_frame_host`, so
+      // it must not be used after this point.
       instance->Shutdown();
+      return;
     }
   }
 }
@@ -1031,6 +1139,12 @@ base::CallbackListSubscription
 GlicInstanceCoordinatorImpl::AddGlobalShowHideCallback(
     base::RepeatingClosure callback) {
   return global_show_hide_callback_list_.Add(std::move(callback));
+}
+
+base::CallbackListSubscription
+GlicInstanceCoordinatorImpl::AddInvokeFinishedCallback(
+    base::RepeatingClosure callback) {
+  return invoke_finished_callback_list_.Add(std::move(callback));
 }
 
 base::CallbackListSubscription
@@ -1155,7 +1269,7 @@ size_t GlicInstanceCoordinatorImpl::ComputeTargetMaxAwakeInstancesLimit()
   CHECK(base::FeatureList::IsEnabled(kGlicMaxAwakeInstances));
   const size_t baseline_limit =
       static_cast<size_t>(std::max(1, kGlicMaxAwakeInstancesLimit.Get()));
-  if (!base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+  if (!base::ShouldUseStatefulMemoryPressure(kMemoryConsumerName)) {
     return baseline_limit;
   }
 
@@ -1246,7 +1360,6 @@ GlicInstanceCoordinatorImpl::CreateInstanceImpl(std::optional<InstanceId> id) {
       id ? *id : InstanceId::Create(coordinator_uid_, next_instance_index_++);
   return std::make_unique<GlicInstanceImpl>(
       profile_, instance_id, weak_ptr_factory_.GetWeakPtr(),
-      GlicKeyedServiceFactory::GetGlicKeyedService(profile_)->metrics(),
       contextual_cueing_service_);
 }
 
@@ -1288,13 +1401,14 @@ void GlicInstanceCoordinatorImpl::InvokeAndLogToggle(
   if (ShouldUseTrustFirstInlineFre(profile_)) {
     invoke_options.fre_override = mojom::FreOverride::kTrustFirstInline;
   }
-  auto weak_instance = InvokeInternal(std::nullopt, std::move(invoke_options),
-                                      GlicInvokeWithAutoSubmitOptions(),
-                                      GlicInvokeEntryPath::kToggle,
-                                      std::move(invocation_tracker));
-  if (weak_instance) {
-    weak_instance->instance_metrics().OnToggle(source, key,
-                                               /*is_showing=*/false);
+  GlicInvocationHandle handle = InvokeInternal(
+      std::nullopt, std::move(invoke_options),
+      GlicInvokeWithAutoSubmitOptions(), GlicInvokeEntryPath::kToggle,
+      std::move(invocation_tracker));
+  if (auto* instance =
+          static_cast<GlicInstanceImpl*>(handle.instance().get())) {
+    instance->instance_metrics().OnToggle(source, key,
+                                          /*is_showing=*/false);
   }
 }
 
@@ -1639,7 +1753,7 @@ void GlicInstanceCoordinatorImpl::OnUpdateMemoryLimit() {
   web_contents_warming_pool_->OnUpdateMemoryLimit(memory_limit());
 
   if (!base::FeatureList::IsEnabled(kGlicMaxAwakeInstances) ||
-      !base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+      !base::ShouldUseStatefulMemoryPressure(kMemoryConsumerName)) {
     return;
   }
 
@@ -1652,7 +1766,7 @@ void GlicInstanceCoordinatorImpl::OnReleaseMemory() {
   web_contents_warming_pool_->OnReleaseMemory();
 
   if (!base::FeatureList::IsEnabled(kGlicMaxAwakeInstances) ||
-      !base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+      !base::ShouldUseStatefulMemoryPressure(kMemoryConsumerName)) {
     if (memory_limit() <= base::kCriticalMemoryPressureThreshold) {
       TrimAwakeInstancesTo(0u);
     }

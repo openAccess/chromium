@@ -514,13 +514,14 @@ TEST(TransportSessionRegistryImplTest,
       registry.CreateSession("session_2", InitIngressSource::kUnspecified);
   ASSERT_NE(session2, nullptr);
 
-  // Advance 25 minutes and record activity on `session_2` via `OnMessage()`,
-  // then advance another 10 minutes: `session_1` has been idle for 45m (>= 30m
-  // default TTL), while `session_2` is 35m past `start_time()` (>= 30m TTL) but
-  // only 10m past its `OnMessage()` activity (< 30m TTL). Creating `session_3`
-  // evicts `session_1` and succeeds despite `max_concurrent_sessions` == 2.
+  // Advance 25 minutes and record activity on `session_2` via
+  // `OnWakeMessage()`, then advance another 10 minutes: `session_1` has been
+  // idle for 45m (>= 30m default TTL), while `session_2` is 35m past
+  // `start_time()` (>= 30m TTL) but only 10m past its `OnWakeMessage()`
+  // activity (< 30m TTL). Creating `session_3` evicts `session_1` and succeeds
+  // despite `max_concurrent_sessions` == 2.
   task_environment.FastForwardBy(base::Minutes(25));
-  session2->OnMessage(PayloadType::kControl, "");
+  session2->OnWakeMessage(PayloadType::kControl, "");
   task_environment.FastForwardBy(base::Minutes(10));
   EXPECT_NE(
       registry.CreateSession("session_3", InitIngressSource::kUnspecified),
@@ -563,6 +564,43 @@ TEST(TransportSessionRegistryImplTest, RejectsEmptyOrOversizedSessionId) {
           std::string(TransportSessionRegistryImpl::kMaxSessionIdLength, 'a'),
           InitIngressSource::kUnspecified),
       nullptr);
+}
+
+TEST(TransportSessionRegistryImplTest, CanCreateSessionValidatesIdAndLimit) {
+  MockTransportChannel channel;
+  TransportSessionRegistryImpl registry(channel.GetWeakPtr(),
+                                        /*max_concurrent_sessions=*/1);
+
+  EXPECT_FALSE(registry.CanCreateSession(""));
+  EXPECT_FALSE(registry.CanCreateSession(
+      std::string(TransportSessionRegistryImpl::kMaxSessionIdLength + 1, 'a')));
+  EXPECT_TRUE(registry.CanCreateSession("session_1"));
+
+  TransportSessionImpl* session1 =
+      registry.CreateSession("session_1", InitIngressSource::kUnspecified);
+  ASSERT_NE(session1, nullptr);
+
+  // Duplicate session ID is rejected.
+  EXPECT_FALSE(registry.CanCreateSession("session_1"));
+  // Capacity reached is rejected.
+  EXPECT_FALSE(registry.CanCreateSession("session_2"));
+}
+
+TEST(TransportSessionRegistryImplTest,
+     CreateSessionWithLocalChromeIngestSeedsSequenceOne) {
+  MockTransportChannel channel;
+  TransportSessionRegistryImpl registry(channel.GetWeakPtr());
+
+  TransportSessionImpl* session = registry.CreateSession(
+      "session_graduated", InitIngressSource::kLocalChromeIngest);
+  ASSERT_NE(session, nullptr);
+  EXPECT_EQ(session->client_sequence_number(), 1);
+
+  // Normal sessions start at sequence 0.
+  TransportSessionImpl* normal_session =
+      registry.CreateSession("session_normal", InitIngressSource::kUnspecified);
+  ASSERT_NE(normal_session, nullptr);
+  EXPECT_EQ(normal_session->client_sequence_number(), 0);
 }
 
 }  // namespace

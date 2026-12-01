@@ -41,6 +41,7 @@ source_set("searchbox") {
     "//chrome/browser/autocomplete:aim_eligibility_service",
     "//chrome/browser/contextual_search",
     "//chrome/browser/omnibox",
+    "//chrome/browser/page_load_metrics",
     "//chrome/browser/preloading/search_preload",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/safe_browsing",
@@ -166,6 +167,7 @@ if (!is_android) {
       ":searchbox_test_utils",
       "//chrome/browser/contextual_search",
       "//chrome/browser/contextual_tasks",
+      "//chrome/browser/page_load_metrics",
       "//chrome/browser/preloading",
       "//chrome/browser/preloading/prefetch:browser_tests",
       "//chrome/browser/preloading/prefetch/search_prefetch",
@@ -366,6 +368,7 @@ if (enable_webui_ntp && !is_android) {
       "//third_party/blink/public/common:headers",
       "//ui/accessibility",
       "//ui/base",
+      "//ui/base:ozone_buildflags",
       "//ui/base/clipboard",
       "//ui/base/emoji",
       "//ui/events:test_support",
@@ -383,8 +386,10 @@ if (enable_webui_ntp && !is_android) {
       ]
     }
     if (is_mac) {
-      deps +=
-          [ "//chrome/browser/ui/views/omnibox:native_widget_mac_test_util" ]
+      deps += [
+        "//chrome/browser/ui/views/frame:immersive_mode_controller_mac",
+        "//chrome/browser/ui/views/omnibox:native_widget_mac_test_util",
+      ]
     }
     if (enable_dice_support && !is_mac) {
       deps += [
@@ -396,9 +401,13 @@ if (enable_webui_ntp && !is_android) {
     }
     if (use_aura) {
       deps += [
+        "//chrome/test/base:drag_and_drop_test_utils",
         "//ui/aura",
         "//ui/aura:test_support",
       ]
+    }
+    if (use_ozone) {
+      deps += [ "//ui/ozone" ]
     }
   }
 }

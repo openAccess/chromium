@@ -105,7 +105,6 @@ import org.chromium.chrome.browser.tabmodel.TabModelSelectorTabObserver;
 import org.chromium.chrome.browser.tabstrip.StripVisibilityState;
 import org.chromium.chrome.browser.tabstrip.TabStripSceneLayerHolder;
 import org.chromium.chrome.browser.tabwindow.TabWindowManager;
-import org.chromium.chrome.browser.tasks.tab_management.TabGroupHoverCardPresenter;
 import org.chromium.chrome.browser.tasks.tab_management.TabGroupHoverCardView;
 import org.chromium.chrome.browser.tasks.tab_management.TabGroupListBottomSheetCoordinator;
 import org.chromium.chrome.browser.tasks.tab_management.TabHoverCardView;
@@ -808,10 +807,9 @@ public class StripLayoutHelperManager
         tabGroupHoverCardViewStub.setOnInflateListener(
                 (viewStub, view) -> {
                     var hoverCardView = (TabGroupHoverCardView) view;
-                    var hoverCardPresenter =
-                            new TabGroupHoverCardPresenter(assumeNonNull(mTabModelSelector));
-                    mNormalHelper.setTabGroupHoverCardView(hoverCardView, hoverCardPresenter);
-                    mIncognitoHelper.setTabGroupHoverCardView(hoverCardView, hoverCardPresenter);
+                    hoverCardView.initialize(assumeNonNull(mTabModelSelector));
+                    mNormalHelper.setTabGroupHoverCardView(hoverCardView);
+                    mIncognitoHelper.setTabGroupHoverCardView(hoverCardView);
                 });
 
         if (tabModelStartupInfoSupplier != null) {
@@ -1608,7 +1606,7 @@ public class StripLayoutHelperManager
                             @TabLaunchType int launchType,
                             @TabCreationState int creationState,
                             boolean markedForSelection) {
-                        updateTitleForTab(tab);
+                        updateTitleForTab(tab, /* titleOnly= */ false);
                         if (launchType == TabLaunchType.FROM_CHROME_UI) {
                             Long interactionStartTimeMs =
                                     mNtbWebUiCoordinator != null
@@ -1845,13 +1843,13 @@ public class StripLayoutHelperManager
 
                     @Override
                     public void onTitleUpdated(Tab tab) {
-                        updateTitleForTab(tab);
+                        updateTitleForTab(tab, /* titleOnly= */ true);
                     }
 
                     @Override
                     public void onFaviconUpdated(
                             Tab tab, @Nullable Bitmap icon, @Nullable GURL iconUrl) {
-                        updateTitleForTab(tab);
+                        updateFaviconForTab(tab);
                     }
 
                     @Override
@@ -1903,12 +1901,23 @@ public class StripLayoutHelperManager
         onSizeChanged(mWidth, mHeight, mLastVisibleViewportOffsetY, mOrientation);
     }
 
-    private void updateTitleForTab(Tab tab) {
+    private void updateTitleForTab(Tab tab, boolean titleOnly) {
         LayerTitleCache layerCache = mLayerTitleCacheSupplier.get();
         if (layerCache == null) return;
 
-        String title = layerCache.getUpdatedTitle(tab, mDefaultTitle);
+        String title =
+                titleOnly
+                        ? layerCache.getUpdatedTitleOnly(tab, mDefaultTitle)
+                        : layerCache.getUpdatedTitle(tab, mDefaultTitle);
         getStripLayoutHelper(tab.isIncognito()).tabTitleChanged(tab.getId(), title);
+        mUpdateHost.requestUpdate();
+    }
+
+    private void updateFaviconForTab(Tab tab) {
+        LayerTitleCache layerCache = mLayerTitleCacheSupplier.get();
+        if (layerCache == null) return;
+
+        layerCache.updateFavicon(tab, mDefaultTitle);
         mUpdateHost.requestUpdate();
     }
 

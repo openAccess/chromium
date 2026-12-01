@@ -5,12 +5,15 @@
 
 #include "third_party/blink/renderer/platform/graphics/parkable_image.h"
 
+#include <algorithm>
+#include <atomic>
+
 #include "base/containers/heap_array.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/synchronization/lock.h"
+#include "base/synchronization/waitable_event.h"
 #include "base/test/bind.h"
-#include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -65,10 +68,6 @@ class ParkableImageTest : public ::testing::Test {
 
   void WaitForDelayedParking() { task_env_.FastForwardBy(base::Seconds(30)); }
 
-  // To aid in testing that the "Memory.ParkableImage.*.5min" metrics are
-  // correctly recorded.
-  void Wait5MinForStatistics() { task_env_.FastForwardBy(base::Minutes(5)); }
-
   void DescribeCurrentTasks() { task_env_.DescribeCurrentTasks(); }
 
   void RunPostedTasks() { task_env_.RunUntilIdle(); }
@@ -117,6 +116,28 @@ class ParkableImageTest : public ::testing::Test {
     return pi;
   }
 
+  scoped_refptr<ParkableImage> MakeFragmentedImageForTesting(
+      base::span<const uint8_t> data) {
+    constexpr size_t kBlockSize = 4096;
+    auto image = ParkableImage::Create(kBlockSize);
+    auto buffer = SharedBuffer::Create();
+    for (size_t position = 0; position < data.size(); position += kBlockSize) {
+      buffer->Append(
+          data.subspan(position, std::min(kBlockSize, data.size() - position)));
+      image->Append(buffer.get(), image->size());
+    }
+    return image;
+  }
+
+  void ExpectReaderData(SegmentReader* reader,
+                        base::span<const uint8_t> expected,
+                        size_t position) {
+    auto data = reader->GetSomeData(position);
+    ASSERT_FALSE(data.empty());
+    ASSERT_LE(data.size(), expected.size() - position);
+    EXPECT_EQ(data, expected.subspan(position, data.size()));
+  }
+
   // Checks content matches the ParkableImage returned from
   // |MakeParkableImageForTesting|.
   static bool IsSameContent(scoped_refptr<ParkableImage> pi,
@@ -143,38 +164,6 @@ class ParkableImageTest : public ::testing::Test {
     pi->UnlockData();
     return true;
   }
-
-  // This checks that the "Memory.ParkableImage.Write.*" statistics from
-  // |RecordReadStatistics()| are recorded correctly, namely
-  // "Memory.ParkableImage.Write.Latency" and
-  // "Memory.ParkableImage.Write.Size".
-  //
-  // Checks the counts for all 3 metrics, but only checks the value for
-  // "Memory.ParkableImage.Write.Size", since the others can't be easily tested.
-  void ExpectWriteStatistics(base::HistogramBase::Sample32 sample,
-                             base::HistogramBase::Count32 expected_count) {
-    histogram_tester_.ExpectTotalCount("Memory.ParkableImage.Write.Latency",
-                                       expected_count);
-    histogram_tester_.ExpectBucketCount("Memory.ParkableImage.Write.Size",
-                                        sample, expected_count);
-  }
-
-  // This checks that the "Memory.ParkableImage.Read.*" statistics from
-  // |RecordReadStatistics()| are recorded correctly, namely
-  // "Memory.ParkableImage.Read.Latency", and
-  // "Memory.ParkableImage.Read.Throughput".
-  //
-  // Checks the counts for both metrics, but not their values, since they can't
-  // be easily tested.
-  void ExpectReadStatistics(base::HistogramBase::Sample32 sample,
-                            base::HistogramBase::Count32 expected_count) {
-    histogram_tester_.ExpectTotalCount("Memory.ParkableImage.Read.Latency",
-                                       expected_count);
-    histogram_tester_.ExpectTotalCount("Memory.ParkableImage.Read.Throughput",
-                                       expected_count);
-  }
-
-  base::HistogramTester histogram_tester_;
 
  private:
   base::test::TaskEnvironment task_env_;
@@ -324,9 +313,6 @@ TEST_F(ParkableImageTest, ParkAndUnpark) {
 
   // Make sure content is the same after unparking.
   EXPECT_TRUE(IsSameContent(pi, data));
-
-  ExpectWriteStatistics(kDataSize / 1024, 1);
-  ExpectReadStatistics(kDataSize / 1024, 1);
 }
 
 // Tests that trying to park multiple times doesn't add any extra tasks.
@@ -364,9 +350,113 @@ TEST_F(ParkableImageTest, ParkTwiceAndUnpark) {
 
   // Make sure content is the same after unparking.
   EXPECT_TRUE(IsSameContent(pi, data));
+}
 
-  ExpectWriteStatistics(kDataSize / 1024, 1);
-  ExpectReadStatistics(kDataSize / 1024, 1);
+TEST_F(ParkableImageTest, FragmentedReaderSurvivesParking) {
+  constexpr size_t kBlockSize = 4096;
+  constexpr size_t kDataSize = 3 * kBlockSize + 17;
+  auto data = base::HeapArray<uint8_t>::Uninit(kDataSize);
+  for (size_t i = 0; i < data.size(); ++i) {
+    data[i] = static_cast<uint8_t>((i / kBlockSize) ^ (i % 251));
+  }
+  const size_t prefix_size = kBlockSize + 17;
+  auto image = MakeFragmentedImageForTesting(data.as_span().first(prefix_size));
+  auto prefix = image->MakeROSnapshot();
+  auto complete_data = SharedBuffer::Create(data);
+  image->Append(complete_data.get(), image->size());
+  auto reader = image->MakeROSnapshot();
+  image->Freeze();
+  prefix->LockData();
+  EXPECT_EQ(prefix->GetSomeData(kBlockSize).size(), 17u);
+  prefix->UnlockData();
+  reader->LockData();
+  ExpectReaderData(reader.get(), data, 2 * kBlockSize + 9);
+  reader->LockData();
+  ExpectReaderData(reader.get(), data, 0);
+  reader->UnlockData();
+  EXPECT_FALSE(MaybePark(image));
+  ExpectReaderData(reader.get(), data, kDataSize - 7);
+  reader->UnlockData();
+  EXPECT_TRUE(MaybePark(image));
+  RunPostedTasks();
+  ASSERT_TRUE(is_on_disk(image));
+
+  reader->LockData();
+  ExpectReaderData(reader.get(), data, kBlockSize + 3);
+  ExpectReaderData(reader.get(), data, 0);
+  prefix->LockData();
+  ExpectReaderData(prefix.get(), data.as_span().first(prefix_size),
+                   kBlockSize + 3);
+  EXPECT_TRUE(prefix->GetSomeData(prefix_size).empty());
+  prefix->UnlockData();
+  reader->UnlockData();
+  EXPECT_TRUE(MaybePark(image));
+  ASSERT_TRUE(is_on_disk(image));
+
+  auto pinned_data = reader->GetAsSkData();
+  ASSERT_TRUE(pinned_data);
+  EXPECT_FALSE(MaybePark(image));
+  ExpectReaderData(reader.get(), data, kDataSize - 7);
+  ExpectReaderData(reader.get(), data, 0);
+  pinned_data.reset();
+  EXPECT_TRUE(MaybePark(image));
+  ASSERT_TRUE(is_on_disk(image));
+
+  reader->LockData();
+  ExpectReaderData(reader.get(), data, kBlockSize - 1);
+  reader->UnlockData();
+}
+
+TEST_F(ParkableImageTest, FragmentedReaderAcrossThreads) {
+  constexpr size_t kBlockSize = 4096;
+  auto data = base::HeapArray<uint8_t>::Uninit(8 * kBlockSize);
+  for (size_t i = 0; i < data.size(); ++i) {
+    data[i] = static_cast<uint8_t>((i / kBlockSize) ^ (i % 251));
+  }
+  auto image = MakeFragmentedImageForTesting(data);
+  auto reader = image->MakeROSnapshot();
+  image->Freeze();
+  std::atomic<bool> matches{true};
+  base::WaitableEvent first_ready;
+  base::WaitableEvent second_ready;
+  base::WaitableEvent start(base::WaitableEvent::ResetPolicy::MANUAL,
+                            base::WaitableEvent::InitialState::NOT_SIGNALED);
+  auto read = [reader, expected = data.as_span(), &matches, &start](
+                  bool reverse, base::WaitableEvent* ready) {
+    reader->LockData();
+    ready->Signal();
+    start.Wait();
+    for (size_t i = 0; i < 256; ++i) {
+      const size_t offset = (i * 193) % expected.size();
+      const size_t position = reverse ? expected.size() - 1 - offset : offset;
+      auto bytes = reader->GetSomeData(position);
+      if (bytes.empty() || bytes.size() > expected.size() - position ||
+          bytes != expected.subspan(position, bytes.size())) {
+        matches.store(false, std::memory_order_relaxed);
+        break;
+      }
+    }
+    reader->UnlockData();
+  };
+  LambdaThreadDelegate first(
+      base::BindLambdaForTesting([&] { read(false, &first_ready); }));
+  LambdaThreadDelegate second(
+      base::BindLambdaForTesting([&] { read(true, &second_ready); }));
+  base::PlatformThreadHandle first_handle;
+  base::PlatformThreadHandle second_handle;
+  ASSERT_TRUE(base::PlatformThread::Create(0, &first, &first_handle));
+  const bool created = base::PlatformThread::Create(0, &second, &second_handle);
+  if (!created) {
+    start.Signal();
+    base::PlatformThread::Join(first_handle);
+  }
+  ASSERT_TRUE(created);
+  first_ready.Wait();
+  second_ready.Wait();
+  start.Signal();
+  base::PlatformThread::Join(first_handle);
+  base::PlatformThread::Join(second_handle);
+  EXPECT_TRUE(matches.load(std::memory_order_relaxed));
 }
 
 // Tests that we can park to disk synchronously after the data is stored on
@@ -408,9 +498,6 @@ TEST_F(ParkableImageTest, ParkAndUnparkSync) {
 
   Unpark(pi);
 
-  ExpectWriteStatistics(kDataSize / 1024, 1);
-  ExpectReadStatistics(kDataSize / 1024, 1);
-
   // Unparking blocks until it is read from disk, so we expect it to no longer
   // be on disk after unparking.
   EXPECT_FALSE(is_on_disk(pi));
@@ -433,12 +520,6 @@ TEST_F(ParkableImageTest, ParkAndUnparkSync) {
 
   // Make sure content is the same after unparking.
   EXPECT_TRUE(IsSameContent(pi, data));
-
-  // One extra read than write. We discard the data twice, but we only need to
-  // write to disk once. Because we've discarded it twice, we need to do two
-  // reads.
-  ExpectWriteStatistics(kDataSize / 1024, 1);
-  ExpectReadStatistics(kDataSize / 1024, 2);
 }
 
 // Tests that creating a snapshot partway through writing correctly aborts
@@ -482,14 +563,6 @@ TEST_F(ParkableImageTest, ParkAndUnparkAborted) {
   // Make sure content is the same.
   EXPECT_TRUE(IsSameContent(pi, data));
 
-  // We still expect a write to be done in this case, since the only thing
-  // preventing it from being parked is the snapshot. However, the data is not
-  // discarded here, since we need for the snapshot.
-  //
-  // Since the data was never discarded, we expect 0 reads however.
-  ExpectWriteStatistics(kDataSize / 1024, 1);
-  ExpectReadStatistics(kDataSize / 1024, 0);
-
   // Since we have a snapshot alive, we can't park.
   EXPECT_FALSE(MaybePark(pi));
 
@@ -512,9 +585,6 @@ TEST_F(ParkableImageTest, ParkAndUnparkAborted) {
 
   // Make sure content is the same.
   EXPECT_TRUE(IsSameContent(pi, data));
-
-  ExpectWriteStatistics(kDataSize / 1024, 1);
-  ExpectReadStatistics(kDataSize / 1024, 1);
 }
 
 // Tests that a frozen image will be written to disk by the manager.
@@ -531,10 +601,8 @@ TEST_F(ParkableImageTest, ManagerSimple) {
 
   EXPECT_EQ(1u, manager.Size());
 
-  // One of these is the delayed parking task
-  // |ParkableImageManager::MaybeParkImages|, the other is the delayed
-  // accounting task |ParkableImageManager::RecordStatisticsAfter5Minutes|.
-  EXPECT_EQ(2u, GetPendingMainThreadTaskCount());
+  // This is the delayed parking task |ParkableImageManager::MaybeParkImages|.
+  EXPECT_EQ(1u, GetPendingMainThreadTaskCount());
 
   WaitForParking();
   WaitForDelayedParking();
@@ -550,9 +618,6 @@ TEST_F(ParkableImageTest, ManagerSimple) {
   // Even though we unparked earlier, a new delayed parking task should park the
   // image still.
   EXPECT_TRUE(is_on_disk(pi));
-
-  ExpectWriteStatistics(kDataSize / 1024, 1);
-  ExpectReadStatistics(kDataSize / 1024, 1);
 }
 
 // Tests that a small image is not kept in the manager.
@@ -572,10 +637,8 @@ TEST_F(ParkableImageTest, ManagerSmall) {
   // Image should now be removed from the manager.
   EXPECT_EQ(0u, manager.Size());
 
-  // One of these is the delayed parking task
-  // |ParkableImageManager::MaybeParkImages|, the other is the delayed
-  // accounting task |ParkableImageManager::RecordStatisticsAfter5Minutes|.
-  EXPECT_EQ(2u, GetPendingMainThreadTaskCount());
+  // This is the delayed parking task |ParkableImageManager::MaybeParkImages|.
+  EXPECT_EQ(1u, GetPendingMainThreadTaskCount());
 
   WaitForParking();
 
@@ -598,10 +661,8 @@ TEST_F(ParkableImageTest, ManagerTwo) {
 
   EXPECT_EQ(1u, manager.Size());
 
-  // One of these is the delayed parking task
-  // |ParkableImageManager::MaybeParkImages|, the other is the delayed
-  // accounting task |ParkableImageManager::RecordStatisticsAfter5Minutes|.
-  EXPECT_EQ(2u, GetPendingMainThreadTaskCount());
+  // This is the delayed parking task |ParkableImageManager::MaybeParkImages|.
+  EXPECT_EQ(1u, GetPendingMainThreadTaskCount());
 
   WaitForParking();
   WaitForDelayedParking();
@@ -617,9 +678,6 @@ TEST_F(ParkableImageTest, ManagerTwo) {
   // Even though we unparked earlier, a new delayed parking task should park the
   // image still.
   EXPECT_TRUE(is_on_disk(pi));
-
-  ExpectWriteStatistics(kDataSize / 1024, 1);
-  ExpectReadStatistics(kDataSize / 1024, 1);
 }
 
 // Test that a non-frozen image will not be written to disk.
@@ -635,47 +693,13 @@ TEST_F(ParkableImageTest, ManagerNonFrozen) {
 
   EXPECT_EQ(1u, manager.Size());
 
-  // One of these is the delayed parking task
-  // |ParkableImageManager::MaybeParkImages|, the other is the delayed
-  // accounting task |ParkableImageManager::RecordStatisticsAfter5Minutes|.
-  EXPECT_EQ(2u, GetPendingMainThreadTaskCount());
+  // This is the delayed parking task |ParkableImageManager::MaybeParkImages|.
+  EXPECT_EQ(1u, GetPendingMainThreadTaskCount());
 
   WaitForParking();
 
   // Can't park because it is not frozen.
   EXPECT_FALSE(is_on_disk(pi));
-
-  // No read or write was done, so we expect no metrics to be recorded for
-  // reading/writing.
-  ExpectWriteStatistics(0, 0);
-  ExpectReadStatistics(0, 0);
-}
-
-// Tests that the ParkableImageManager is correctly recording statistics after 5
-// minutes.
-TEST_F(ParkableImageTest, ManagerStatistics5min) {
-  const size_t kDataSize = 3.5 * 4096;
-  auto data = base::HeapArray<uint8_t>::Uninit(kDataSize);
-  PrepareReferenceData(data);
-
-  auto pi = MakeParkableImageForTesting(data);
-  pi->Freeze();
-
-  Wait5MinForStatistics();
-
-  // We expect "Memory.ParkableImage.OnDiskFootprintKb.5min" not to be emitted,
-  // since we've mocked the DiskDataAllocator for testing (and therefore cannot
-  // actually write to disk).
-  histogram_tester_.ExpectTotalCount(
-      "Memory.ParkableImage.OnDiskFootprintKb.5min", 0);
-  histogram_tester_.ExpectTotalCount("Memory.ParkableImage.OnDiskSize.5min", 1);
-  histogram_tester_.ExpectTotalCount("Memory.ParkableImage.TotalReadTime.5min",
-                                     1);
-  histogram_tester_.ExpectTotalCount("Memory.ParkableImage.TotalSize.5min", 1);
-  histogram_tester_.ExpectTotalCount("Memory.ParkableImage.TotalWriteTime.5min",
-                                     1);
-  histogram_tester_.ExpectTotalCount("Memory.ParkableImage.UnparkedSize.5min",
-                                     1);
 }
 
 // Test a locked image will not be written to disk.
@@ -717,13 +741,10 @@ TEST_F(ParkableImageTest, ManagerRescheduleUnfrozen) {
 
   auto pi = MakeParkableImageForTesting(data);
 
-  // This is the delayed
-  // accounting task |ParkableImageManager::RecordStatisticsAfter5Minutes|, and
-  // the parking task.
-  EXPECT_EQ(2u, GetPendingMainThreadTaskCount());
+  // This is the delayed parking task.
+  EXPECT_EQ(1u, GetPendingMainThreadTaskCount());
 
-  // Fast forward enough for both to run.
-  Wait5MinForStatistics();
+  // Fast forward enough for it to run.
   WaitForParking();
 
   // Unfrozen ParkableImages are never parked.
@@ -760,8 +781,6 @@ TEST_F(ParkableImageTest, DestroyOnSeparateThread) {
 
   auto pi = MakeParkableImageForTesting(data);
   EXPECT_EQ(1u, manager.Size());
-
-  Wait5MinForStatistics();
 
   pi->Freeze();
 
@@ -849,8 +868,6 @@ TEST_F(ParkableImageTest, DelayedSimple) {
   auto pi = MakeParkableImageForTesting(data);
   EXPECT_EQ(1u, manager.Size());
 
-  Wait5MinForStatistics();
-
   pi->Freeze();
 
   EXPECT_EQ(1u, GetPendingMainThreadTaskCount());
@@ -882,8 +899,6 @@ TEST_F(ParkableImageTest, DelayedRead) {
 
   auto pi = MakeParkableImageForTesting(data);
   EXPECT_EQ(1u, manager.Size());
-
-  Wait5MinForStatistics();
 
   pi->Freeze();
 

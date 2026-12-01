@@ -350,6 +350,9 @@ ci.builder(
             target_bits = 64,
             target_platform = builder_config.target_platform.WIN,
         ),
+        # Also enables the check on win-rel, which mirrors this builder.
+        # "ci/GPU Win x64 Builder" sets the same value for mirroring.
+        gn_check_generated = True,
     ),
     gn_args = gn_args.config(
         configs = [
@@ -435,6 +438,9 @@ ci.builder(
             ),
             "blink_wpt_tests": targets.mixin(
                 enable_rts_filtering = True,
+                swarming = targets.swarming(
+                    shards = 3,
+                ),
             ),
             "browser_tests": targets.mixin(
                 enable_rts_filtering = True,
@@ -456,6 +462,7 @@ ci.builder(
                 enable_rts_filtering = True,
             ),
             "chrome_wpt_tests": targets.mixin(
+                enable_rts_filtering = True,
                 swarming = targets.swarming(
                     # This suite's isolate has ~90k small WPT files, which leads
                     # to ~3min of CAS setup & teardown disk I/O overhead on

@@ -82,6 +82,7 @@ import org.chromium.chrome.browser.omnibox.fusebox.Fusebox.FuseboxState;
 import org.chromium.chrome.browser.omnibox.fusebox.Fusebox.PopupState;
 import org.chromium.chrome.browser.omnibox.fusebox.FuseboxAttachmentRecyclerViewAdapter.FuseboxAttachmentType;
 import org.chromium.chrome.browser.omnibox.fusebox.FuseboxMetrics.AiModeActivationSource;
+import org.chromium.chrome.browser.omnibox.fusebox.FuseboxMetrics.AttachmentsPopupSource;
 import org.chromium.chrome.browser.omnibox.fusebox.FuseboxMetrics.DrivePermissionDeniedReason;
 import org.chromium.chrome.browser.omnibox.fusebox.FuseboxMetrics.FuseboxAttachmentButtonType;
 import org.chromium.chrome.browser.omnibox.fusebox.FuseboxMetrics.MobileFuseboxPickerAttachmentType;
@@ -91,6 +92,7 @@ import org.chromium.chrome.browser.omnibox.fusebox.FuseboxProperties.AnchoringMo
 import org.chromium.chrome.browser.omnibox.fusebox.FuseboxProperties.BackgroundStyle;
 import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
 import org.chromium.chrome.browser.omnibox.suggestions.AutocompleteController;
+import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileResolver;
 import org.chromium.chrome.browser.profiles.ProfileResolverJni;
@@ -132,6 +134,8 @@ import org.chromium.components.omnibox.OmniboxFocusReason;
 import org.chromium.components.omnibox.SectionConfigProto.SectionConfig;
 import org.chromium.components.omnibox.ToolConfigProto.ToolConfig;
 import org.chromium.components.omnibox.ToolModeProtoIntDef.ToolMode;
+import org.chromium.components.prefs.PrefService;
+import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.content_public.browser.RenderWidgetHostView;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.ui.base.MimeTypeUtils;
@@ -157,6 +161,14 @@ import java.util.function.Function;
 public class FuseboxMediatorUnitTest {
     private static final String HISTOGRAM_PICKER_OUTCOME_TABS =
             FuseboxMetrics.getPickerOutcomeHistogram(MobileFuseboxPickerAttachmentType.TABS);
+    private static final String HISTOGRAM_POPUP_ITEM_SELECTED =
+            FuseboxMetrics.ATTACHMENTS_POPUP_ITEM_SELECTED_HISTOGRAM;
+    private static final String HISTOGRAM_POPUP_ITEM_SELECTED_NTP_PLUS_BUTTON =
+            FuseboxMetrics.getAttachmentsPopupItemSelectedHistogram(
+                    AttachmentsPopupSource.NTP_PLUS_BUTTON);
+    private static final String HISTOGRAM_POPUP_ITEM_SELECTED_OMNIBOX_PLUS_BUTTON =
+            FuseboxMetrics.getAttachmentsPopupItemSelectedHistogram(
+                    AttachmentsPopupSource.OMNIBOX_PLUS_BUTTON);
     private static final String ITEM_PICKER_ERROR_MESSAGE = "error message";
     private static final String SERVER_SUBTEXT = "Server subtext";
     private static final Bitmap BITMAP = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888);
@@ -296,6 +308,7 @@ public class FuseboxMediatorUnitTest {
     @Mock private TabLoadingService mTabLoadingService;
     @Mock private SimpleRecyclerViewAdapter mMockAdapter;
     @Mock private Callback<Integer> mPopupStateObserver;
+    @Mock private PrefService mPrefService;
 
     @Captor private ArgumentCaptor<Intent> mIntentCaptor;
     @Captor private ArgumentCaptor<WindowAndroid.IntentCallback> mIntentCallbackCaptor;
@@ -323,6 +336,7 @@ public class FuseboxMediatorUnitTest {
             ObservableSuppliers.createNonNull(false);
     private final SettableNonNullObservableSupplier<Boolean> mUrlTextWrappingSupplier =
             ObservableSuppliers.createNonNull(false);
+    private boolean mIsFuseboxGuidedTourModeActive;
     private final AutocompleteInput mInput = new AutocompleteInput();
 
     @Before
@@ -332,7 +346,13 @@ public class FuseboxMediatorUnitTest {
         mTabModelSelectorSupplier.set(mTabModelSelector);
 
         ProfileResolverJni.setInstanceForTesting(mProfileResolverNatives);
+
+        // Only used by the tab picker tests.
+        lenient()
+                .when(mProfileResolverNatives.tokenizeProfileToBytes(any()))
+                .thenReturn(new byte[] {1, 2, 3});
         TrackerFactory.setTrackerForTests(mTracker);
+        UserPrefs.setPrefServiceForTesting(mPrefService);
 
         mContext =
                 new ContextThemeWrapper(
@@ -440,7 +460,30 @@ public class FuseboxMediatorUnitTest {
                         mBackPressManager,
                         mOnInteractionCompletedCallback,
                         mHasAttachmentsSupplier,
-                        mUrlTextWrappingSupplier);
+                        mUrlTextWrappingSupplier,
+                        () -> mIsFuseboxGuidedTourModeActive);
+    }
+
+    /**
+     * Configures the popup to use a collapsible "More options" accordion, placing AI Mode either
+     * outside (pinned above) or inside the accordion section (via scrollable carousel).
+     */
+    private void setUpAccordionPopup(boolean aiModePinnedAbove) {
+        OmniboxFeatures.setUseScrollableCarouselForTesting(!aiModePinnedAbove);
+        OmniboxFeatures.setShowBottomSheetPopupForTesting(true);
+        OmniboxFeatures.setUseAccordionForTesting(true);
+        recreateMediator();
+    }
+
+    private boolean isAiModeHighlighted() {
+        for (PopupButtonData data :
+                mModel.get(FuseboxProperties.POPUP_PINNED_TOOL_BUTTON_DATA_LIST)) {
+            if (data.protoId == ToolMode.TOOL_MODE_UNSPECIFIED) return data.highlighted;
+        }
+        for (PopupButtonData data : mModel.get(FuseboxProperties.POPUP_TOOL_BUTTON_DATA_LIST)) {
+            if (data.protoId == ToolMode.TOOL_MODE_UNSPECIFIED) return data.highlighted;
+        }
+        throw new IllegalArgumentException("AI Mode tool button not found");
     }
 
     private static HistogramWatcher expectTabPickerOutcome(
@@ -558,7 +601,6 @@ public class FuseboxMediatorUnitTest {
                         .addFile(eq(title), any(), any());
                 attachment =
                         FuseboxAttachment.forFile(
-                                null,
                                 title,
                                 "image/",
                                 new byte[0],
@@ -596,7 +638,6 @@ public class FuseboxMediatorUnitTest {
                         .addFile(eq(title), any(), any());
                 attachment =
                         FuseboxAttachment.forPdf(
-                                /* thumbnail= */ null,
                                 title,
                                 "application/pdf",
                                 new byte[0],
@@ -1295,7 +1336,7 @@ public class FuseboxMediatorUnitTest {
 
     @Test
     public void handleHidePopup_popupShowing_hidesAndReturnsTrue() {
-        mModel.set(FuseboxProperties.POPUP_STATE, PopupState.FLOATING);
+        mMediator.onPlusButtonClicked();
 
         assertTrue(mMediator.handleHidePopup());
         assertEquals(PopupState.HIDDEN, (int) mModel.get(FuseboxProperties.POPUP_STATE));
@@ -1311,7 +1352,7 @@ public class FuseboxMediatorUnitTest {
 
     @Test
     public void testOnPopupDismissed_noItemSelected_notifiesInteractionCompletedFalse() {
-        mModel.set(FuseboxProperties.POPUP_STATE, PopupState.FLOATING);
+        mMediator.onPlusButtonClicked();
         mMediator.onPopupDismissed();
 
         assertEquals(PopupState.HIDDEN, mModel.get(FuseboxProperties.POPUP_STATE));
@@ -1434,8 +1475,11 @@ public class FuseboxMediatorUnitTest {
     @Test
     public void popupItemSelectedMetric_closedWithoutSelection_recordsFalse() {
         var histogramWatcher =
-                HistogramWatcher.newSingleRecordWatcher(
-                        "Omnibox.MobileFusebox.AttachmentsPopupItemSelected", false);
+                HistogramWatcher.newBuilder()
+                        .expectBooleanRecord(HISTOGRAM_POPUP_ITEM_SELECTED, false)
+                        .expectBooleanRecord(
+                                HISTOGRAM_POPUP_ITEM_SELECTED_OMNIBOX_PLUS_BUTTON, false)
+                        .build();
 
         // Opens the popup.
         mMediator.onPlusButtonClicked();
@@ -1452,8 +1496,11 @@ public class FuseboxMediatorUnitTest {
         mMediator.onPlusButtonClicked();
 
         var histogramWatcher =
-                HistogramWatcher.newSingleRecordWatcher(
-                        "Omnibox.MobileFusebox.AttachmentsPopupItemSelected", true);
+                HistogramWatcher.newBuilder()
+                        .expectBooleanRecord(HISTOGRAM_POPUP_ITEM_SELECTED, true)
+                        .expectBooleanRecord(
+                                HISTOGRAM_POPUP_ITEM_SELECTED_OMNIBOX_PLUS_BUTTON, true)
+                        .build();
         mModel.get(FuseboxProperties.POPUP_ATTACH_CAMERA_CLICKED).run();
 
         histogramWatcher.assertExpected();
@@ -1466,8 +1513,11 @@ public class FuseboxMediatorUnitTest {
         mMediator.onPlusButtonClicked();
 
         var histogramWatcher =
-                HistogramWatcher.newSingleRecordWatcher(
-                        "Omnibox.MobileFusebox.AttachmentsPopupItemSelected", false);
+                HistogramWatcher.newBuilder()
+                        .expectBooleanRecord(HISTOGRAM_POPUP_ITEM_SELECTED, false)
+                        .expectBooleanRecord(
+                                HISTOGRAM_POPUP_ITEM_SELECTED_OMNIBOX_PLUS_BUTTON, false)
+                        .build();
         mModel.get(FuseboxProperties.POPUP_MORE_OPTIONS_CLICKED).run();
         assertEquals(BackPressResult.SUCCESS, mMediator.handleBackPress());
 
@@ -1479,10 +1529,12 @@ public class FuseboxMediatorUnitTest {
         doReturn(true).when(mWindowAndroid).hasPermission(any());
         var histogramWatcher =
                 HistogramWatcher.newBuilder()
+                        .expectBooleanRecord(HISTOGRAM_POPUP_ITEM_SELECTED, true)
                         .expectBooleanRecord(
-                                "Omnibox.MobileFusebox.AttachmentsPopupItemSelected", true)
+                                HISTOGRAM_POPUP_ITEM_SELECTED_OMNIBOX_PLUS_BUTTON, true)
+                        .expectBooleanRecord(HISTOGRAM_POPUP_ITEM_SELECTED, false)
                         .expectBooleanRecord(
-                                "Omnibox.MobileFusebox.AttachmentsPopupItemSelected", false)
+                                HISTOGRAM_POPUP_ITEM_SELECTED_OMNIBOX_PLUS_BUTTON, false)
                         .build();
 
         // First open: select an item.
@@ -1494,6 +1546,42 @@ public class FuseboxMediatorUnitTest {
 
         histogramWatcher.assertExpected();
         assertFalse(mMediator.wasPopupItemSelected());
+    }
+
+    @Test
+    public void popupItemSelectedMetric_ntpFocus_omniboxPlusButtonTap_recordsOmniboxSlice() {
+        mInput.setFocusReason(OmniboxFocusReason.FAKE_BOX_TAP);
+        recreateMediator();
+        mMediator.onPlusButtonClicked();
+        var histogramWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectBooleanRecord(HISTOGRAM_POPUP_ITEM_SELECTED, false)
+                        .expectBooleanRecord(
+                                HISTOGRAM_POPUP_ITEM_SELECTED_OMNIBOX_PLUS_BUTTON, false)
+                        .expectNoRecords(HISTOGRAM_POPUP_ITEM_SELECTED_NTP_PLUS_BUTTON)
+                        .build();
+
+        // Dismiss popup.
+        mMediator.onPlusButtonClicked();
+
+        histogramWatcher.assertExpected();
+    }
+
+    @Test
+    public void popupItemSelectedMetric_ntpPlusButtonTap_recordsNtpPlusButtonSlice() {
+        mInput.setFocusReason(OmniboxFocusReason.FAKE_BOX_PLUS_BUTTON_TAP);
+        recreateMediator();
+        var histogramWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectBooleanRecord(HISTOGRAM_POPUP_ITEM_SELECTED, false)
+                        .expectBooleanRecord(HISTOGRAM_POPUP_ITEM_SELECTED_NTP_PLUS_BUTTON, false)
+                        .expectNoRecords(HISTOGRAM_POPUP_ITEM_SELECTED_OMNIBOX_PLUS_BUTTON)
+                        .build();
+
+        // Dismiss popup.
+        mMediator.endInput();
+
+        histogramWatcher.assertExpected();
     }
 
     @Test
@@ -1637,7 +1725,6 @@ public class FuseboxMediatorUnitTest {
         byte[] byteArray = new byte[] {1, 2, 3};
         FuseboxAttachment attachment =
                 FuseboxAttachment.forFile(
-                        /* thumbnail= */ null,
                         "title",
                         "image",
                         byteArray,
@@ -1656,7 +1743,6 @@ public class FuseboxMediatorUnitTest {
         byte[] byteArray = new byte[] {1, 2, 3};
         FuseboxAttachment attachment =
                 FuseboxAttachment.forFile(
-                        /* thumbnail= */ null,
                         "title",
                         "image",
                         byteArray,
@@ -2233,7 +2319,6 @@ public class FuseboxMediatorUnitTest {
         // Create attachment without token
         FuseboxAttachment attachment =
                 FuseboxAttachment.forFile(
-                        null,
                         "integration-test.txt",
                         "text/plain",
                         "integration content".getBytes(),
@@ -2334,6 +2419,35 @@ public class FuseboxMediatorUnitTest {
         var watcher = watchEffectiveDuration(".SingleTab", ".MultipleTabs");
 
         notifyUploadSuccessful(102);
+
+        watcher.assertExpected();
+    }
+
+    @Test
+    public void updateCurrentlyAttachedTabs_recordsNewlyAttachedTabCount() {
+        // Verifies only the 2 newly attached tabs are counted, excluding the pre-attached tab.
+        addTabAttachment(mockTab(101, /* webContentsReady= */ true));
+        mockTab(102, /* webContentsReady= */ true);
+        mockTab(103, /* webContentsReady= */ true);
+        var watcher =
+                HistogramWatcher.newSingleRecordWatcher(
+                        FuseboxMetrics.TAB_PICKER_TABS_ATTACHED_HISTOGRAM, 2);
+
+        mMediator.updateCurrentlyAttachedTabs(Set.of(101, 102, 103));
+
+        watcher.assertExpected();
+    }
+
+    @Test
+    public void updateCurrentlyAttachedTabs_noNewTabs_doesNotRecordTabsAttached() {
+        // Verifies TabPickerTabsAttached is not recorded when no new tabs are attached.
+        addTabAttachment(mockTab(101, /* webContentsReady= */ true));
+        var watcher =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords(FuseboxMetrics.TAB_PICKER_TABS_ATTACHED_HISTOGRAM)
+                        .build();
+
+        mMediator.updateCurrentlyAttachedTabs(Set.of());
 
         watcher.assertExpected();
     }
@@ -4308,5 +4422,105 @@ public class FuseboxMediatorUnitTest {
         mInput.setRequestType(AutocompleteRequestType.CANVAS);
 
         watcher.assertExpected();
+    }
+
+    @Test
+    public void onUserNavigated_aimWithPopup_recordsPref() {
+        mMediator.onPlusButtonClicked();
+        mInput.setRequestType(AutocompleteRequestType.AI_MODE);
+
+        mMediator.onUserNavigated();
+
+        verify(mPrefService).setBoolean(Pref.FUSEBOX_AIM_QUERY_SUBMITTED, true);
+    }
+
+    @Test
+    public void onUserNavigated_popupNotUsed_doesNotRecordPref() {
+        mInput.setRequestType(AutocompleteRequestType.AI_MODE);
+
+        mMediator.onUserNavigated();
+
+        verify(mPrefService, never())
+                .setBoolean(eq(Pref.FUSEBOX_AIM_QUERY_SUBMITTED), anyBoolean());
+    }
+
+    @Test
+    public void onUserNavigated_conventionalSearch_doesNotRecordPref() {
+        mMediator.onPlusButtonClicked();
+        mInput.setRequestType(AutocompleteRequestType.SEARCH);
+
+        mMediator.onUserNavigated();
+
+        verify(mPrefService, never())
+                .setBoolean(eq(Pref.FUSEBOX_AIM_QUERY_SUBMITTED), anyBoolean());
+    }
+
+    @Test
+    public void onUserNavigated_offTheRecord_doesNotRecordPref() {
+        doReturn(true).when(mProfile).isOffTheRecord();
+        mMediator.onPlusButtonClicked();
+        mInput.setRequestType(AutocompleteRequestType.AI_MODE);
+
+        mMediator.onUserNavigated();
+
+        verify(mPrefService, never())
+                .setBoolean(eq(Pref.FUSEBOX_AIM_QUERY_SUBMITTED), anyBoolean());
+    }
+
+    @Test
+    @EnableFeatures(OmniboxFeatureList.OMNIBOX_FUSEBOX_POPUP_VARIATIONS)
+    public void fuseboxGuidedTourMode_unpinnedAccordion_highlightsAiModeAndExpandsAccordion() {
+        mIsFuseboxGuidedTourModeActive = true;
+        setUpAccordionPopup(/* aiModePinnedAbove= */ false);
+        assertFalse(mModel.get(FuseboxProperties.POPUP_ACCORDION_EXPANDED));
+
+        mMediator.onPlusButtonClicked();
+
+        assertTrue(mModel.get(FuseboxProperties.POPUP_ACCORDION_EXPANDED));
+        assertTrue(isAiModeHighlighted());
+    }
+
+    @Test
+    @EnableFeatures(OmniboxFeatureList.OMNIBOX_FUSEBOX_POPUP_VARIATIONS)
+    public void fuseboxGuidedTourMode_pinnedAccordion_highlightsAiModeWithoutExpandingAccordion() {
+        mIsFuseboxGuidedTourModeActive = true;
+        setUpAccordionPopup(/* aiModePinnedAbove= */ true);
+
+        mMediator.onPlusButtonClicked();
+
+        assertFalse(mModel.get(FuseboxProperties.POPUP_ACCORDION_EXPANDED));
+        assertTrue(isAiModeHighlighted());
+    }
+
+    @Test
+    @EnableFeatures(OmniboxFeatureList.OMNIBOX_FUSEBOX_POPUP_VARIATIONS)
+    public void fuseboxGuidedTourMode_inactive_doesNotHighlightAiModeOrExpandAccordion() {
+        setUpAccordionPopup(/* aiModePinnedAbove= */ false);
+
+        mMediator.onPlusButtonClicked();
+
+        assertFalse(mModel.get(FuseboxProperties.POPUP_ACCORDION_EXPANDED));
+        assertFalse(isAiModeHighlighted());
+    }
+
+    @Test
+    @DisableFeatures(OmniboxFeatureList.OMNIBOX_FUSEBOX_POPUP_VARIATIONS)
+    public void fuseboxGuidedTourMode_variationsDisabled_highlightsUnpinnedAiMode() {
+        mIsFuseboxGuidedTourModeActive = true;
+        recreateMediator();
+
+        mMediator.onPlusButtonClicked();
+
+        assertTrue(isAiModeHighlighted());
+    }
+
+    @Test
+    @DisableFeatures(OmniboxFeatureList.OMNIBOX_FUSEBOX_POPUP_VARIATIONS)
+    public void fuseboxGuidedTourMode_variationsDisabled_inactive_doesNotHighlightAiMode() {
+        recreateMediator();
+
+        mMediator.onPlusButtonClicked();
+
+        assertFalse(isAiModeHighlighted());
     }
 }

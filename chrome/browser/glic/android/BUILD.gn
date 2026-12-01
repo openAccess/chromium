@@ -18,12 +18,13 @@ generate_jni("jni_headers") {
     "java/src/org/chromium/chrome/browser/glic/actor_login/ActorLoginPermission.java",
     "java/src/org/chromium/chrome/browser/glic/actor_login/GlicActorLoginBridge.java",
     "java/src/org/chromium/chrome/browser/glic/settings/GlicNavigationUtils.java",
-    "java/src/org/chromium/chrome/browser/glic/toolbar_button/ActorTaskRowData.java",
+    "java/src/org/chromium/chrome/browser/glic/toolbar_button/GlicActivityRowData.java",
     "java/src/org/chromium/chrome/browser/glic/toolbar_button/GlicSplitButtonDelegateBridge.java",
     "java/src/org/chromium/chrome/browser/glic/ui/GlicBottomSheetComponentProvider.java",
-    "java/src/org/chromium/chrome/browser/glic/ui/GlicExperimentalOptInUiCoordinator.java",
     "java/src/org/chromium/chrome/browser/glic/ui/GlicModalCoordinator.java",
     "java/src/org/chromium/chrome/browser/glic/ui/GlicSidePanelComponentProvider.java",
+    "java/src/org/chromium/chrome/browser/glic/ui/GlicUiCoordinator.java",
+    "java/src/org/chromium/chrome/browser/glic/ui/GlicUiUtils.java",
   ]
   deps = [ "//chrome/browser/ui/browser_window/public/android:jni" ]
 }
@@ -32,6 +33,7 @@ java_cpp_enum("java_enums_srcjar") {
   sources = [
     "//chrome/browser/glic/browser_ui/glic_nudge_controller.h",
     "//chrome/browser/glic/browser_ui/glic_split_button_ui_state.h",
+    "//chrome/browser/glic/public/service/glic_activity_types.h",
   ]
 }
 
@@ -51,6 +53,7 @@ android_resources("java_resources") {
     "java/res/drawable/glic_menu_move_item_icon.xml",
     "java/res/drawable/glic_mic_permission_dialog_illustration.xml",
     "java/res/drawable/glic_promo_logo.xml",
+    "java/res/drawable/ic_chat_spark_24dp.xml",
     "java/res/drawable/ic_hourglass_empty_24dp.xml",
     "java/res/drawable/ic_move_item_24dp.xml",
     "java/res/layout/glic_auto_browse.xml",
@@ -68,7 +71,6 @@ android_resources("java_resources") {
     "java/res/layout/preference_widget_revoke.xml",
     "java/res/raw/glic_fre_header_animation.json",
     "java/res/raw/glic_spinner.json",
-    "java/res/values-land/dimens.xml",
     "java/res/values/dimens.xml",
     "java/res/values/styles.xml",
     "java/res/xml/glic_actor_login_permissions.xml",
@@ -118,7 +120,7 @@ android_library("menu_java") {
 
 android_library("common_java") {
   sources = [
-    "java/src/org/chromium/chrome/browser/glic/toolbar_button/ActorTaskRowData.java",
+    "java/src/org/chromium/chrome/browser/glic/toolbar_button/GlicActivityRowData.java",
     "java/src/org/chromium/chrome/browser/glic/toolbar_button/GlicButtonDelegate.java",
     "java/src/org/chromium/chrome/browser/glic/toolbar_button/GlicButtonStateController.java",
     "java/src/org/chromium/chrome/browser/glic/toolbar_button/GlicSplitButtonDelegate.java",
@@ -136,6 +138,7 @@ android_library("common_java") {
     "//chrome/browser/profiles/android:java",
     "//chrome/browser/tab:java",
     "//chrome/browser/tabmodel:java",
+    "//chrome/browser/ui/browser_window/public/android:browser_window_interface_java",
     "//chrome/browser/ui/browser_window/public/android:java",
     "//components/browser_ui/widget/android:java",
     "//third_party/android_deps:com_airbnb_android_lottie_java",
@@ -165,7 +168,6 @@ android_library("java") {
     "java/src/org/chromium/chrome/browser/glic/ui/GlicBottomSheetContent.java",
     "java/src/org/chromium/chrome/browser/glic/ui/GlicBottomSheetFreCoordinator.java",
     "java/src/org/chromium/chrome/browser/glic/ui/GlicBottomSheetFreTransitionController.java",
-    "java/src/org/chromium/chrome/browser/glic/ui/GlicExperimentalOptInUiCoordinator.java",
     "java/src/org/chromium/chrome/browser/glic/ui/GlicFreRootView.java",
     "java/src/org/chromium/chrome/browser/glic/ui/GlicLoadingPlaceholderView.java",
     "java/src/org/chromium/chrome/browser/glic/ui/GlicMicPermissionDialogCoordinator.java",
@@ -208,11 +210,13 @@ android_library("java") {
     "//chrome/browser/tab:java",
     "//chrome/browser/tabmodel:java",
     "//chrome/browser/ui/android/bottombar:java",
+    "//chrome/browser/ui/android/floating_pill:java",
     "//chrome/browser/ui/android/layouts:java",
     "//chrome/browser/ui/android/signin:java",
     "//chrome/browser/ui/android/toolbar:adaptive_features_java",
     "//chrome/browser/ui/android/toolbar:java",
     "//chrome/browser/ui/android/toolbar:optional_button_java",
+    "//chrome/browser/ui/browser_window/public/android:browser_window_interface_java",
     "//chrome/browser/ui/browser_window/public/android:java",
     "//chrome/browser/ui/messages/android:java",
     "//chrome/browser/ui/side_panel/android:java",
@@ -315,11 +319,11 @@ robolectric_library("junit") {
     "java/src/org/chromium/chrome/browser/glic/ui/GlicBottomSheetContentUnitTest.java",
     "java/src/org/chromium/chrome/browser/glic/ui/GlicBottomSheetFreCoordinatorUnitTest.java",
     "java/src/org/chromium/chrome/browser/glic/ui/GlicBottomSheetFreTransitionControllerUnitTest.java",
-    "java/src/org/chromium/chrome/browser/glic/ui/GlicExperimentalOptInUiCoordinatorUnitTest.java",
     "java/src/org/chromium/chrome/browser/glic/ui/GlicLoadingPlaceholderViewUnitTest.java",
     "java/src/org/chromium/chrome/browser/glic/ui/GlicMicPermissionDialogCoordinatorUnitTest.java",
     "java/src/org/chromium/chrome/browser/glic/ui/GlicModalCoordinatorUnitTest.java",
     "java/src/org/chromium/chrome/browser/glic/ui/GlicPromoCoordinatorUnitTest.java",
+    "java/src/org/chromium/chrome/browser/glic/ui/GlicUiCoordinatorUnitTest.java",
     "java/src/org/chromium/chrome/browser/glic/ui/GlicUiHelperUnitTest.java",
   ]
   deps = [
@@ -354,16 +358,19 @@ robolectric_library("junit") {
     "//chrome/browser/ui/android/actions:java",
     "//chrome/browser/ui/android/bottombar:config_java",
     "//chrome/browser/ui/android/bottombar:java",
+    "//chrome/browser/ui/android/floating_pill:java",
     "//chrome/browser/ui/android/signin:java",
     "//chrome/browser/ui/android/toolbar:adaptive_features_java",
     "//chrome/browser/ui/android/toolbar:java",
     "//chrome/browser/ui/android/toolbar:optional_button_java",
+    "//chrome/browser/ui/browser_window/public/android:browser_window_interface_java",
     "//chrome/browser/ui/browser_window/public/android:java",
     "//chrome/browser/ui/messages/android:java",
     "//chrome/browser/ui/side_ui/public:java",
     "//chrome/test/android:chrome_java_unit_test_support",
     "//components/browser_ui/bottomsheet/android:java",
     "//components/browser_ui/settings/android:java",
+    "//components/browser_ui/styles/android:java",
     "//components/browser_ui/util/android:java",
     "//components/browser_ui/widget/android:java",
     "//components/favicon/android:java",
@@ -405,6 +412,7 @@ android_library("javatests") {
     "java/src/org/chromium/chrome/browser/glic/actor_login/GlicActorLoginPermissionsFragmentRenderTest.java",
     "java/src/org/chromium/chrome/browser/glic/toolbar_button/GlicTaskMenuRenderTest.java",
     "java/src/org/chromium/chrome/browser/glic/toolbar_button/GlicToolbarButtonRenderTest.java",
+    "java/src/org/chromium/chrome/browser/glic/ui/GlicLoadingPlaceholderViewRenderTest.java",
     "java/src/org/chromium/chrome/browser/glic/ui/GlicMicPermissionDialogRenderTest.java",
     "java/src/org/chromium/chrome/browser/glic/ui/GlicPromoBottomSheetRenderTest.java",
   ]

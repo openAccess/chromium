@@ -92,7 +92,7 @@
       --color-omnibox-action-icon-hover);
   --color-composebox-voice-search-font: var(--color-sys-on-surface);
   --color-file-chip-remove-button-fill: var(--color-sys-on-surface-subtle);
-  --cr-composebox-input-placeholder-color: var(--color-sys-on-surface-subtle);
+  --cr-composebox-input-placeholder-color: var(--color-searchbox-placeholder);
   --cr-composebox-voice-icon-fill-color: var(--color-sys-on-surface-subtle);
   --cr-composebox-submit-border-radius: 100px;
   --cr-composebox-submit-height: 32px;
@@ -148,6 +148,8 @@ cr-composebox-tool-chip {
 
 search-animated-glow {
   --animated-glow-stroke-width: 2px;
+  /* Keep playGlowAnimation() default timeout in composebox.ts in sync if
+   * changed. */
   --gradient-burst-duration: 1000ms;
   --gradient-angle-start: 160deg;
   --gradient-angle-end: 233.5deg;
@@ -252,6 +254,18 @@ cr-composebox-tool-chip,
 #errorScrim,
 ntp-error-scrim {
   -webkit-app-region: no-drag;
+}
+
+cr-composebox-input::part(input) {
+  cursor: text;
+}
+
+/* Allow dragging the window from the compose input when empty while preserving
+ * text selection once user input is active. Uses [empty-input] rather than
+ * :placeholder-shown, since the input may be a contenteditable div. */
+cr-composebox-input[empty-input]::part(input) {
+  -webkit-app-region: drag;
+  -webkit-user-drag: none;
 }
 
 cr-composebox-input::part(icon-container) {

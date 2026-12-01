@@ -29,7 +29,6 @@
 #include "chrome/browser/extensions/tab_helper.h"
 #include "chrome/browser/extensions/window_controller.h"
 #include "chrome/browser/extensions/window_controller_list.h"
-#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom-forward.h"
 #include "chrome/browser/resource_coordinator/utils.h"
@@ -179,6 +178,19 @@ bool SetOpenerOfTab(Profile& profile,
 // those of the browser.
 bool MatchesBool(const std::optional<bool>& boolean, bool value) {
   return !boolean || *boolean == value;
+}
+
+// Sets the audio muted state of `contents` on behalf of `extension`. The tabs
+// API is also exposed to some WebUI pages, in which case `extension` is null
+// and the change is attributed to the user. Returns false if the mute state
+// could not be updated.
+bool SetTabAudioMutedForCaller(content::WebContents& contents,
+                               bool mute,
+                               const Extension* extension) {
+  return SetTabAudioMuted(
+      &contents, mute,
+      extension ? TabMutedReason::kExtension : TabMutedReason::kAudioIndicator,
+      extension ? extension->id() : std::string());
 }
 
 bool GetTabHandleById(int tab_id,
@@ -526,24 +538,22 @@ ExtensionFunction::ResponseAction TabsGetSelectedFunction::Run() {
     return RespondNow(Error(std::move(error)));
   }
 
-  BrowserWindowInterface* browser =
-      window_controller->GetBrowserWindowInterface();
-  if (!browser) {
-    return RespondNow(Error(ExtensionTabUtil::kNoCrashBrowserError));
-  }
-  TabListInterface* tab_list = ExtensionTabUtil::GetEditableTabList(*browser);
-  if (!tab_list) {
+  if (!ExtensionTabUtil::IsTabStripEditable(*window_controller->profile())) {
     return RespondNow(Error(ExtensionTabUtil::kTabStripNotEditableError));
   }
-  ::tabs::TabInterface* tab = tab_list->GetActiveTab();
-  if (!tab) {
+  content::WebContents* contents = window_controller->GetActiveTab();
+  if (!contents) {
     return RespondNow(Error(tabs_constants::kNoSelectedTabError));
   }
 
-  return RespondNow(
-      ArgumentList(tabs::Get::Results::Create(CreateTabObjectHelper(
-          tab->GetContents(), extension(), source_context_type(), browser,
-          tab_list->GetActiveIndex()))));
+  BrowserWindowInterface* browser =
+      window_controller->GetBrowserWindowInterface();
+  TabListInterface* tab_list =
+      browser ? TabListInterface::From(browser) : nullptr;
+  int active_index = tab_list ? tab_list->GetActiveIndex() : 0;
+  return RespondNow(ArgumentList(tabs::Get::Results::Create(
+      CreateTabObjectHelper(contents, extension(), source_context_type(),
+                            browser, active_index))));
 }
 
 ExtensionFunction::ResponseAction TabsGetAllInWindowFunction::Run() {
@@ -1452,6 +1462,38 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
     return RespondNow(Error(tabs_constants::kNotAllowedForDevToolsError));
   }
 
+  // Picture-in-Picture windows host a single tab that is always active,
+  // highlighted, unpinned, and never discarded.
+  if (tabs_util::IsPictureInPictureContents(contents)) {
+    // Validate all properties before applying any update so that a rejected
+    // call does not perform a partial update. Requests matching the tab's
+    // fixed state are no-ops.
+    const tabs::Update::Params::UpdateProperties& update_properties =
+        params->update_properties;
+    if (update_properties.url || update_properties.opener_tab_id ||
+        update_properties.pinned.value_or(false) ||
+        !update_properties.auto_discardable.value_or(true)) {
+      return RespondNow(
+          Error(tabs_constants::kNotAllowedForPictureInPictureError));
+    }
+    if (!update_properties.highlighted.value_or(true)) {
+      return RespondNow(
+          Error(tabs_constants::kCannotUnhighlightPictureInPictureTabError));
+    }
+    if (update_properties.muted &&
+        !SetTabAudioMutedForCaller(*contents, *update_properties.muted,
+                                   extension())) {
+      return RespondNow(Error(ErrorUtils::FormatErrorMessage(
+          kCannotUpdateMuteCaptured, base::NumberToString(tab_id))));
+    }
+    if (!has_callback()) {
+      return RespondNow(NoArguments());
+    }
+    return RespondNow(ArgumentList(tabs::Update::Results::Create(
+        CreateTabObjectHelper(contents, extension(), source_context_type(),
+                              nullptr, tab_index))));
+  }
+
   // GetTabById may return a null window for prerender tabs.
   if (!window || !ExtensionTabUtil::BrowserSupportsTabs(
                      window->GetBrowserWindowInterface())) {
@@ -1480,8 +1522,8 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
   }
 
   if (params->update_properties.muted &&
-      !SetTabAudioMuted(contents, *params->update_properties.muted,
-                        TabMutedReason::kExtension, extension()->id())) {
+      !SetTabAudioMutedForCaller(*contents, *params->update_properties.muted,
+                                 extension())) {
     return RespondNow(Error(ErrorUtils::FormatErrorMessage(
         kCannotUpdateMuteCaptured, base::NumberToString(tab_id))));
   }
@@ -1878,7 +1920,7 @@ bool TabsMoveFunction::MoveTab(int tab_id,
     return false;
   }
 
-  if (PictureInPictureWindowManager::IsChildWebContents(contents)) {
+  if (tabs_util::IsPictureInPictureContents(contents)) {
     *error = tabs_constants::kNotAllowedForPictureInPictureError;
     return false;
   }
@@ -2040,7 +2082,7 @@ ExtensionFunction::ResponseAction TabsReloadFunction::Run() {
     }
   }
 
-  if (PictureInPictureWindowManager::IsChildWebContents(web_contents)) {
+  if (tabs_util::IsPictureInPictureContents(web_contents)) {
     return RespondNow(
         Error(tabs_constants::kNotAllowedForPictureInPictureError));
   }
@@ -2265,7 +2307,7 @@ ExtensionFunction::ResponseAction TabsGroupFunction::Run() {
       return RespondNow(Error(tabs_constants::kNotAllowedForDevToolsError));
     }
 
-    if (PictureInPictureWindowManager::IsChildWebContents(web_contents)) {
+    if (tabs_util::IsPictureInPictureContents(web_contents)) {
       return RespondNow(
           Error(tabs_constants::kNotAllowedForPictureInPictureError));
     }
@@ -2675,23 +2717,15 @@ content::WebContents* TabsCaptureVisibleTabFunction::GetWebContentsForID(
     return nullptr;
   }
 
-  BrowserWindowInterface* browser =
-      window_controller->GetBrowserWindowInterface();
-  if (!browser) {
+  if (!ExtensionTabUtil::IsTabStripEditable(*window_controller->profile())) {
     *error = ExtensionTabUtil::kTabStripNotEditableError;
     return nullptr;
   }
-  TabListInterface* tab_list = ExtensionTabUtil::GetEditableTabList(*browser);
-  if (!tab_list) {
-    *error = ExtensionTabUtil::kTabStripNotEditableError;
-    return nullptr;
-  }
-  ::tabs::TabInterface* tab = tab_list->GetActiveTab();
-  if (!tab) {
+  content::WebContents* contents = window_controller->GetActiveTab();
+  if (!contents) {
     *error = "No active web contents to capture";
     return nullptr;
   }
-  content::WebContents* contents = tab->GetContents();
 
   if (!extension()->permissions_data()->CanCaptureVisiblePage(
           contents->GetLastCommittedURL(),
@@ -3157,8 +3191,13 @@ ExtensionFunction::ResponseAction TabsDiscardFunction::Run() {
       return RespondNow(Error(tabs_constants::kNotAllowedForDevToolsError));
     }
 
+    if (tabs_util::IsPictureInPictureContents(contents)) {
+      return RespondNow(
+          Error(tabs_constants::kNotAllowedForPictureInPictureError));
+    }
+
     BrowserWindowInterface* browser_window =
-        window->GetBrowserWindowInterface();
+        window ? window->GetBrowserWindowInterface() : nullptr;
     if (!browser_window ||
         !ExtensionTabUtil::BrowserSupportsTabs(browser_window)) {
       return RespondNow(Error(ExtensionTabUtil::kNoCurrentWindowError));

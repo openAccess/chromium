@@ -40,38 +40,6 @@ enum class EntryPointStatus {
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/glic/enums.xml:GlicEntryPointStatus)
 
-// LINT.IfChange(GlicInputModesUsed)
-enum class InputModesUsed {
-  kNone = 0,
-  kOnlyText = 1,
-  kOnlyAudio = 2,
-  kTextAndAudio = 3,
-
-  kMaxValue = kTextAndAudio,
-};
-// LINT.ThenChange(//tools/metrics/histograms/metadata/glic/enums.xml:GlicInputModesUsed)
-
-// Events related to requests to the Glic API from the web client.
-// LINT.IfChange(GlicRequestEvent)
-enum class GlicRequestEvent {
-  kRequestReceived = 0,
-  kRequestSent = 1,
-  kRequestHandlerException = 2,
-  // Deprecated: kRequestReceivedWhileHidden = 3,
-  kRequestReceivedWhileInactive = 4,
-  kMaxValue = kRequestReceivedWhileInactive,
-};
-// LINT.ThenChange(//tools/metrics/histograms/metadata/glic/enums.xml:GlicRequestEvent)
-
-// LINT.IfChange(GlicTabPinnedForSharingResult)
-enum class GlicTabPinnedForSharingResult {
-  kPinTabForSharingFailedTooManyTabs = 0,
-  kPinTabForSharingFailedNotValidForSharing = 1,
-  kPinTabForSharingSucceeded = 2,
-  kMaxValue = kPinTabForSharingSucceeded,
-};
-// LINT.ThenChange(//tools/metrics/histograms/metadata/glic/enums.xml:GlicTabPinnedForSharingResult)
-
 // LINT.IfChange(GlicOptInFlowSource)
 enum class OptInFlow {
   kGlicFre = 0,
@@ -96,11 +64,10 @@ class GlicMetrics {
   // browser session.
   void OnUserInputSubmitted();
 
-  // See glic.mojom for details. These are events from the web client.
-  void OnContextUploadStarted();
-  void OnContextUploadCompleted();
-  void OnSessionTerminated();
-  void OnResponseRated(bool positive);
+  // Called when the web client reports a response stopped, with its cause.
+  // Records the Glic.Fre.FirstResponse* histograms for the first response
+  // after the first query following FRE acceptance.
+  void OnResponseStopped(mojom::ResponseStopCause cause);
 
   // ----Public API called by other glic classes-----
   // Called when the web client reports that the user completed the
@@ -139,39 +106,9 @@ class GlicMetrics {
   void OnGlicWindowStartedOpening(bool attached,
                                   mojom::InvocationSource source);
 
-  // Called when a tab is pinned for sharing with glic. `result` indicates
-  // whether the pinning succeeded or why it failed.
-  void OnTabPinnedForSharing(GlicTabPinnedForSharingResult result);
-
-  // Called when a response is received with closed captions showing.
-  void LogClosedCaptionsShown();
-
-  // Called when a tab is activated via the glic page.
-  void OnActivateTabFromInstance(tabs::TabInterface* tab);
-
-  // Logs an error that occurred while trying to get context from the focused
-  // tab.
-  void LogGetContextFromFocusedTabError(GlicGetContextFromTabError error);
-
-  // Logs an error that occurred while trying to get context from an arbitrary
-  // tab.
-  void LogGetContextFromTabError(GlicGetContextFromTabError error);
-
-  // Logs an error that occurred while an actor tried to get context from an
-  // arbitrary tab.
-  void LogGetContextForActorFromTabError(GlicGetContextFromTabError error);
-
-  // Logs an error that occurred while trying to get image bytes from an
-  // arbitrary tab.
-  void LogGetImageBytesFromTabError(GlicGetContextFromTabError error);
-
   // Records user preferences for the profile. Called when the GlicKeyedService
   // for each profile is created.
   void RecordGlicProfilePreferences();
-
-  // Sets the input mode of the web client. Called when the web client reports
-  // its mode as the panel opens, and on every subsequent mode change.
-  void SetWebClientMode(mojom::WebClientMode mode);
 
  private:
   // Called from OnGlicWindowStartedOpening(). If consent has not been given
@@ -198,10 +135,11 @@ class GlicMetrics {
   // OnUserInputSubmitted(); null otherwise.
   base::TimeTicks fre_accepted_time_;
 
-  // The current web client input mode, as last reported via
-  // SetWebClientMode(). Used to suffix the Glic.Api.GetContext*.Error
-  // histograms.
-  mojom::WebClientMode input_mode_ = mojom::WebClientMode::kUnknown;
+  // Time at which the first query after FRE acceptance was submitted (set
+  // in OnUserInputSubmitted() while `fre_accepted_time_` was set). Cleared
+  // after the Glic.Fre.FirstResponse* metrics are recorded in
+  // OnResponseStopped(); null otherwise.
+  base::TimeTicks first_query_after_fre_time_;
 
   // Invocation source passed to the most recent OnGlicWindowStartedOpening()
   // call, so it is stored on every initial show of an embedder of any
@@ -246,9 +184,6 @@ class GlicMetrics {
   // currently showing. Set in OnInstanceOpened() and reset, after recording
   // Glic.Fre.TotalTime.*, when the onboarding is accepted or dismissed.
   base::TimeTicks onboarding_shown_time_;
-
-  // Start time of the in-flight context upload, if any.
-  std::optional<base::TimeTicks> last_upload_start_time_;
 };
 
 // Records the hotkey cleared preference metric.

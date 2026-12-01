@@ -102,6 +102,7 @@ import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabwindow.TabWindowManager;
 import org.chromium.chrome.browser.ui.favicon.FaviconHelper;
 import org.chromium.chrome.browser.ui.favicon.FaviconHelperJni;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.components.tab_groups.TabGroupsFeatureMap;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.dragdrop.DragAndDropDelegate;
@@ -445,7 +446,8 @@ public class TabStripDragHandlerTest {
     @Test
     public void test_startGroupDragAction_withOneGroupInMultiWindowMode_ReturnsTrue() {
         when(mTabModelSelector.getTotalTabCount()).thenReturn(2);
-        when(mTabModel.getTabCountForGroup(TAB_GROUP_ID)).thenReturn(2);
+        when(mTabModel.getTabCountForGroup(TabGroupId.fromOptionalToken(TAB_GROUP_ID)))
+                .thenReturn(2);
         when(mMultiWindowUtils.isInMultiWindowMode(mActivity)).thenReturn(true);
         assertTrue(
                 "Should startGroupDragAction for last group in multi-window mode.",
@@ -492,7 +494,8 @@ public class TabStripDragHandlerTest {
     @Test
     public void test_startGroupDragAction_withOneGroupAndOneWindow_ReturnsFalse() {
         when(mTabModelSelector.getTotalTabCount()).thenReturn(2);
-        when(mTabModel.getTabCountForGroup(TAB_GROUP_ID)).thenReturn(2);
+        when(mTabModel.getTabCountForGroup(TabGroupId.fromOptionalToken(TAB_GROUP_ID)))
+                .thenReturn(2);
         when(mMultiWindowUtils.isInMultiWindowMode(mActivity)).thenReturn(true);
         MultiWindowUtils.setVisibleTabbedTaskCountForTesting(1);
         assertFalse(
@@ -2204,8 +2207,8 @@ public class TabStripDragHandlerTest {
     private void setupTabGroup() {
         mGroupedTab1 = spy(MockTab.createAndInitialize(GROUPED_TAB_ID_1, mProfile));
         Tab groupedTab2 = spy(MockTab.createAndInitialize(GROUPED_TAB_ID_2, mProfile));
-        doReturn(TAB_GROUP_ID).when(mGroupedTab1).getTabGroupId();
-        doReturn(TAB_GROUP_ID).when(groupedTab2).getTabGroupId();
+        doReturn(TabGroupId.fromRawToken(TAB_GROUP_ID)).when(mGroupedTab1).getTabGroupId();
+        doReturn(TabGroupId.fromRawToken(TAB_GROUP_ID)).when(groupedTab2).getTabGroupId();
         mTabGroupBeingDragged.add(mGroupedTab1);
         mTabGroupBeingDragged.add(groupedTab2);
         mTabGroupMetadata =
@@ -2214,7 +2217,8 @@ public class TabStripDragHandlerTest {
                         mTabGroupBeingDragged,
                         /* sourceWindowIndex= */ -1,
                         mGroupedTab1.getId());
-        when(mTabModel.getTabsInGroup(TAB_GROUP_ID)).thenReturn(mTabGroupBeingDragged);
+        when(mTabModel.getTabsInGroup(TabGroupId.fromOptionalToken(TAB_GROUP_ID)))
+                .thenReturn(mTabGroupBeingDragged);
         when(mTabModel.isTabStateInitialized()).thenReturn(true);
         when(mTabModel.isTabInTabGroup(mGroupedTab1)).thenReturn(true);
         when(mTabModel.isTabInTabGroup(groupedTab2)).thenReturn(true);

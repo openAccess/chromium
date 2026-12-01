@@ -6,10 +6,14 @@
 
 #import <CommonCrypto/CommonCrypto.h>
 
+#import <optional>
+#import <vector>
+
 #import "base/apple/foundation_util.h"
 #import "base/strings/string_number_conversions.h"
 #import "components/cbor/reader.h"
 #import "components/sync/protocol/webauthn_credential_specifics.pb.h"
+#import "components/trusted_vault/trusted_vault_key_and_version.h"
 #import "components/webauthn/core/browser/passkey_model_utils.h"
 #import "device/fido/attestation_object.h"
 #import "device/fido/authenticator_data.h"
@@ -41,13 +45,19 @@ NSData* ClientDataHash() {
   return Sha256(StringToData("ClientDataHash"));
 }
 
-std::vector<std::vector<uint8_t>> TrustedVaultKeys() {
+std::vector<trusted_vault::TrustedVaultKeyAndVersion> TrustedVaultKeys() {
   const std::vector<char> key_values = {
       '\x1f', '\xfa', '\x97', '\x98', '\xdf', '\n',   '\xc7', '\xe4',
       '\xf6', 'G',    '\xd5', 'm',    'C',    '\xa2', 'P',    '\xe0',
       '\xa2', 'E',    '\x90', '\xb2', '\x86', '\xbf', '\xfc', 'E',
       '\e',   'N',    '\x15', '\xea', 'G',    '\x9b', '\x9b', '\xc8'};
-  return {std::vector<uint8_t>(key_values.begin(), key_values.end())};
+  return {trusted_vault::TrustedVaultKeyAndVersion(
+      std::vector<uint8_t>(key_values.begin(), key_values.end()),
+      /*version=*/0)};
+}
+
+std::vector<uint8_t> WrongTrustedVaultKey() {
+  return std::vector<uint8_t>(32u, 0);
 }
 
 NSArray<NSData*>* PRFInputs() {
@@ -58,7 +68,8 @@ NSArray<NSData*>* PRFInputs() {
   return [NSArray arrayWithObjects:input1, input2, nil];
 }
 
-ArchivableCredential* TestPasskeyCredential() {
+ArchivableCredential* TestPasskeyCredential(
+    std::optional<int32_t> key_version = 0) {
   std::vector<uint8_t> user_id;
   Append(user_id, StringToData("userId"));
   std::string rp_id_str("rpId");
@@ -71,11 +82,14 @@ ArchivableCredential* TestPasskeyCredential() {
               rp_id_str,
               webauthn::PasskeyModel::UserEntity(user_id, user_name_str,
                                                  user_name_str),
-              TrustedVaultKeys()[0],
-              /*trusted_vault_key_version=*/0,
+              trusted_vault::TrustedVaultKeyAndVersion(
+                  TrustedVaultKeys()[0].key, key_version.value_or(0)),
               /*device_authorization_key=*/std::nullopt,
               /*extension_input_data=*/{},
               /*extension_output_data=*/nullptr);
+  if (!key_version.has_value()) {
+    generated_passkey.first.clear_key_version();
+  }
 
   return [[ArchivableCredential alloc] initWithFavicon:nil
                                                   gaia:nil
@@ -346,4 +360,64 @@ TEST_F(PasskeyUtilTest, LargeBlobRegistrationIsSupportedWorks) {
   ASSERT_NSNE(large_blob_output, nil);
   EXPECT_TRUE([large_blob_output isSupported]);
 }
+
+// Tests that `PerformPasskeyAssertion` selects the matching
+// `trustedVaultKeyVersion` when multiple trusted vault keys are provided.
+TEST_F(PasskeyUtilTest, AssertionSucceedsWithMatchingKeyVersion) {
+  id<Credential> credential = TestPasskeyCredential(/*key_version=*/2);
+  ASSERT_NSEQ(credential.trustedVaultKeyVersion, @2);
+
+  std::vector<trusted_vault::TrustedVaultKeyAndVersion> keys = {
+      trusted_vault::TrustedVaultKeyAndVersion(WrongTrustedVaultKey(),
+                                               /*version=*/1),
+      trusted_vault::TrustedVaultKeyAndVersion(TrustedVaultKeys()[0].key,
+                                               /*version=*/2),
+      trusted_vault::TrustedVaultKeyAndVersion(WrongTrustedVaultKey(),
+                                               /*version=*/3),
+  };
+
+  PasskeyAssertionOutput passkey_assertion_output = PerformPasskeyAssertion(
+      credential, ClientDataHash(), /*allowed_credentials=*/@[],
+      std::move(keys), /*prf_inputs=*/nil, /*did_complete_uv=*/true);
+  EXPECT_TRUE(passkey_assertion_output.credential);
+}
+
+// Tests that `PerformPasskeyAssertion` does not trial-decrypt keys with
+// mismatched versions when `trustedVaultKeyVersion` is present.
+TEST_F(PasskeyUtilTest, AssertionFailsWithMismatchedKeyVersion) {
+  id<Credential> credential = TestPasskeyCredential(/*key_version=*/2);
+
+  std::vector<trusted_vault::TrustedVaultKeyAndVersion> keys = {
+      trusted_vault::TrustedVaultKeyAndVersion(TrustedVaultKeys()[0].key,
+                                               /*version=*/1),
+      trusted_vault::TrustedVaultKeyAndVersion(WrongTrustedVaultKey(),
+                                               /*version=*/2),
+  };
+
+  PasskeyAssertionOutput passkey_assertion_output = PerformPasskeyAssertion(
+      credential, ClientDataHash(), /*allowed_credentials=*/@[],
+      std::move(keys), /*prf_inputs=*/nil, /*did_complete_uv=*/true);
+  EXPECT_FALSE(passkey_assertion_output.credential);
+}
+
+// Tests that `PerformPasskeyAssertion` falls back to trial decryption across
+// multiple keys when `trustedVaultKeyVersion` is `nil`.
+TEST_F(PasskeyUtilTest, AssertionFallsBackWhenKeyVersionUnset) {
+  id<Credential> credential =
+      TestPasskeyCredential(/*key_version=*/std::nullopt);
+  ASSERT_FALSE(credential.trustedVaultKeyVersion);
+
+  std::vector<trusted_vault::TrustedVaultKeyAndVersion> keys = {
+      trusted_vault::TrustedVaultKeyAndVersion(TrustedVaultKeys()[0].key,
+                                               /*version=*/1),
+      trusted_vault::TrustedVaultKeyAndVersion(WrongTrustedVaultKey(),
+                                               /*version=*/2),
+  };
+
+  PasskeyAssertionOutput passkey_assertion_output = PerformPasskeyAssertion(
+      credential, ClientDataHash(), /*allowed_credentials=*/@[],
+      std::move(keys), /*prf_inputs=*/nil, /*did_complete_uv=*/true);
+  EXPECT_TRUE(passkey_assertion_output.credential);
+}
+
 }  // namespace credential_provider_extension

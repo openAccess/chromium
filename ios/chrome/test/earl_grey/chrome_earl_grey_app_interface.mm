@@ -62,6 +62,7 @@
 #import "ios/chrome/browser/first_run/public/first_run_util.h"
 #import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/intents/model/intents_constants.h"
+#import "ios/chrome/browser/lens/ui_bundled/lens_availability.h"
 #import "ios/chrome/browser/ntp/model/new_tab_page_util.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_feature.h"
 #import "ios/chrome/browser/popup_menu/overflow_menu/public/features.h"
@@ -375,6 +376,23 @@ NSSet<UISceneSession*>* AllSceneSessions() {
     }
   }
   return sessions;
+}
+
+// Appends every `UIContextMenuInteraction` attached to `view` or its
+// descendants (including hidden views, such as `ContextMenuPresenter`'s anchor
+// button) to `interactions`.
+void CollectContextMenuInteractions(
+    UIView* view,
+    NSMutableArray<UIContextMenuInteraction*>* interactions) {
+  for (id<UIInteraction> interaction in view.interactions) {
+    if (UIContextMenuInteraction* context_menu_interaction =
+            base::apple::ObjCCast<UIContextMenuInteraction>(interaction)) {
+      [interactions addObject:context_menu_interaction];
+    }
+  }
+  for (UIView* subview in view.subviews) {
+    CollectContextMenuInteractions(subview, interactions);
+  }
 }
 
 }  // namespace
@@ -1257,6 +1275,10 @@ NSSet<UISceneSession*>* AllSceneSessions() {
   return IsDuoSimulator();
 }
 
++ (BOOL)prepareForSimulatedDuoHingeAngle:(double)angleInDegrees {
+  return PrepareForSimulatedDuoHingeAngle(angleInDegrees);
+}
+
 + (BOOL)dispatchSimulatedDuoHingeAngle:(double)angleInDegrees {
   return DispatchSimulatedDuoHingeAngle(angleInDegrees);
 }
@@ -1914,8 +1936,8 @@ NSSet<UISceneSession*>* AllSceneSessions() {
   return base::FeatureList::IsEnabled(metrics::kDemographicMetricsReporting);
 }
 
-+ (BOOL)isProactiveSuggestionsFrameworkEnabled {
-  return IsProactiveSuggestionsFrameworkEnabled();
++ (BOOL)isPageActionMenuEnabled {
+  return IsPageActionMenuEnabled();
 }
 
 + (BOOL)appHasLaunchSwitch:(NSString*)launchSwitch {
@@ -1950,6 +1972,12 @@ NSSet<UISceneSession*>* AllSceneSessions() {
   return ios::provider::IsLensSupported() &&
          ui::GetDeviceFormFactor() != ui::DEVICE_FORM_FACTOR_TABLET &&
          search_engines::SupportsSearchImageWithLens(service);
+}
+
++ (BOOL)isLensAvailable {
+  return lens_availability::IsLensAvailable(
+      ios::TemplateURLServiceFactory::GetForProfile(
+          chrome_test_util::GetOriginalProfile()));
 }
 
 + (BOOL)isCurrentLayoutBottomOmnibox {
@@ -2354,6 +2382,86 @@ NSSet<UISceneSession*>* AllSceneSessions() {
   return InAppWaiter::Get().PrepareCondition(^bool {
     return ![self isViewAnimatingWithAccessibilityID:expectedID];
   });
+}
+
+#pragma mark - UI Utilities
+
++ (id<GREYAction>)actionToReadScreenFrame:(EDORemoteVariable*)outFrame
+                                 safeArea:(EDORemoteVariable*)outSafeArea {
+  return [GREYActionBlock
+      actionWithName:@"Read view screen bounds"
+         constraints:grey_kindOfClass([UIView class])
+        performBlock:^BOOL(id element, __strong NSError** errorOrNil) {
+          UIView* view = base::apple::ObjCCastStrict<UIView>(element);
+          UIWindow* window = view.window;
+          if (!window || !window.screen || CGRectIsEmpty(window.bounds)) {
+            if (errorOrNil) {
+              *errorOrNil = testing::NSErrorWithLocalizedDescription(
+                  @"Matched view has no valid window or screen.");
+            }
+            return NO;
+          }
+          CGRect safeBounds =
+              UIEdgeInsetsInsetRect(window.bounds, window.safeAreaInsets);
+          if (CGRectIsEmpty(safeBounds)) {
+            if (errorOrNil) {
+              *errorOrNil = testing::NSErrorWithLocalizedDescription(
+                  @"Owning window has an empty safe area.");
+            }
+            return NO;
+          }
+          CGRect viewBounds = [view convertRect:view.bounds toView:window];
+          if (CGRectIsNull(viewBounds) || CGRectIsEmpty(viewBounds)) {
+            if (errorOrNil) {
+              *errorOrNil = testing::NSErrorWithLocalizedDescription(
+                  @"Matched view has an empty frame.");
+            }
+            return NO;
+          }
+          id<UICoordinateSpace> screenSpace = window.screen.coordinateSpace;
+          outFrame.object =
+              [NSValue valueWithCGRect:[window convertRect:viewBounds
+                                           toCoordinateSpace:screenSpace]];
+          outSafeArea.object =
+              [NSValue valueWithCGRect:[window convertRect:safeBounds
+                                           toCoordinateSpace:screenSpace]];
+          return YES;
+        }];
+}
+
++ (id<GREYAction>)actionToDismissContextMenu {
+  return [GREYActionBlock
+      actionWithName:@"Dismiss context menu"
+         constraints:grey_kindOfClass([UIView class])
+        performBlock:^BOOL(id element, __strong NSError** errorOrNil) {
+          UIView* view = base::apple::ObjCCastStrict<UIView>(element);
+          UIWindow* window = view.window;
+          if (!window) {
+            if (errorOrNil) {
+              *errorOrNil = testing::NSErrorWithLocalizedDescription(
+                  @"Matched view has no valid window.");
+            }
+            return NO;
+          }
+          NSArray<UIWindow*>* windows =
+              window.windowScene ? window.windowScene.windows : @[ window ];
+          NSMutableArray<UIContextMenuInteraction*>* interactions =
+              [[NSMutableArray alloc] init];
+          for (UIWindow* sceneWindow in windows) {
+            CollectContextMenuInteractions(sceneWindow, interactions);
+          }
+          if (interactions.count == 0) {
+            if (errorOrNil) {
+              *errorOrNil = testing::NSErrorWithLocalizedDescription(
+                  @"No UIContextMenuInteraction found in window scene.");
+            }
+            return NO;
+          }
+          for (UIContextMenuInteraction* interaction in interactions) {
+            [interaction dismissMenu];
+          }
+          return YES;
+        }];
 }
 
 @end

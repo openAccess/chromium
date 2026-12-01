@@ -687,7 +687,14 @@ FormFiller::GetFieldFillingSkipReasons(
   type_count.reserve(form.fields().size());
 
   if (filling_product == FillingProduct::kAddress) {
-    blocked_fields.insert_range(GetFieldsFillableByAutofillAi(form, client));
+    // If an address fill is triggered on `trigger_field`, Autofill AI did not
+    // claim this operation on `trigger_field` (e.g., it had no matching
+    // suggestions), so `trigger_field` itself must remain fillable while other
+    // AI-fillable fields in the form stay blocked.
+    base::flat_set<FieldGlobalId> ai_fields =
+        GetFieldsFillableByAutofillAi(form, client);
+    ai_fields.erase(trigger_field.global_id());
+    blocked_fields.insert_range(ai_fields);
   }
 
   auto skip_reasons =
@@ -846,6 +853,8 @@ void FormFiller::UndoAutofill(mojom::ActionPersistence action_persistence,
           previous_state.autofill_source_profile_guid);
       autofill_field.set_autofilled_type(previous_state.autofilled_type);
       autofill_field.set_filling_product(previous_state.filling_product);
+      autofill_field.set_filled_entity_record_type(
+          previous_state.filled_entity_record_type);
     }
   }
 
@@ -897,6 +906,7 @@ void FormFiller::FillOrPreviewField(mojom::ActionPersistence action_persistence,
     field->AddFieldModifier(FieldModifier::kAutofill);
     field->set_autofilled_type(field_type_used);
     field->set_filling_product(filling_product);
+    field->set_filled_entity_record_type(std::nullopt);
     field->AppendLogEventIfNotRepeated(FillFieldLogEvent{
         .fill_event_id = GetNextFillEventId(),
         .had_value_before_filling = ToOptionalBoolean(!field->value().empty()),
@@ -1518,15 +1528,13 @@ FormFiller::GetFieldFillingData(
       absl::Overload{
           [&](const AutofillProfile* profile) {
             return GetFillingValueAndTypeForProfile(
-                CHECK_DEREF(profile),
-                std::string(manager_->client().GetAppLocale().tag_string()),
+                CHECK_DEREF(profile), manager_->client().GetAppLocale(),
                 field.Type().GetAddressType(), field,
                 manager_->client().GetAddressNormalizer(), failure_to_fill);
           },
           [&](const CreditCard* credit_card) {
             return GetFillingValueAndTypeForCreditCard(
-                CHECK_DEREF(credit_card),
-                std::string(manager_->client().GetAppLocale().tag_string()),
+                CHECK_DEREF(credit_card), manager_->client().GetAppLocale(),
                 action_persistence, field,
                 manager_->client().IsCvcSavingSupported(), failure_to_fill);
           },
@@ -1538,7 +1546,7 @@ FormFiller::GetFieldFillingData(
                 entity_and_fields_and_types.second;
             return GetFillingValueAndTypeForEntity(
                 entity, fields, field, action_persistence,
-                std::string(manager_->client().GetAppLocale().tag_string()),
+                manager_->client().GetAppLocale(),
                 manager_->client().GetAddressNormalizer());
           },
           [&](const VerifiedProfile* profile) {
@@ -1630,6 +1638,11 @@ void FormFiller::UpdateCacheOnFill(
         std::get<const CreditCard*>(filling_payload)->is_bnpl_card()) {
       field->set_was_filled_with_bnpl(true);
     }
+    field->set_filled_entity_record_type(
+        filling_product == FillingProduct::kAutofillAi
+            ? std::optional(std::get<const EntityInstance*>(filling_payload)
+                                ->record_type())
+            : std::nullopt);
   }
 }
 

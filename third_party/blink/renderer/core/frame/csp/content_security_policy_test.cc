@@ -9,7 +9,6 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/with_feature_override.h"
-#include "build/build_config.h"
 #include "services/network/public/cpp/features.h"
 #include "testing/gmock/include/gmock/gmock-matchers.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -489,57 +488,72 @@ TEST_F(ContentSecurityPolicyTest, NonceInline) {
     SCOPED_TRACE(testing::Message() << "Policy: `" << test.policy
                                     << "`, Nonce: `" << test.nonce << "`");
 
-    unsigned expected_reports = test.allowed ? 0u : 1u;
-    auto* element = MakeGarbageCollected<HTMLScriptElement>(
-        *window->document(), CreateElementFlags());
+    for (auto reporting_disposition :
+         {ReportingDisposition::kReport,
+          ReportingDisposition::kSuppressReporting}) {
+      unsigned expected_reports =
+          (test.allowed ||
+           reporting_disposition == ReportingDisposition::kSuppressReporting)
+              ? 0u
+              : 1u;
+      auto* element = MakeGarbageCollected<HTMLScriptElement>(
+          *window->document(), CreateElementFlags());
 
-    // Enforce 'script-src'
-    Persistent<ContentSecurityPolicy> policy =
-        MakeGarbageCollected<ContentSecurityPolicy>();
-    policy->BindToDelegate(window->GetContentSecurityPolicyDelegate());
-    policy->AddPolicies(ParseContentSecurityPolicies(
-        String("script-src ") + test.policy,
-        ContentSecurityPolicyType::kEnforce, ContentSecurityPolicySource::kHTTP,
-        *secure_origin));
-    EXPECT_EQ(test.allowed,
-              policy->AllowInline(ContentSecurityPolicy::InlineType::kScript,
-                                  element, content, String(test.nonce),
-                                  context_url, context_position));
-    EXPECT_EQ(expected_reports, policy->violation_reports_sent_.size());
+      // Enforce 'script-src'
+      Persistent<ContentSecurityPolicy> policy =
+          MakeGarbageCollected<ContentSecurityPolicy>();
+      policy->BindToDelegate(window->GetContentSecurityPolicyDelegate());
+      policy->AddPolicies(ParseContentSecurityPolicies(
+          String("script-src ") + test.policy,
+          ContentSecurityPolicyType::kEnforce,
+          ContentSecurityPolicySource::kHTTP, *secure_origin));
+      EXPECT_EQ(
+          test.allowed,
+          policy->AllowInline(ContentSecurityPolicy::InlineType::kScript,
+                              element, content, String(test.nonce), context_url,
+                              context_position, reporting_disposition));
+      EXPECT_EQ(expected_reports, policy->violation_reports_sent_.size());
 
-    // Enforce 'style-src'
-    policy = MakeGarbageCollected<ContentSecurityPolicy>();
-    policy->BindToDelegate(window->GetContentSecurityPolicyDelegate());
-    policy->AddPolicies(ParseContentSecurityPolicies(
-        String("style-src ") + test.policy, ContentSecurityPolicyType::kEnforce,
-        ContentSecurityPolicySource::kHTTP, *secure_origin));
-    EXPECT_EQ(test.allowed,
-              policy->AllowInline(ContentSecurityPolicy::InlineType::kStyle,
-                                  element, content, String(test.nonce),
-                                  context_url, context_position));
-    EXPECT_EQ(expected_reports, policy->violation_reports_sent_.size());
+      // Enforce 'style-src'
+      policy = MakeGarbageCollected<ContentSecurityPolicy>();
+      policy->BindToDelegate(window->GetContentSecurityPolicyDelegate());
+      policy->AddPolicies(ParseContentSecurityPolicies(
+          String("style-src ") + test.policy,
+          ContentSecurityPolicyType::kEnforce,
+          ContentSecurityPolicySource::kHTTP, *secure_origin));
+      EXPECT_EQ(
+          test.allowed,
+          policy->AllowInline(ContentSecurityPolicy::InlineType::kStyle,
+                              element, content, String(test.nonce), context_url,
+                              context_position, reporting_disposition));
+      EXPECT_EQ(expected_reports, policy->violation_reports_sent_.size());
 
-    // Report 'script-src'
-    policy = MakeGarbageCollected<ContentSecurityPolicy>();
-    policy->BindToDelegate(window->GetContentSecurityPolicyDelegate());
-    policy->AddPolicies(ParseContentSecurityPolicies(
-        String("script-src ") + test.policy, ContentSecurityPolicyType::kReport,
-        ContentSecurityPolicySource::kHTTP, *secure_origin));
-    EXPECT_TRUE(policy->AllowInline(ContentSecurityPolicy::InlineType::kScript,
-                                    element, content, String(test.nonce),
-                                    context_url, context_position));
-    EXPECT_EQ(expected_reports, policy->violation_reports_sent_.size());
+      // Report 'script-src'
+      policy = MakeGarbageCollected<ContentSecurityPolicy>();
+      policy->BindToDelegate(window->GetContentSecurityPolicyDelegate());
+      policy->AddPolicies(ParseContentSecurityPolicies(
+          String("script-src ") + test.policy,
+          ContentSecurityPolicyType::kReport,
+          ContentSecurityPolicySource::kHTTP, *secure_origin));
+      EXPECT_TRUE(
+          policy->AllowInline(ContentSecurityPolicy::InlineType::kScript,
+                              element, content, String(test.nonce), context_url,
+                              context_position, reporting_disposition));
+      EXPECT_EQ(expected_reports, policy->violation_reports_sent_.size());
 
-    // Report 'style-src'
-    policy = MakeGarbageCollected<ContentSecurityPolicy>();
-    policy->BindToDelegate(window->GetContentSecurityPolicyDelegate());
-    policy->AddPolicies(ParseContentSecurityPolicies(
-        String("style-src ") + test.policy, ContentSecurityPolicyType::kReport,
-        ContentSecurityPolicySource::kHTTP, *secure_origin));
-    EXPECT_TRUE(policy->AllowInline(ContentSecurityPolicy::InlineType::kStyle,
-                                    element, content, String(test.nonce),
-                                    context_url, context_position));
-    EXPECT_EQ(expected_reports, policy->violation_reports_sent_.size());
+      // Report 'style-src'
+      policy = MakeGarbageCollected<ContentSecurityPolicy>();
+      policy->BindToDelegate(window->GetContentSecurityPolicyDelegate());
+      policy->AddPolicies(ParseContentSecurityPolicies(
+          String("style-src ") + test.policy,
+          ContentSecurityPolicyType::kReport,
+          ContentSecurityPolicySource::kHTTP, *secure_origin));
+      EXPECT_TRUE(policy->AllowInline(ContentSecurityPolicy::InlineType::kStyle,
+                                      element, content, String(test.nonce),
+                                      context_url, context_position,
+                                      reporting_disposition));
+      EXPECT_EQ(expected_reports, policy->violation_reports_sent_.size());
+    }
   }
 }
 
@@ -787,16 +801,7 @@ TEST_F(ContentSecurityPolicyTest, RequestsAllowedWhenBypassingCSP) {
   SchemeRegistry::
       RemoveURLSchemeRegisteredAsBypassingContentSecurityPolicyForTest("https");
 }
-// TODO(crbug.com/585642828): Crashes in batched runs on Android because
-// IsBeforeThreadCreated() is false once an earlier test created a thread.
-#if BUILDFLAG(IS_ANDROID)
-#define MAYBE_FilesystemAllowedWhenBypassingCSP \
-  DISABLED_FilesystemAllowedWhenBypassingCSP
-#else
-#define MAYBE_FilesystemAllowedWhenBypassingCSP \
-  FilesystemAllowedWhenBypassingCSP
-#endif
-TEST_F(ContentSecurityPolicyTest, MAYBE_FilesystemAllowedWhenBypassingCSP) {
+TEST_F(ContentSecurityPolicyTest, FilesystemAllowedWhenBypassingCSP) {
   const KURL base;
   CreateExecutionContext();
   execution_context->GetSecurityContext().SetSecurityOrigin(

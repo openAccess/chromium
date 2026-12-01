@@ -126,6 +126,8 @@ import org.chromium.chrome.browser.ui.signin.GoogleActivityController;
 import org.chromium.chrome.browser.ui.signin.history_sync.HistorySyncHelper;
 import org.chromium.chrome.browser.url_constants.UrlConstantResolver;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
+import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
+import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.util.ActivityTestUtils;
 import org.chromium.chrome.test.util.ChromeRenderTestRule;
 import org.chromium.chrome.test.util.browser.signin.SigninTestRule;
@@ -213,6 +215,9 @@ public class ManageSyncSettingsTest {
 
     private final SyncTestRule mSyncTestRule = new SyncTestRule();
 
+    private final AutoResetCtaTransitTestRule mCtaTestRule =
+            ChromeTransitTestRules.fastAutoResetCtaActivityRule();
+
     private final SettingsTestRule<ManageSyncSettings> mSettingsTestRule =
             new SettingsTestRule<>(ManageSyncSettings.class);
 
@@ -226,6 +231,7 @@ public class ManageSyncSettingsTest {
     @Rule
     public final RuleChain mRuleChain =
             RuleChain.outerRule(mSyncTestRule)
+                    .around(mCtaTestRule)
                     .around(mSettingsTestRule)
                     .around(mSettingsSearchTestRule);
 
@@ -255,6 +261,7 @@ public class ManageSyncSettingsTest {
 
     @Before
     public void setUp() {
+        mCtaTestRule.startOnBlankPage();
         UnifiedConsentServiceBridgeJni.setInstanceForTesting(mUnifiedConsentServiceBridgeMock);
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -441,10 +448,7 @@ public class ManageSyncSettingsTest {
     @Test
     @LargeTest
     @Feature({"Sync"})
-    @DisableFeatures({
-        SigninFeatures.SIGN_OUT_OF_CHROME,
-        SigninFeatures.SIGN_OUT_DELETES_BROWSING_DATA
-    })
+    @Restriction(DeviceFormFactor.PHONE_OR_TABLET)
     public void testPressingSignOut() {
         mSyncTestRule.setUpAccountAndSignInForTesting();
 
@@ -461,10 +465,6 @@ public class ManageSyncSettingsTest {
     @Test
     @LargeTest
     @Feature({"Sync"})
-    @EnableFeatures({
-        SigninFeatures.SIGN_OUT_OF_CHROME,
-        SigninFeatures.SIGN_OUT_DELETES_BROWSING_DATA
-    })
     @Restriction(DeviceFormFactor.DESKTOP)
     public void testPressingSignOut_desktopSignOut() {
         mSyncTestRule.setUpAccountAndSignInForTesting();
@@ -1412,7 +1412,8 @@ public class ManageSyncSettingsTest {
     }
 
     @Test
-    @SmallTest
+    @LargeTest
+    @RequiresRestart("Sets custom passphrase Nigori on FakeServer without decrypting")
     public void testFirstTextViewInPassphraseDialogNotReceivingFocus() {
         mSyncTestRule.getFakeServerHelper().setCustomPassphraseNigori("passphrase");
 
@@ -1442,6 +1443,7 @@ public class ManageSyncSettingsTest {
 
     @Test
     @LargeTest
+    @RequiresRestart("Sets custom passphrase Nigori on FakeServer without decrypting")
     public void testWrongPassphraseShowsIncorrectPassphraseError() throws Exception {
         mSyncTestRule.getFakeServerHelper().setCustomPassphraseNigori("passphrase");
 
@@ -1784,7 +1786,6 @@ public class ManageSyncSettingsTest {
     @Test
     @SmallTest
     @Feature({"Sync"})
-    @EnableFeatures(SigninFeatures.SWITCH_TO_INCOGNITO_IN_SETTINGS)
     public void testSwitchToIncognitoPreferenceVisibleOnDesktop() {
         DeviceInfo.setIsDesktopForTesting(true);
         mSyncTestRule.setUpAccountAndSignInForTesting();
@@ -1799,7 +1800,6 @@ public class ManageSyncSettingsTest {
     @Test
     @SmallTest
     @Feature({"Sync"})
-    @EnableFeatures(SigninFeatures.SWITCH_TO_INCOGNITO_IN_SETTINGS)
     public void testSwitchToIncognitoPreferenceHiddenOnNonDesktop() {
         DeviceInfo.setIsDesktopForTesting(false);
         mSyncTestRule.setUpAccountAndSignInForTesting();
@@ -1814,7 +1814,6 @@ public class ManageSyncSettingsTest {
     @Test
     @SmallTest
     @Feature({"Sync"})
-    @EnableFeatures(SigninFeatures.SWITCH_TO_INCOGNITO_IN_SETTINGS)
     public void testSwitchToIncognitoPreferenceHiddenWhenIncognitoDisabledByPolicy() {
         DeviceInfo.setIsDesktopForTesting(true);
         IncognitoUtils.setEnabledForTesting(false);
@@ -1830,7 +1829,6 @@ public class ManageSyncSettingsTest {
     @Test
     @SmallTest
     @Feature({"Sync"})
-    @EnableFeatures(SigninFeatures.SWITCH_TO_INCOGNITO_IN_SETTINGS)
     public void testSwitchToIncognitoPreferenceClickOpensIncognitoTab() {
         assertOpensIncognitoSession(
                 /* openAsWindow= */ false,
@@ -1842,7 +1840,6 @@ public class ManageSyncSettingsTest {
     @Test
     @SmallTest
     @Feature({"Sync"})
-    @EnableFeatures(SigninFeatures.SWITCH_TO_INCOGNITO_IN_SETTINGS)
     public void testSwitchToIncognitoPreferenceClickOpensIncognitoWindow() {
         assertOpensIncognitoSession(
                 /* openAsWindow= */ true,
@@ -1857,7 +1854,6 @@ public class ManageSyncSettingsTest {
     @Test
     @SmallTest
     @Feature({"Sync"})
-    @EnableFeatures(SigninFeatures.SWITCH_TO_INCOGNITO_IN_SETTINGS)
     public void testSwitchToIncognitoPreferenceLearnMoreLinkClickOpensHelpPage() {
         DeviceInfo.setIsDesktopForTesting(true);
         mSyncTestRule.setUpAccountAndSignInForTesting();
@@ -1953,16 +1949,33 @@ public class ManageSyncSettingsTest {
     @Test
     @MediumTest
     @EnableFeatures(ChromeFeatureList.SETTINGS_IN_TAB)
-    // On desktop these flags put a confirmation dialog between the click and the sign-out. The
-    // supplier is read on the click, before that, so sign out directly as testPressingSignOut does.
-    @DisableFeatures({
-        SigninFeatures.SIGN_OUT_OF_CHROME,
-        SigninFeatures.SIGN_OUT_DELETES_BROWSING_DATA
-    })
-    @Restriction(DeviceFormFactor.TABLET_OR_DESKTOP)
+    @Restriction(DeviceFormFactor.ONLY_TABLET)
     public void testSettingsInTabThemeChange_signOut() {
+        clickSignOutAfterSettingsInTabThemeChange();
+
+        assertNull(mSyncTestRule.getSigninTestRule().getPrimaryAccount());
+    }
+
+    /**
+     * Same as {@link #testSettingsInTabThemeChange_signOut()}, but on desktop, where a confirmation
+     * dialog is shown before signing out. The snackbar supplier is read on the button click, before
+     * that dialog.
+     */
+    @Test
+    @MediumTest
+    @EnableFeatures(ChromeFeatureList.SETTINGS_IN_TAB)
+    @Restriction(DeviceFormFactor.DESKTOP)
+    public void testSettingsInTabThemeChange_signOut_desktop() {
+        clickSignOutAfterSettingsInTabThemeChange();
+        onView(withText(R.string.sign_out)).inRoot(isDialog()).perform(click());
+
+        assertNull(mSyncTestRule.getSigninTestRule().getPrimaryAccount());
+    }
+
+    /** Opens account settings in a tab, recreates the activity and clicks the sign-out button. */
+    private void clickSignOutAfterSettingsInTabThemeChange() {
         mSyncTestRule.setUpAccountAndSignInForTesting();
-        mSyncTestRule.loadUrl("chrome-native://settings/account");
+        mCtaTestRule.loadUrl("chrome-native://settings/account");
         waitForView(withText(R.string.account_section_header));
 
         recreateActivityForThemeChange();
@@ -1971,18 +1984,18 @@ public class ManageSyncSettingsTest {
         onView(allOf(withId(R.id.recycler_view), isDescendantOfA(withId(R.id.preferences_detail))))
                 .perform(RecyclerViewActions.scrollToLastPosition());
         onView(withId(R.id.sign_out_button)).perform(click());
-
-        assertNull(mSyncTestRule.getSigninTestRule().getPrimaryAccount());
     }
 
     /** Recreates the activity the way a theme change does, which detaches the tab first. */
     private void recreateActivityForThemeChange() {
-        ChromeTabbedActivity activity = mSyncTestRule.getActivity();
-        mSyncTestRule.setActivity(
-                ApplicationTestUtils.waitForActivityWithClass(
-                        ChromeTabbedActivity.class,
-                        Stage.RESUMED,
-                        activity::onNightModeStateChanged));
+        ChromeTabbedActivity activity = mCtaTestRule.getActivity();
+        mCtaTestRule
+                .getActivityTestRule()
+                .setActivity(
+                        ApplicationTestUtils.waitForActivityWithClass(
+                                ChromeTabbedActivity.class,
+                                Stage.RESUMED,
+                                activity::onNightModeStateChanged));
     }
 
     @Test
@@ -2007,7 +2020,6 @@ public class ManageSyncSettingsTest {
 
     @Test
     @SmallTest
-    @EnableFeatures(SigninFeatures.SIGN_OUT_OF_CHROME)
     public void testPreferenceScreenMatchesSearchIndex_signedIn_desktop() {
         DeviceInfo.setIsDesktopForTesting(true);
         mSyncTestRule.setUpAccountAndSignInForTesting();

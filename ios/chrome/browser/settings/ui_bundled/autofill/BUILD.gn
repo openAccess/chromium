@@ -24,6 +24,7 @@ source_set("autofill") {
   deps = [
     ":constants",
     ":shared_ui",
+    "//base/i18n:language_tag",
     "//components/application_locale_storage",
     "//components/autofill/core/browser",
     "//components/autofill/core/common",
@@ -170,7 +171,7 @@ source_set("eg2_tests") {
     "//components/sync/base:features",
     "//ios/chrome/app/strings",
     "//ios/chrome/browser/authentication/test:eg_test_support+eg2",
-    "//ios/chrome/browser/autofill/ui_bundled:eg_test_support+eg2",
+    "//ios/chrome/browser/autofill/test:eg_test_support+eg2",
     "//ios/chrome/browser/autofill/ui_bundled/address_editor:constants",
     "//ios/chrome/browser/autofill/ui_bundled/bottom_sheet:constants",
     "//ios/chrome/browser/device_reauth/test:eg_test_support+eg2",

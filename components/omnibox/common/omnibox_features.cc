@@ -288,10 +288,6 @@ BASE_FEATURE(kOmniboxWebUIDetachWebContentsOnHide, ENABLED);
 // when hidden.
 BASE_FEATURE(kOmniboxFullWebUIDetachWebContentsOnHide, ENABLED);
 
-// When enabled, the Omnibox WebUI popup will mark its web contents as hidden
-// when hidden, to unlock frames from compositor cache.
-BASE_FEATURE(kOmniboxWebUIPopupMarkAsHidden, ENABLED);
-
 // When enabled, the Omnibox WebUI popup will evict its saved compositor frame
 // when hidden.
 BASE_FEATURE(kOmniboxWebUIEvictOnHide, DISABLED);
@@ -331,11 +327,6 @@ BASE_FEATURE(kOmniboxWebUISizeWebViewToPreferredHeight, DISABLED);
 // preferred height in RoundedOmniboxResultsFrame and eliminates transient
 // height resets on hide/tab switch.
 BASE_FEATURE(kOmniboxFullWebUISizeWebViewToPreferredHeight, DISABLED);
-
-// When enabled, the Omnibox WebUI popup presenter will explicitly hide the
-// widget upon creation, preventing pre-warmed child widgets from inheriting
-// parent window visibility and locking compositor frames.
-BASE_FEATURE(kOmniboxWebUIPopupHideOnCreation, DISABLED);
 
 // When enabled, a WebUI omnibox popup presenter creates its native widget on
 // the first `Show()` instead of when the popup is created with the browser
@@ -449,6 +440,10 @@ BASE_FEATURE(kOmniboxPrefetchSelectedSuggestionsOmtAndroid, DISABLED);
 // Enables simultaneous prefetch and navigation on Enter KeyDown in Omnibox.
 BASE_FEATURE(kOmniboxSearchPrefetchOnEnterKeyDown, DISABLED);
 
+// Enables search prefetch when the soft keyboard (IME) signals a touch-down on
+// its Search/Go action key, ahead of the key release.
+BASE_FEATURE(kOmniboxSearchPrefetchOnImeActionKeyDown, DISABLED);
+
 // If enabled, surfaces recent tabs, including tabs from other devices, as
 // suggestions in the Android Tab Search overlay.
 BASE_FEATURE(kAndroidTabSearchRecentTabs, DISABLED);
@@ -487,9 +482,6 @@ BASE_FEATURE(kTruncateSearchUrlOq, DISABLED);
 // When enabled, truncates the length of the value attached to the "q" URL
 // parameter of search URLs.
 BASE_FEATURE(kTruncateSearchUrlQ, DISABLED);
-
-// Enable asynchronous Fusebox view inflation.
-BASE_FEATURE(kOmniboxFuseboxAsyncInflation, DISABLED);
 
 // When enabled, the Android omnibox suggestions container starts inflating on a
 // background thread as soon as AutocompleteCoordinator is created (rather than
@@ -614,7 +606,7 @@ BASE_FEATURE(kForceDriveDisclaimerAccepted,
 BASE_FEATURE(kComposeboxVerbatimMatchZeroSuggest, ENABLED);
 
 // Whether to disable warmup requests for the composebox.
-BASE_FEATURE(kDisableComposeboxWarmupRequests, DISABLED);
+BASE_FEATURE(kDisableComposeboxWarmupRequests, ENABLED);
 
 // Enables passthrough params to be sent to the AIM eligibility service.
 BASE_FEATURE(kAimUrlInterceptPassthrough, DISABLED);
@@ -701,9 +693,10 @@ BASE_FEATURE(kUrlBarWithoutLigatures, ENABLED);
 // the omnibox instead (b/514550853).
 BASE_FEATURE(kUrlBarNoHandwritingBoundsAbove, ENABLED);
 
-// If enabled, Java-cached ZPS will be served.
-// The cached ZPS made sense on sub-4GB Android Go devices
-BASE_FEATURE(kServeJavaCachedZeroSuggest, ENABLED);
+// When enabled, the UrlBar switches IME input type between URL entry
+// (TYPE_TEXT_VARIATION_URI) for conventional requests and natural text
+// composition for AI Mode requests, restarting input on transitions.
+BASE_FEATURE(kOmniboxUrlBarAimNaturalTextIme, DISABLED);
 
 // If enabled, OmniboxSuggestionsDropdown will force reset the scroll position
 // of the Omnibox suggestion list to the top during any re-layout.
@@ -723,9 +716,9 @@ BASE_FEATURE(kOmniboxSessionlessVoiceSearch, ENABLED);
 // Kill switch for suppressing status icon during HTTP/HTTPS navigation.
 BASE_FEATURE(kSuppressStatusIconDuringHttpNavigation, ENABLED);
 
-// Enables computing and probing alternative navigation matches for intranet
-// redirects on Android.
-BASE_FEATURE(kOmniboxAndroidIntranetRedirect, DISABLED);
+// Kill switch for computing and probing alternative navigation matches for
+// intranet redirects on Android.
+BASE_FEATURE(kOmniboxAndroidIntranetRedirect, ENABLED);
 
 // If enabled, the Omnibox, New Tab Page and toolbar mic buttons delegate voice
 // capture and transcription to the Android Google App Voice Plate (via an
@@ -737,6 +730,11 @@ BASE_FEATURE(kOmniboxVoicePlateIntent, DISABLED);
 // gfx::VectorIcon definitions (shared with desktop) instead of being sourced
 // from Android XML drawables.
 BASE_FEATURE(kOmniboxNativeVectorIcons, DISABLED);
+
+// If enabled, Fusebox icons identified by IconResourceIds (e.g. tool and model
+// icons) are rendered from the native OmniboxIconSource, falling back to the
+// bundled Android drawables when an icon is unavailable.
+BASE_FEATURE(kOmniboxFuseboxNativeIcons, DISABLED);
 
 // If enabled, the AI Mode button in the desktop omnibox is stateful: it stays
 // visible in AI Mode, and turns into a send button once there is something to
@@ -750,11 +748,11 @@ static int64_t JNI_OmniboxFeatureMap_GetNativeMap(JNIEnv* env) {
       &kForceAndroidRealbox,
       &kOmniboxTouchDownTriggerForPrefetch,
       &kOmniboxPrefetchSelectedSuggestionsOmtAndroid,
-      &kOmniboxFuseboxAsyncInflation,
       &kOmniboxEarlyInflation,
       &kRichAutocompletion,
       &kUrlBarWithoutLigatures,
       &kUrlBarNoHandwritingBoundsAbove,
+      &kOmniboxUrlBarAimNaturalTextIme,
       &kPostDelayedTaskFocusTab,
       &kOmniboxMobileParityUpdateV2,
       &kOmniboxXGeoFailClosedOnPreciseLeak,
@@ -768,7 +766,6 @@ static int64_t JNI_OmniboxFeatureMap_GetNativeMap(JNIEnv* env) {
       &kOmniboxFuseboxUserEdTabPickerIph,
       &kOmniboxFuseboxUserEdFakeboxAnimation,
       &kOmniboxFuseboxUserEdGuidedTour,
-      &kServeJavaCachedZeroSuggest,
       &kAIMSuppressVerbatimMatch,
       &kAim3pEntrypoint,
       &kResetSuggestionsScroll,
@@ -776,6 +773,7 @@ static int64_t JNI_OmniboxFeatureMap_GetNativeMap(JNIEnv* env) {
       &kExactMatchFavicons,
       &kStarterPackExpansion,
       &kOmniboxSearchPrefetchOnEnterKeyDown,
+      &kOmniboxSearchPrefetchOnImeActionKeyDown,
       &kOmniboxAimImageDownscaling,
       &kOmniboxDebounceKeyboardVisibility,
       &kOmniboxDisableTabsForCanvas,
@@ -786,6 +784,7 @@ static int64_t JNI_OmniboxFeatureMap_GetNativeMap(JNIEnv* env) {
       &kAndroidTabSearchCloseTabButton,
       &kOmniboxVoicePlateIntent,
       &kOmniboxNativeVectorIcons,
+      &kOmniboxFuseboxNativeIcons,
       &kOmniboxStatefulAiModeButton};
   static base::NoDestructor<base::android::FeatureMap> kFeatureMap(
       kFeaturesExposedToJava);

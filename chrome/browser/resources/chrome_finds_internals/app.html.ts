@@ -47,8 +47,7 @@ export function getHtml(this: ChromeFindsInternalsAppElement) {
   <h2>History Dump</h2>
   <div id="history-dump-container">
     <textarea id="history-json-output" rows="10" readonly
-        .value="${this.historyJson_}">
-    </textarea>
+        .value="${this.historyJson_}"></textarea>
     <div class="button-row">
       <cr-button id="copy-history-btn" @click="${this.onCopyHistoryClick_}">
         Copy to Clipboard
@@ -60,8 +59,8 @@ export function getHtml(this: ChromeFindsInternalsAppElement) {
 <section id="log-section">
   <h2>Log</h2>
   <div id="log-container">
-    ${this.logs_.map(log => html`
-      <div class="log-entry">${log}</div>
+    ${this.logs_.map(item => html`
+      <div class="log-entry">${item}</div>
     `)}
   </div>
 </section>`;

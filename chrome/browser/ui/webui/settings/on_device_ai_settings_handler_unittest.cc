@@ -9,7 +9,9 @@
 
 #include "base/byte_size.h"
 #include "base/memory/raw_ptr.h"
+#include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/values.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/testing_browser_process.h"
@@ -20,12 +22,14 @@
 #include "content/public/browser/web_ui.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_web_ui.h"
+#include "media/base/media_switches.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/text/bytes_formatting.h"
 
 namespace {
 using optimization_guide::OnDeviceBaseModel;
+using optimization_guide::OnDeviceModelCategory;
 using optimization_guide::OnDeviceModelControl;
 using optimization_guide::model_execution::prefs::localstate::
     kOnDeviceAiUserSettingsEnabled;
@@ -35,9 +39,7 @@ class FakeOnDeviceModelControl : public OnDeviceModelControl {
   FakeOnDeviceModelControl() = default;
   ~FakeOnDeviceModelControl() override = default;
 
-  void SetInstalledModels(std::vector<InstalledModel> models) {
-    models_ = std::move(models);
-  }
+  void SetModels(std::vector<ModelInfo> models) { models_ = std::move(models); }
 
   const std::vector<OnDeviceBaseModel>& uninstalled_models() const {
     return uninstalled_models_;
@@ -46,21 +48,27 @@ class FakeOnDeviceModelControl : public OnDeviceModelControl {
   // OnDeviceModelControl:
   void UninstallModels() override { models_.clear(); }
 
+  void InstallCapability(OnDeviceBaseModel base_model) override {}
+
   void UninstallCapability(OnDeviceBaseModel base_model) override {
     uninstalled_models_.push_back(base_model);
-    std::erase_if(models_, [base_model](const InstalledModel& model) {
-      return model.base_model == base_model;
-    });
+    for (auto& model : models_) {
+      if (model.base_model == base_model) {
+        model.status = ModelStatus::kDownloadable;
+        model.size_bytes = 0;
+      }
+    }
   }
 
-  void GetInstalledModels(InstalledModelsCallback callback) override {
+  void GetModels(ModelsCallback callback) override {
     std::move(callback).Run(models_);
   }
 
   ModelInstallState GetModelInstallState(
       OnDeviceBaseModel base_model) const override {
     for (const auto& model : models_) {
-      if (model.base_model == base_model) {
+      if (model.base_model == base_model &&
+          model.status == ModelStatus::kReady) {
         return ModelInstallState::kInstalled;
       }
     }
@@ -76,7 +84,7 @@ class FakeOnDeviceModelControl : public OnDeviceModelControl {
   void RemoveObserver(Observer* observer) override {}
 
  private:
-  std::vector<InstalledModel> models_;
+  std::vector<ModelInfo> models_;
   std::vector<OnDeviceBaseModel> uninstalled_models_;
 };
 
@@ -249,33 +257,44 @@ TEST_F(OnDeviceAiSettingsHandlerTest, GetCapabilities_NoModelControl) {
   EXPECT_EQ("cr.webUIResponse", call_data.function_name());
   EXPECT_EQ("callback_id", call_data.arg1()->GetString());
   EXPECT_TRUE(call_data.arg2()->GetBool());
-  const base::DictValue& result = call_data.arg3()->GetDict();
-  EXPECT_EQ(base::UTF16ToUTF8(ui::FormatBytes(base::ByteSize(0))),
-            *result.FindString("totalSize"));
-  EXPECT_TRUE(result.FindList("capabilities")->empty());
+  EXPECT_TRUE(call_data.arg3()->GetList().empty());
 }
 
 TEST_F(OnDeviceAiSettingsHandlerTest,
        HandleGetOnDeviceAiCapabilities_FiltersHiddensAndSortsBySize) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitFromCommandLine(
+      base::StrCat({"AIApiFoundationalModel:model_version/v4,",
+                    media::kOnDeviceWebSpeechSmallExpertModel.name}),
+      "");
+
   FakeOnDeviceModelControl fake_control;
   handler()->set_model_control(&fake_control);
 
   const base::ByteSize kAsrSize = base::GiB(3);
   const base::ByteSize kNanoSize = base::GiB(1);
   const base::ByteSize kGemmaSize = base::GiB(2);
+  const base::ByteSize kProofreaderSize = base::MiB(300);
 
-  fake_control.SetInstalledModels({
-      OnDeviceModelControl::InstalledModel(
-          OnDeviceBaseModel::kSpeechRecognitionSmallExpert, kAsrSize.InBytes()),
+  fake_control.SetModels({
+      OnDeviceModelControl::ModelInfo(
+          OnDeviceBaseModel::kSpeechRecognitionSmallExpert,
+          OnDeviceModelControl::ModelStatus::kReady, kAsrSize.InBytes()),
       // Unmapped models are excluded by GetOnDeviceModelUiMetadata().
-      OnDeviceModelControl::InstalledModel(OnDeviceBaseModel::kClassifier,
-                                           base::MiB(200).InBytes()),
-      OnDeviceModelControl::InstalledModel(
-          OnDeviceBaseModel::kProofreaderSmallExpert, base::MiB(300).InBytes()),
-      OnDeviceModelControl::InstalledModel(OnDeviceBaseModel::kV3NanoGpu,
-                                           kNanoSize.InBytes()),
-      OnDeviceModelControl::InstalledModel(OnDeviceBaseModel::kGemma4,
-                                           kGemmaSize.InBytes()),
+      OnDeviceModelControl::ModelInfo(OnDeviceBaseModel::kClassifier,
+                                      OnDeviceModelControl::ModelStatus::kReady,
+                                      base::MiB(200).InBytes()),
+      // Listed without a flag: kAIProofreadingAPI is enabled by default.
+      OnDeviceModelControl::ModelInfo(
+          OnDeviceBaseModel::kProofreaderSmallExpert,
+          OnDeviceModelControl::ModelStatus::kReady,
+          kProofreaderSize.InBytes()),
+      OnDeviceModelControl::ModelInfo(OnDeviceBaseModel::kV3NanoGpu,
+                                      OnDeviceModelControl::ModelStatus::kReady,
+                                      kNanoSize.InBytes()),
+      OnDeviceModelControl::ModelInfo(OnDeviceBaseModel::kGemma4,
+                                      OnDeviceModelControl::ModelStatus::kReady,
+                                      kGemmaSize.InBytes()),
   });
 
   base::ListValue args;
@@ -289,20 +308,18 @@ TEST_F(OnDeviceAiSettingsHandlerTest,
   EXPECT_EQ("callback_id", call_data.arg1()->GetString());
   EXPECT_TRUE(call_data.arg2()->GetBool());
 
-  const base::DictValue& result = call_data.arg3()->GetDict();
-  EXPECT_EQ(
-      base::UTF16ToUTF8(ui::FormatBytes(kGemmaSize + kNanoSize + kAsrSize)),
-      *result.FindString("totalSize"));
+  const base::ListValue& capabilities = call_data.arg3()->GetList();
+  ASSERT_EQ(4u, capabilities.size());
 
-  const base::ListValue* capabilities = result.FindList("capabilities");
-  ASSERT_NE(nullptr, capabilities);
-  ASSERT_EQ(3u, capabilities->size());
-
-  // Sorted by category first (GeneralPurpose before LiveTranscription), then
-  // by size descending within each category: Gemma4 (2 GiB), V3NanoGpu (1 GiB),
-  // ASR (3 GiB).
-  const base::DictValue& row0 = (*capabilities)[0].GetDict();
+  // Sorted by category first (GeneralPurpose, Proofreading, LiveTranscription),
+  // then by size descending within each category: Gemma4 (2 GiB), V3NanoGpu
+  // (1 GiB), Proofreader (300 MiB), ASR (3 GiB).
+  const base::DictValue& row0 = capabilities[0].GetDict();
   EXPECT_EQ(static_cast<int>(OnDeviceBaseModel::kGemma4), row0.FindInt("id"));
+  EXPECT_EQ(static_cast<int>(OnDeviceModelControl::ModelStatus::kReady),
+            row0.FindInt("status"));
+  EXPECT_EQ(static_cast<int>(OnDeviceModelCategory::kGeneralPurpose),
+            row0.FindInt("category"));
   EXPECT_EQ(l10n_util::GetStringUTF8(
                 IDS_ON_DEVICE_MODEL_CATEGORY_GENERAL_PURPOSE_TITLE),
             *row0.FindString("categoryTitle"));
@@ -322,46 +339,139 @@ TEST_F(OnDeviceAiSettingsHandlerTest,
                 IDS_ON_DEVICE_MODEL_CATEGORY_GENERAL_PURPOSE_DETAIL_2),
             (*row0_details)[1].GetString());
 
-  const base::DictValue& row1 = (*capabilities)[1].GetDict();
+  const base::DictValue& row1 = capabilities[1].GetDict();
   EXPECT_EQ(static_cast<int>(OnDeviceBaseModel::kV3NanoGpu),
             row1.FindInt("id"));
+  EXPECT_EQ(static_cast<int>(OnDeviceModelControl::ModelStatus::kReady),
+            row1.FindInt("status"));
   EXPECT_EQ("Gemini Nano", *row1.FindString("modelName"));
   EXPECT_EQ(base::UTF16ToUTF8(ui::FormatBytes(kNanoSize)),
             *row1.FindString("size"));
 
-  const base::DictValue& row2 = (*capabilities)[2].GetDict();
-  EXPECT_EQ(static_cast<int>(OnDeviceBaseModel::kSpeechRecognitionSmallExpert),
+  const base::DictValue& row2 = capabilities[2].GetDict();
+  EXPECT_EQ(static_cast<int>(OnDeviceBaseModel::kProofreaderSmallExpert),
             row2.FindInt("id"));
+  EXPECT_EQ(static_cast<int>(OnDeviceModelControl::ModelStatus::kReady),
+            row2.FindInt("status"));
+  EXPECT_EQ(static_cast<int>(OnDeviceModelCategory::kProofreading),
+            row2.FindInt("category"));
+  EXPECT_EQ("Gemma 197M", *row2.FindString("modelName"));
+  EXPECT_EQ(base::UTF16ToUTF8(ui::FormatBytes(kProofreaderSize)),
+            *row2.FindString("size"));
+
+  const base::DictValue& row3 = capabilities[3].GetDict();
+  EXPECT_EQ(static_cast<int>(OnDeviceBaseModel::kSpeechRecognitionSmallExpert),
+            row3.FindInt("id"));
+  EXPECT_EQ(static_cast<int>(OnDeviceModelControl::ModelStatus::kReady),
+            row3.FindInt("status"));
+  EXPECT_EQ(static_cast<int>(OnDeviceModelCategory::kLiveTranscription),
+            row3.FindInt("category"));
   EXPECT_EQ(l10n_util::GetStringUTF8(
                 IDS_ON_DEVICE_MODEL_CATEGORY_LIVE_TRANSCRIPTION_TITLE),
-            *row2.FindString("categoryTitle"));
+            *row3.FindString("categoryTitle"));
   EXPECT_EQ(l10n_util::GetStringUTF8(
                 IDS_ON_DEVICE_MODEL_CATEGORY_LIVE_TRANSCRIPTION_DESCRIPTION),
-            *row2.FindString("description"));
-  EXPECT_EQ("Live Caption and Transcription", *row2.FindString("modelName"));
+            *row3.FindString("description"));
+  EXPECT_EQ("Gemma 500M", *row3.FindString("modelName"));
   EXPECT_EQ(base::UTF16ToUTF8(ui::FormatBytes(kAsrSize)),
+            *row3.FindString("size"));
+}
+
+TEST_F(OnDeviceAiSettingsHandlerTest,
+       HandleGetOnDeviceAiCapabilities_DownloadingAndUpdatingModels) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitFromCommandLine(
+      base::StrCat({"AIApiFoundationalModel:model_version/v4,",
+                    media::kOnDeviceWebSpeechSmallExpertModel.name}),
+      "");
+
+  FakeOnDeviceModelControl fake_control;
+  handler()->set_model_control(&fake_control);
+
+  const base::ByteSize kNanoSize = base::GiB(1);
+
+  fake_control.SetModels({
+      OnDeviceModelControl::ModelInfo(
+          OnDeviceBaseModel::kGemma4,
+          OnDeviceModelControl::ModelStatus::kDownloading,
+          /*size_bytes=*/0),
+      OnDeviceModelControl::ModelInfo(OnDeviceBaseModel::kV3NanoGpu,
+                                      OnDeviceModelControl::ModelStatus::kReady,
+                                      kNanoSize.InBytes()),
+      OnDeviceModelControl::ModelInfo(
+          OnDeviceBaseModel::kSpeechRecognitionSmallExpert,
+          OnDeviceModelControl::ModelStatus::kUpdating,
+          /*size_bytes=*/0),
+  });
+
+  base::ListValue args;
+  args.Append("callback_id");
+  handler()->HandleGetOnDeviceAiCapabilities(args);
+
+  ASSERT_EQ(1u, test_web_ui()->call_data().size());
+  const content::TestWebUI::CallData& call_data =
+      *test_web_ui()->call_data()[0];
+  EXPECT_EQ("cr.webUIResponse", call_data.function_name());
+  EXPECT_EQ("callback_id", call_data.arg1()->GetString());
+  EXPECT_TRUE(call_data.arg2()->GetBool());
+
+  const base::ListValue& capabilities = call_data.arg3()->GetList();
+  ASSERT_EQ(3u, capabilities.size());
+
+  // Within GeneralPurpose, V3NanoGpu (kReady, 1 GiB) sorts before Gemma4
+  // (kDownloading, 0 B).
+  const base::DictValue& row0 = capabilities[0].GetDict();
+  EXPECT_EQ(static_cast<int>(OnDeviceBaseModel::kV3NanoGpu),
+            row0.FindInt("id"));
+  EXPECT_EQ(static_cast<int>(OnDeviceModelControl::ModelStatus::kReady),
+            row0.FindInt("status"));
+  EXPECT_EQ(base::UTF16ToUTF8(ui::FormatBytes(kNanoSize)),
+            *row0.FindString("size"));
+
+  const base::DictValue& row1 = capabilities[1].GetDict();
+  EXPECT_EQ(static_cast<int>(OnDeviceBaseModel::kGemma4), row1.FindInt("id"));
+  EXPECT_EQ(static_cast<int>(OnDeviceModelControl::ModelStatus::kDownloading),
+            row1.FindInt("status"));
+  EXPECT_EQ(base::UTF16ToUTF8(ui::FormatBytes(base::ByteSize(0))),
+            *row1.FindString("size"));
+
+  const base::DictValue& row2 = capabilities[2].GetDict();
+  EXPECT_EQ(static_cast<int>(OnDeviceBaseModel::kSpeechRecognitionSmallExpert),
+            row2.FindInt("id"));
+  EXPECT_EQ(static_cast<int>(OnDeviceModelControl::ModelStatus::kUpdating),
+            row2.FindInt("status"));
+  EXPECT_EQ(base::UTF16ToUTF8(ui::FormatBytes(base::ByteSize(0))),
             *row2.FindString("size"));
 }
 
 TEST_F(OnDeviceAiSettingsHandlerTest, HandleDeleteOnDeviceAiCapability) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitFromCommandLine("AIApiFoundationalModel:model_version/v4",
+                                   "");
+
   FakeOnDeviceModelControl fake_control;
   handler()->set_model_control(&fake_control);
 
   const base::ByteSize kNanoSize = base::GiB(1);
   const base::ByteSize kGemmaSize = base::GiB(2);
 
-  fake_control.SetInstalledModels({
-      OnDeviceModelControl::InstalledModel(OnDeviceBaseModel::kV3NanoGpu,
-                                           kNanoSize.InBytes()),
-      OnDeviceModelControl::InstalledModel(OnDeviceBaseModel::kGemma4,
-                                           kGemmaSize.InBytes()),
+  fake_control.SetModels({
+      OnDeviceModelControl::ModelInfo(OnDeviceBaseModel::kV3NanoGpu,
+                                      OnDeviceModelControl::ModelStatus::kReady,
+                                      kNanoSize.InBytes()),
+      OnDeviceModelControl::ModelInfo(OnDeviceBaseModel::kGemma4,
+                                      OnDeviceModelControl::ModelStatus::kReady,
+                                      kGemmaSize.InBytes()),
   });
 
-  // Hidden/unmapped models (e.g. kClassifier) should not be uninstallable.
-  {
+  // Hidden/unmapped models (e.g. kClassifier) and flag-disabled models (e.g.
+  // kSummarizerSmallExpert) should not be uninstallable.
+  for (OnDeviceBaseModel disallowed_model :
+       {OnDeviceBaseModel::kClassifier,
+        OnDeviceBaseModel::kSummarizerSmallExpert}) {
     base::ListValue invalid_args;
     invalid_args.Append("ignored_callback_id");
-    invalid_args.Append(static_cast<int>(OnDeviceBaseModel::kClassifier));
+    invalid_args.Append(static_cast<int>(disallowed_model));
     handler()->HandleDeleteOnDeviceAiCapability(invalid_args);
     EXPECT_TRUE(fake_control.uninstalled_models().empty());
     test_web_ui()->ClearTrackedCalls();
@@ -382,15 +492,18 @@ TEST_F(OnDeviceAiSettingsHandlerTest, HandleDeleteOnDeviceAiCapability) {
   EXPECT_EQ("delete_callback_id", call_data.arg1()->GetString());
   EXPECT_TRUE(call_data.arg2()->GetBool());
 
-  const base::DictValue& result = call_data.arg3()->GetDict();
-  EXPECT_EQ(base::UTF16ToUTF8(ui::FormatBytes(kNanoSize)),
-            *result.FindString("totalSize"));
-
-  const base::ListValue* capabilities = result.FindList("capabilities");
-  ASSERT_NE(nullptr, capabilities);
-  ASSERT_EQ(1u, capabilities->size());
+  const base::ListValue& capabilities = call_data.arg3()->GetList();
+  ASSERT_EQ(2u, capabilities.size());
   EXPECT_EQ(static_cast<int>(OnDeviceBaseModel::kV3NanoGpu),
-            (*capabilities)[0].GetDict().FindInt("id"));
+            capabilities[0].GetDict().FindInt("id"));
+  EXPECT_EQ(static_cast<int>(OnDeviceModelControl::ModelStatus::kReady),
+            capabilities[0].GetDict().FindInt("status"));
+  EXPECT_EQ(static_cast<int>(OnDeviceBaseModel::kGemma4),
+            capabilities[1].GetDict().FindInt("id"));
+  EXPECT_EQ(static_cast<int>(OnDeviceModelControl::ModelStatus::kDownloadable),
+            capabilities[1].GetDict().FindInt("status"));
+  EXPECT_EQ(base::UTF16ToUTF8(ui::FormatBytes(base::ByteSize(0))),
+            *capabilities[1].GetDict().FindString("size"));
 }
 
 }  // namespace settings

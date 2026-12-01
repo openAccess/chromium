@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "base/check.h"
@@ -32,6 +33,7 @@
 #include "components/ttc/app/public/debug_sink.h"
 #include "components/ttc/app/public/server_journal_event.h"
 #include "components/ttc/features.h"
+#include "third_party/abseil-cpp/absl/functional/overload.h"
 
 namespace ttc {
 
@@ -65,10 +67,28 @@ ToProtoVerbalization(ToolDefinition::Verbalization verbalization) {
   }
 }
 
+optimization_guide::proto::ContextUpdate_PageRestrictionReason
+ToProtoRestrictionReason(PageRestrictionReason reason) {
+  using ProtoReason = optimization_guide::proto::ContextUpdate;
+  switch (reason) {
+    case PageRestrictionReason::kOther:
+      return ProtoReason::PAGE_RESTRICTION_REASON_OTHER;
+    case PageRestrictionReason::kUnsupportedScheme:
+      return ProtoReason::PAGE_RESTRICTION_REASON_UNSUPPORTED_SCHEME;
+    case PageRestrictionReason::kEnterprisePolicy:
+      return ProtoReason::PAGE_RESTRICTION_REASON_ENTERPRISE_POLICY;
+    case PageRestrictionReason::kSafetyPolicy:
+      return ProtoReason::PAGE_RESTRICTION_REASON_SAFETY_POLICY;
+    case PageRestrictionReason::kRendererUnavailable:
+      return ProtoReason::PAGE_RESTRICTION_REASON_RENDERER_UNAVAILABLE;
+  }
+}
+
 // Encodes `response` as the JSON object the server expects: successful calls
-// report {"status": "ok"} alongside any tool-specific values, and failures
-// report {"error": {"message": <message>, "code": <numeric actor error code>}},
-// where each of `message` and `code` is present only if set on the error.
+// report {"status": "ok"} alongside any tool-specific values, unless the tool
+// reports a "status" of its own, and failures report
+// {"error": {"message": <message>, "code": <numeric actor error code>}}, where
+// each of `message` and `code` is present only if set on the error.
 base::DictValue ToResponseDict(ToolResponse response) {
   if (!response.Ok()) {
     const ToolError& error = response.error();
@@ -91,7 +111,11 @@ base::DictValue ToResponseDict(ToolResponse response) {
   }
 
   base::DictValue dict = std::move(response).TakeResult();
-  dict.Set("status", "ok");
+  // A tool's own status says more than "ok", e.g. get_pointer's
+  // "no_active_pointer". The server tells failures by the "error" key.
+  if (!dict.contains("status")) {
+    dict.Set("status", "ok");
+  }
   return dict;
 }
 
@@ -280,10 +304,10 @@ void TtcMesClient::Connect(Observer* observer) {
     }
   }
 
-  SendFrame(setup_frame);
   setup_timer_.Start(
       FROM_HERE, kTtcSetupTimeout.Get(),
       base::BindOnce(&TtcMesClient::OnSetupTimeout, base::Unretained(this)));
+  SendFrame(setup_frame);
 }
 
 void TtcMesClient::OnConnectionStateChanged(
@@ -309,18 +333,28 @@ void TtcMesClient::OnConnectionStateChanged(
   }
   if (state == optimization_guide::RemoteModelExecutionSession::
                    ConnectionState::kDisconnected) {
-    observer_->OnBackendClosed();
+    setup_timer_.Stop();
+    if (disconnect_reason != optimization_guide::RemoteModelExecutionSession::
+                                 DisconnectReason::kError) {
+      observer_->OnBackendClosed();
+    }
   }
 }
 
 void TtcMesClient::OnStreamingResult(
     optimization_guide::OptimizationGuideModelStreamingResult result) {
   if (!result.response.has_value()) {
+    setup_timer_.Stop();
+    const auto model_error = result.response.error().error();
     RecordServerResponseError(
         "ModelExecutionError",
-        base::StrCat({"execution error ",
-                      base::ToString(result.response.error().error())}));
-    observer_->OnBackendError(ErrorCode::kInternalBackendError);
+        base::StrCat({"execution error ", base::ToString(model_error)}));
+    observer_->OnBackendError(
+        model_error ==
+                optimization_guide::OptimizationGuideModelExecutionError::
+                    ModelExecutionError::kPermissionDenied
+            ? ErrorCode::kPermissionDenied
+            : ErrorCode::kInternalBackendError);
     return;
   }
 
@@ -419,10 +453,6 @@ void TtcMesClient::HandleServerFrame(
 
   // TODO(b/576271717): A frame holds exactly one of these, so turn these `if`s
   // into a `switch` on `frame.frame_case()`.
-  if (frame.has_tool_call()) {
-    HandleToolCall(frame.tool_call());
-  }
-
   if (frame.has_tool_call_batch()) {
     HandleToolCallBatch(frame.tool_call_batch());
   }
@@ -470,22 +500,6 @@ void TtcMesClient::SendToolSetUpdate(const std::vector<ToolDefinition>& tools) {
   SendFrame(frame);
 }
 
-void TtcMesClient::HandleToolCall(
-    const optimization_guide::proto::ToolCall& tool_call) {
-  if (!observer_) {
-    return;
-  }
-  base::expected<ToolRequest, ToolResponse> tool_request =
-      ToToolRequest(tool_call);
-  if (!tool_request.has_value()) {
-    OnToolExecutionComplete(tool_call.call_id(), tool_call.name(),
-                            std::move(tool_request).error());
-    return;
-  }
-  observer_->OnToolCall(std::move(tool_request).value(),
-                        MakeToolResponseCallback(tool_call));
-}
-
 void TtcMesClient::HandleToolCallBatch(
     const optimization_guide::proto::ToolCallBatch& batch) {
   if (!observer_) {
@@ -511,19 +525,15 @@ void TtcMesClient::HandleToolCallBatch(
       aborted = true;
       continue;
     }
-    tool_calls.emplace_back(std::move(tool_request).value(),
-                            MakeToolResponseCallback(tool_call));
+    tool_calls.emplace_back(
+        std::move(tool_request).value(),
+        base::BindOnce(&TtcMesClient::OnToolExecutionComplete,
+                       weak_factory_.GetWeakPtr(), tool_call.call_id(),
+                       tool_call.name()));
   }
   if (!tool_calls.empty()) {
     observer_->OnToolCallBatch(std::move(tool_calls));
   }
-}
-
-ToolResponseCallback TtcMesClient::MakeToolResponseCallback(
-    const optimization_guide::proto::ToolCall& tool_call) {
-  return base::BindOnce(&TtcMesClient::OnToolExecutionComplete,
-                        weak_factory_.GetWeakPtr(), tool_call.call_id(),
-                        tool_call.name());
 }
 
 void TtcMesClient::OnToolExecutionComplete(const std::string& call_id,
@@ -567,19 +577,32 @@ void TtcMesClient::SendTextInput(const std::string& text) {
   SendFrame(frame);
 }
 
-void TtcMesClient::SendContextUpdate(
-    const GURL& url,
-    const std::string& title,
-    const optimization_guide::proto::AnnotatedPageContent& apc) {
+void TtcMesClient::SendContextUpdate(PageContextUpdate update) {
   optimization_guide::proto::TtcClientFrame frame;
   frame.set_client_timestamp_ms(
       base::Time::Now().InMillisecondsSinceUnixEpoch());
   auto* ctx = frame.mutable_context_update();
-  ctx->mutable_active_tab()->set_url(url.spec());
-  ctx->mutable_active_tab()->set_title(title);
-  if (apc.ByteSizeLong() > 0) {
-    *ctx->mutable_annotated_page_content() = apc;
-  }
+  std::visit(absl::Overload{
+                 [&](SharedPageContext shared) {
+                   auto* active_tab = ctx->mutable_active_tab();
+                   active_tab->set_url(shared.tab.url.spec());
+                   active_tab->set_title(shared.tab.title);
+                   active_tab->set_mime_type(shared.tab.mime_type);
+                   if (shared.apc.ByteSizeLong() > 0) {
+                     *ctx->mutable_annotated_page_content() =
+                         std::move(shared.apc);
+                   }
+                 },
+                 [&](const RestrictedPageContext& restricted) {
+                   ctx->set_restriction_reason(
+                       ToProtoRestrictionReason(restricted.reason));
+                 },
+                 [](ClearedPageContext) {
+                   // Leave all fields unset so the backend clears stale page
+                   // context.
+                 },
+             },
+             std::move(update));
   SendFrame(frame);
 }
 
@@ -736,15 +759,6 @@ void TtcMesClient::ReportServerFrameToDebugSink(
     case Frame::kTurnComplete:
       debug_sink_->OnServerFrame(DebugSink::TurnComplete());
       break;
-    case Frame::kToolCall: {
-      const auto& tool_call = frame.tool_call();
-      debug_sink_->OnServerFrame(DebugSink::ToolCall{
-          .call_id = tool_call.call_id(),
-          .name = tool_call.name(),
-          .arguments_json = tool_call.arguments_json(),
-      });
-      break;
-    }
     case Frame::kToolCallBatch:
       for (const auto& tool_call : frame.tool_call_batch().tool_calls()) {
         debug_sink_->OnServerFrame(DebugSink::ToolCall{
@@ -827,10 +841,21 @@ void TtcMesClient::LogClientFrame(
     case optimization_guide::proto::TtcClientFrame::kContextUpdate: {
       event_name = "ContextUpdate";
       const auto& ctx = frame.context_update();
-      details.Add("url", ctx.active_tab().url())
-          .Add("title", ctx.active_tab().title())
-          .Add("annotated_page_content_bytes",
-               ctx.annotated_page_content().ByteSizeLong());
+      if (ctx.restriction_reason() != optimization_guide::proto::ContextUpdate::
+                                          PAGE_RESTRICTION_REASON_UNSPECIFIED) {
+        details.Add("restriction_reason",
+                    EnumToString(ctx.restriction_reason(),
+                                 &optimization_guide::proto::
+                                     ContextUpdate_PageRestrictionReason_Name));
+      } else if (ctx.has_active_tab()) {
+        details.Add("url", ctx.active_tab().url())
+            .Add("title", ctx.active_tab().title())
+            .Add("mime_type", ctx.active_tab().mime_type())
+            .Add("annotated_page_content_bytes",
+                 ctx.annotated_page_content().ByteSizeLong());
+      } else {
+        details.Add("cleared", true);
+      }
       break;
     }
     case optimization_guide::proto::TtcClientFrame::kToolsetUpdate: {
@@ -924,14 +949,6 @@ void TtcMesClient::LogServerFrame(
           .Add("output_transcription", content.output_transcription());
       break;
     }
-    case optimization_guide::proto::TtcServerFrame::kToolCall: {
-      event_name = "ToolCall";
-      const auto& call = frame.tool_call();
-      details.Add("name", call.name())
-          .Add("call_id", call.call_id())
-          .Add("arguments_json", call.arguments_json());
-      break;
-    }
     case optimization_guide::proto::TtcServerFrame::kToolCallBatch: {
       // Each call is logged as its own event, tagged with its position in the
       // batch.
@@ -1021,6 +1038,15 @@ void TtcMesClient::Log(std::string_view event_name,
 void TtcMesClient::Close() {
   setup_timer_.Stop();
   if (session_) {
+    // Let the server know the client is ending the session, unless the
+    // connection is already gone.
+    if (is_transport_connected_) {
+      optimization_guide::proto::TtcClientFrame frame;
+      frame.set_client_timestamp_ms(
+          base::Time::Now().InMillisecondsSinceUnixEpoch());
+      frame.mutable_close_request();
+      SendFrame(frame);
+    }
     session_->RemoveObserver(this);
     session_.reset();
   }

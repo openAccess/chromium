@@ -16,7 +16,6 @@ import androidx.annotation.Nullable;
 import org.junit.Assert;
 
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.Token;
 import org.chromium.base.TriState;
 import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.test.transit.Condition;
@@ -31,13 +30,9 @@ import org.chromium.chrome.browser.ntp.IncognitoNewTabPage;
 import org.chromium.chrome.browser.ntp.NewTabPage;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabWebContentsObserver;
-import org.chromium.chrome.browser.tabmodel.TabClosingSource;
-import org.chromium.chrome.browser.tabmodel.TabClosureParams;
-import org.chromium.chrome.browser.tabmodel.TabGroupMergeNotificationType;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorSupplier;
-import org.chromium.chrome.browser.tabmodel.TabModelUtils;
 import org.chromium.chrome.browser.url_constants.UrlOverrideUtils;
 import org.chromium.chrome.test.transit.page.NativePageCondition;
 import org.chromium.chrome.test.transit.page.PageHitTestDataCondition;
@@ -46,7 +41,6 @@ import org.chromium.chrome.test.transit.page.PageLoadStoppedCondition;
 import org.chromium.chrome.test.transit.page.PageLoadedCondition;
 import org.chromium.chrome.test.transit.page.PageUrlCondition;
 import org.chromium.chrome.test.transit.tabmodel.TabAddedCondition;
-import org.chromium.chrome.test.transit.tabmodel.TabClosingCondition;
 import org.chromium.chrome.test.transit.tabmodel.TabSelectedCondition;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.content_public.browser.RenderWidgetHostView;
@@ -150,10 +144,10 @@ public class ChromeTabUtils {
      * @param secondsToWait The number of seconds to wait for the page to be loaded.
      * @deprecated Prefer Station transitions. From a Station, use {@code
      *     loadWebPageProgrammatically()} or {@code runTo(trigger).arriveAt(WebPageStation...)}.
-     *     From a test without a Station, use {@code WebPageStation.waitForWebPage()} or {@code
-     *     WebPageStation.waitForWebPageLoad()}, or {@code BasePageStation.waitForPage()} or {@code
-     *     BasePageStation.waitForPageLoad()} with another builder, e.g. for CCTs. Kept for callers
-     *     that cannot hop on, such as ChromeActivityTestRule, newTabFromMenu and webapps.
+     *     From a test without a Station, await {@code WebPageStation.at(url).shownIn(tab)} or reach
+     *     {@code WebPageStation.at(url).loadedIn(tab)} from a Trigger, or use another builder, e.g.
+     *     for CCTs. Kept for callers that cannot hop on, such as ChromeActivityTestRule,
+     *     newTabFromMenu and webapps.
      */
     @Deprecated
     public static void waitForTabPageLoaded(
@@ -194,32 +188,13 @@ public class ChromeTabUtils {
     }
 
     /**
-     * Creates a new tab by invoking the 'New Tab' menu item.
-     *
-     * <p>Returns when the tab has been created and has finished navigating.
-     *
-     * @return The new tab.
-     * @deprecated From a page Station, use {@code openGenericAppMenu().openNewTab()}, or {@code
-     *     openNewTabFast()} if the test doesn't need the menu.
-     */
-    @Deprecated
-    public static Tab newTabFromMenu(
-            Instrumentation instrumentation, final ChromeActivity activity) {
-        return newTabFromMenu(instrumentation, activity, false, true);
-    }
-
-    /**
      * Creates a new tab by invoking the 'New Tab' or 'New Incognito Tab' menu item.
      *
      * <p>Returns when the tab has been created and has finished navigating.
      *
      * @return The new tab.
-     * @deprecated From a page Station, use {@code openGenericAppMenu().openNewTab()} or {@code
-     *     openGenericAppMenu().openNewIncognitoTab()}, or {@code openNewTabFast()} / {@code
-     *     openNewIncognitoTabFast()} if the test doesn't need the menu.
      */
-    @Deprecated
-    public static Tab newTabFromMenu(
+    private static Tab newTabFromMenu(
             Instrumentation instrumentation,
             final ChromeActivity activity,
             boolean incognito,
@@ -311,42 +286,6 @@ public class ChromeTabUtils {
     }
 
     /**
-     * Closes the current tab through TabModelSelector.
-     *
-     * <p>Returns after the tab has been closed.
-     */
-    public static void closeCurrentTab(
-            final Instrumentation instrumentation, final ChromeActivity activity) {
-        closeCurrentTab(instrumentation, activity, TabClosingSource.UNKNOWN);
-    }
-
-    /**
-     * Closes the current tab through TabModelSelector with an explicit closing source.
-     *
-     * <p>Returns after the tab has been closed.
-     */
-    public static void closeCurrentTab(
-            final Instrumentation instrumentation,
-            final ChromeActivity activity,
-            @TabClosingSource int source) {
-        TabModel model = ThreadUtils.runOnUiThreadBlocking(activity::getCurrentTabModel);
-        Triggers.runOnUiThreadTo(
-                        () -> {
-                            Tab tab = TabModelUtils.getCurrentTab(model);
-                            if (tab == null) return;
-                            model.getTabRemover()
-                                    .closeTabs(
-                                            TabClosureParams.closeTab(tab)
-                                                    .allowUndo(false)
-                                                    .tabClosingSource(source)
-                                                    .build(),
-                                            /* allowDialog= */ false);
-                        })
-                .waitFor(new TabClosingCondition(() -> model));
-        instrumentation.waitForIdleSync();
-    }
-
-    /**
      * @param windowAndroid the WindowAndroid used to acquire the TabModelSelector.
      * @return The TabModelSelector used with the supplied WindowAndroid.
      */
@@ -361,33 +300,6 @@ public class ChromeTabUtils {
         final TabModelSelector selector = supplier.get();
         Assert.assertNotNull(selector);
         return selector;
-    }
-
-    /**
-     * Groups together two tabs.
-     *
-     * @param sourceTab Source tab (or group) to merge.
-     * @param destinationTab Destination tab to merge into.
-     * @deprecated Use {@code Journeys#mergeTabsToGroupProgrammatically()} with a Station instead.
-     */
-    @Deprecated
-    public static void mergeTabsToGroup(Tab sourceTab, Tab destinationTab) {
-        Assert.assertTrue(ThreadUtils.runningOnUiThread());
-
-        // Verify that the two tabs do not belong with different models.
-        Assert.assertEquals(sourceTab.isIncognito(), destinationTab.isIncognito());
-        final TabModelSelector selector = getTabModelSelector(sourceTab.getWindowAndroid());
-        final TabModel tabModel = selector.getModel(sourceTab.isIncognito());
-
-        Token sourceTabGroupId = sourceTab.getTabGroupId();
-        List<Tab> tabsToMerge =
-                sourceTabGroupId != null
-                        ? tabModel.getTabsInGroup(sourceTabGroupId)
-                        : List.of(sourceTab);
-        tabModel.mergeListOfTabsToGroup(
-                tabsToMerge, destinationTab, TabGroupMergeNotificationType.NOTIFY_IF_NOT_NEW_GROUP);
-        Assert.assertNotNull(destinationTab.getTabGroupId());
-        Assert.assertEquals(sourceTab.getTabGroupId(), destinationTab.getTabGroupId());
     }
 
     /**

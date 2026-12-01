@@ -11,29 +11,30 @@
 #include <vector>
 
 #include "ash/ash_export.h"
-#include "ash/public/cpp/tab_strip_delegate.h"
 #include "base/files/file_path.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
 #include "chromeos/ash/services/multidevice_setup/public/mojom/multidevice_setup.mojom-forward.h"
-#include "chromeos/ui/base/window_pin_type.h"
 #include "components/version_info/channel.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "services/device/public/mojom/fingerprint.mojom-forward.h"
-#include "services/media_session/public/cpp/media_session_service.h"
-#include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "ui/gfx/native_ui_types.h"
-#include "url/gurl.h"
 
 class AccountId;
+class GURL;
 class PrefService;
 
 namespace aura {
 class Window;
 }
 
-namespace ui {
-class OSExchangeData;
-}
+namespace media_session {
+class MediaSessionService;
+}  // namespace media_session
+
+namespace network {
+class SharedURLLoaderFactory;
+}  // namespace network
 
 namespace ash {
 
@@ -57,6 +58,7 @@ class NearbyShareDelegate;
 class SavedDeskDelegate;
 class ScannerDelegate;
 class SystemSoundsDelegate;
+class TabStripDelegate;
 class UserEducationDelegate;
 class WindowState;
 
@@ -190,6 +192,10 @@ class ASH_EXPORT ShellDelegate {
   // primary user Downloads folder if user has already logged in.
   virtual base::FilePath GetPrimaryUserDownloadsFolder() const = 0;
 
+  // Returns the file path from cracking the specified `file_system_url`.
+  virtual base::FilePath CrackFileSystemUrl(
+      const GURL& file_system_url) const = 0;
+
   // Opens the feedback page with pre-populated `source` and
   // `description_template` fields. Note, this will only be used by features
   // before they are fully launched or removed.
@@ -222,8 +228,7 @@ class ASH_EXPORT ShellDelegate {
   // Tells browsers not to ask the user to confirm that they want to close a
   // window when that window is closed.
   virtual void ForceSkipWarningUserOnClose(
-      const std::vector<raw_ptr<aura::Window, VectorExperimental>>&
-          windows) = 0;
+      const std::vector<raw_ptr<aura::Window, DanglingUntriaged>>& windows) = 0;
 
   // Retrieves the official Chrome version string e.g. 105.0.5178.0.
   virtual std::string GetVersionString() = 0;

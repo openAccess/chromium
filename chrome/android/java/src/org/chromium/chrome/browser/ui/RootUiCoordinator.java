@@ -59,7 +59,6 @@ import org.chromium.chrome.browser.ActivityUtils;
 import org.chromium.chrome.browser.ChromeActionModeHandler;
 import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.WebSearchDelegate;
-import org.chromium.chrome.browser.app.tabmodel.ArchivedTabModelOrchestrator;
 import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
 import org.chromium.chrome.browser.autofill.anchored_dialog.AnchoredDialogCoordinator;
 import org.chromium.chrome.browser.autofill.anchored_dialog.AnchoredDialogCoordinatorProvider;
@@ -102,6 +101,9 @@ import org.chromium.chrome.browser.flags.ActivityType;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.fullscreen.BrowserControlsManager;
 import org.chromium.chrome.browser.fullscreen.FullscreenManager;
+import org.chromium.chrome.browser.fullscreen.ImmersiveModeMetrics;
+import org.chromium.chrome.browser.fullscreen.ImmersiveModeMetrics.ImmersiveModeEntryMethod;
+import org.chromium.chrome.browser.fullscreen.ImmersiveModeMetrics.ImmersiveModeExitReason;
 import org.chromium.chrome.browser.glic.GlicKeyedService.GlicInvocationSource;
 import org.chromium.chrome.browser.handoff.HandoffController;
 import org.chromium.chrome.browser.host_zoom.HostZoomListenerFactory;
@@ -176,7 +178,6 @@ import org.chromium.chrome.browser.tabmodel.IncognitoStateProvider;
 import org.chromium.chrome.browser.tabmodel.TabCreator;
 import org.chromium.chrome.browser.tabmodel.TabCreatorManager;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
-import org.chromium.chrome.browser.tabmodel.TabModelSelectorBase;
 import org.chromium.chrome.browser.tabstrip.StripVisibilityState;
 import org.chromium.chrome.browser.tabwindow.TabWindowInfo;
 import org.chromium.chrome.browser.theme.AdjustedTopUiThemeColorProvider;
@@ -768,17 +769,7 @@ public class RootUiCoordinator
 
                             @Override
                             public void enterImmersiveMode() {
-                                assert ChromeFeatureList.sAndroidZoomImmersive.isEnabled();
-                                Tab tab = mActivityTabProvider.get();
-                                if (tab == null) {
-                                    return;
-                                }
-
-                                assumeNonNull(mExclusiveAccessManager);
-                                mExclusiveAccessManager.toggleBrowserFullscreenMode(
-                                        /* userInitiated= */ true);
-                                assumeNonNull(mAppMenuCoordinator);
-                                mAppMenuCoordinator.getAppMenuHandler().hideAppMenu();
+                                toggleImmersiveMode(/* fromMenu= */ true);
                             }
 
                             @Override
@@ -1858,6 +1849,7 @@ public class RootUiCoordinator
                         mProfileSupplier,
                         incognitoReauthCoordinatorFactory,
                         () -> mIsIncognitoReauthPendingOnRestore,
+                        mActivity::isChangingConfigurations,
                         mActivity.getTaskId());
         mIncognitoReauthControllerOneshotSupplier.set(mIncognitoReauthController);
     }
@@ -2026,7 +2018,8 @@ public class RootUiCoordinator
                     .notifyEvent(EventConstants.PAGE_ZOOM_OPENED);
             mPageZoomBarCoordinator.show(tab.getWebContents());
         } else if (id == R.id.fullscreen_button) {
-            mPageZoomManager.enterImmersiveMode();
+            toggleImmersiveMode(fromMenu);
+            return true;
         } else if (id == R.id.open_with_id) {
             Tab tab = mActivityTabProvider.get();
             assert tab != null && tab.isNativePage() && tab.getNativePage() instanceof PdfPage;
@@ -2073,6 +2066,37 @@ public class RootUiCoordinator
             return true;
         }
         return false;
+    }
+
+    private void toggleImmersiveMode(boolean fromMenu) {
+        assert ChromeFeatureList.sAndroidZoomImmersive.isEnabled();
+        Tab tab = mActivityTabProvider.get();
+        if (tab == null) {
+            return;
+        }
+
+        // Entry Method Split and Exit Reason Breakdown: Record whether Browser immersive mode was
+        // entered via the 3-dot app menu fullscreen button or keyboard shortcut (F11). Also
+        // attribute an exit triggered via the keyboard shortcut.
+        boolean isExitingImmersiveMode = mFullscreenManager.getPersistentFullscreenMode();
+        if (!isExitingImmersiveMode) {
+            ImmersiveModeMetrics.recordEntryMethod(
+                    fromMenu
+                            ? ImmersiveModeEntryMethod.APP_MENU_FULLSCREEN_BUTTON
+                            : ImmersiveModeEntryMethod.KEYBOARD_SHORTCUT);
+        } else if (!fromMenu) {
+            mFullscreenManager.setPendingBrowserImmersiveExitReasonIfUnset(
+                    ImmersiveModeExitReason.KEYBOARD_SHORTCUT);
+        }
+
+        assumeNonNull(mExclusiveAccessManager);
+        mExclusiveAccessManager.toggleBrowserFullscreenMode(/* userInitiated= */ true);
+        if (isExitingImmersiveMode && !fromMenu) {
+            mFullscreenManager.clearPendingBrowserImmersiveExitReason();
+        }
+        if (mAppMenuCoordinator != null) {
+            mAppMenuCoordinator.getAppMenuHandler().hideAppMenu();
+        }
     }
 
     // AppMenuBlocker implementation
@@ -2206,12 +2230,7 @@ public class RootUiCoordinator
                     /* onShareRunnable= */ () -> {
                         assertNonNull(mToolbarManager).endFuseboxInput();
                     },
-                    /* onSigninTapped= */ () -> {
-                        assertNonNull(mToolbarManager).endFuseboxInput();
-                    },
                     mWindowAndroid,
-                    mActivityResultTracker,
-                    assertNonNull(mDeviceLockActivityLauncherSupplier.get()),
                     trackerSupplier,
                     mScrimManagerSupplier.asNonNull(),
                     mReaderModeIphControllerSupplier,
@@ -2249,22 +2268,15 @@ public class RootUiCoordinator
                             },
                             // Open Quick Delete Dialog callback:
                             () -> {
-                                Profile profile = mProfileSupplier.asNonNull().get();
-                                TabModelSelectorBase tabModelSelector =
-                                        ArchivedTabModelOrchestrator.getForProfile(profile)
-                                                .getTabModelSelector();
-                                assert tabModelSelector != null;
                                 QuickDeleteController quickDeleteController =
-                                        new QuickDeleteController(
+                                        QuickDeleteDelegateImpl.createController(
                                                 mActivity,
-                                                new QuickDeleteDelegateImpl(
-                                                        profile.getOriginalProfile(),
-                                                        mTabSwitcherSupplier),
+                                                mProfileSupplier.asNonNull().get(),
+                                                mTabSwitcherSupplier,
                                                 mModalDialogManagerSupplier.get(),
                                                 assertNonNull(mSnackbarManagerSupplier.get()),
                                                 mLayoutManager,
-                                                mTabModelSelectorSupplier.asNonNull().get(),
-                                                tabModelSelector);
+                                                mTabModelSelectorSupplier.asNonNull().get());
                                 quickDeleteController.showDialog();
                             },
                             TabWindowManagerSingleton::getInstance,
@@ -2762,7 +2774,8 @@ public class RootUiCoordinator
                             mEdgeToEdgeManager,
                             mBrowserControlsManager,
                             mLayoutManagerSupplier,
-                            mFullscreenManager);
+                            mFullscreenManager,
+                            getSideUiStateProviderSupplier());
             mEdgeToEdgeControllerSupplier.set(mEdgeToEdgeController);
             // TODO(crbug.com/498302496): Pass mEdgeToEdgeController directly to downstream
             // consumers (e.g. ToolbarManager, NewTabAnimationLayout) instead of using

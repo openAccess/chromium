@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/functional/callback.h"
 #include "base/i18n/language_tag.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/metrics_hashes.h"
@@ -64,9 +65,12 @@
 #include "components/autofill/core/browser/payments/test_payments_autofill_client.h"
 #include "components/autofill/core/browser/payments/test_payments_network_interface.h"
 #include "components/autofill/core/browser/payments/test_virtual_card_enrollment_manager.h"
+#include "components/autofill/core/browser/payments/virtual_card_enrollment_manager_test_api.h"
+#include "components/autofill/core/browser/payments/wallet_reminder_notice_manager.h"
 #include "components/autofill/core/browser/strike_databases/payments/cardholder_name_fix_flow_strike_database.h"
 #include "components/autofill/core/browser/strike_databases/payments/test_credit_card_save_strike_database.h"
 #include "components/autofill/core/browser/strike_databases/payments/test_strike_database.h"
+#include "components/autofill/core/browser/strike_databases/payments/virtual_card_enrollment_strike_database.h"
 #include "components/autofill/core/browser/studies/autofill_experiments.h"
 #include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
@@ -296,6 +300,16 @@ class MockPaymentsAutofillClient : public payments::TestPaymentsAutofillClient {
 #endif  // BUILDFLAG(IS_ANDROID)
 };
 
+class MockWalletReminderNoticeManager
+    : public payments::WalletReminderNoticeManager {
+ public:
+  explicit MockWalletReminderNoticeManager(AutofillClient* client)
+      : WalletReminderNoticeManager(client) {}
+  ~MockWalletReminderNoticeManager() override = default;
+
+  MOCK_METHOD(void, ShowWalletReminderNotice, (FlowType), (override));
+};
+
 // A mock AutofillClient using the `MockPaymentsDataManager` and
 // `MockPaymentsAutofillClient`.
 class MockAutofillClient : public TestAutofillClient {
@@ -332,7 +346,7 @@ class CreditCardSaveManagerTest
     test_api(personal_data().address_data_manager())
         .set_auto_accept_address_imports(true);
     personal_data().SetSyncServiceForTest(&sync_service_);
-    CreateAutofillDriver();
+    CreateAndActivateAutofillDriver();
     payments_autofill_client().set_payments_network_interface(
         std::make_unique<payments::TestPaymentsNetworkInterface>(
             autofill_client().GetURLLoaderFactory(),
@@ -345,6 +359,9 @@ class CreditCardSaveManagerTest
         std::make_unique<MockVirtualCardEnrollmentManager>(
             &payments_data_manager(),
             &multiple_request_payments_network_interface(),
+            &autofill_client()));
+    payments_autofill_client().set_wallet_reminder_notice_manager(
+        std::make_unique<testing::NiceMock<MockWalletReminderNoticeManager>>(
             &autofill_client()));
     payments_autofill_client().SetLocalSaveCallbackOfferDecision(
         SaveCardOfferUserDecision::kAccepted);
@@ -566,6 +583,10 @@ class CreditCardSaveManagerTest
   multiple_request_payments_network_interface() {
     return *payments_autofill_client()
                 .GetMultipleRequestPaymentsNetworkInterface();
+  }
+  MockWalletReminderNoticeManager& wallet_reminder_notice_manager() {
+    return *static_cast<MockWalletReminderNoticeManager*>(
+        payments_autofill_client().GetWalletReminderNoticeManager());
   }
   TestStrikeDatabase& strike_database() {
     return *autofill_client().GetStrikeDatabase();
@@ -2077,9 +2098,10 @@ TEST_F(CreditCardSaveManagerTest, UploadCreditCard_NoNameAvailable) {
 
   // Verify the card details in `UploadRequest` matches the one in
   // `UserProvidedCardDetails`.
-  EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_NAME_FULL, "en-US"),
-            user_provided_details.cardholder_name);
+  EXPECT_EQ(
+      credit_card_save_manager().upload_request()->card.GetInfo(
+          CREDIT_CARD_NAME_FULL, base::i18n::GetKnownLanguageTag("en-US")),
+      user_provided_details.cardholder_name);
 }
 
 #if !BUILDFLAG(IS_IOS)
@@ -2296,9 +2318,10 @@ TEST_F(CreditCardSaveManagerTest,
 
   // Verify the cardholder name in `UploadRequest` matches the one in
   // `UserProvidedCardDetails`.
-  EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_NAME_FULL, "en-US"),
-            user_provided_details.cardholder_name);
+  EXPECT_EQ(
+      credit_card_save_manager().upload_request()->card.GetInfo(
+          CREDIT_CARD_NAME_FULL, base::i18n::GetKnownLanguageTag("en-US")),
+      user_provided_details.cardholder_name);
 }
 
 // TODO(crbug.com/40710040): Create an equivalent test for iOS, or skip
@@ -2433,14 +2456,18 @@ TEST_F(CreditCardSaveManagerTest,
   // instead of submitting a form, because they're deduped on form submit.
   AutofillProfile profile1(AddressCountryCode("US"));
   profile1.set_guid("00000000-0000-0000-0000-000000000001");
-  profile1.SetInfo(NAME_FULL, u"Jane Doe", "en-US");
-  profile1.SetInfo(ADDRESS_HOME_ZIP, u"H3B2Y5", "en-US");
+  profile1.SetInfo(NAME_FULL, u"Jane Doe",
+                   base::i18n::GetKnownLanguageTag("en-US"));
+  profile1.SetInfo(ADDRESS_HOME_ZIP, u"H3B2Y5",
+                   base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile1);
 
   AutofillProfile profile2(AddressCountryCode("US"));
   profile2.set_guid("00000000-0000-0000-0000-000000000002");
-  profile2.SetInfo(NAME_FULL, u"Jane Doe", "en-US");
-  profile2.SetInfo(ADDRESS_HOME_ZIP, u"h3b 2y5", "en-US");
+  profile2.SetInfo(NAME_FULL, u"Jane Doe",
+                   base::i18n::GetKnownLanguageTag("en-US"));
+  profile2.SetInfo(ADDRESS_HOME_ZIP, u"h3b 2y5",
+                   base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile2);
 
   // Set up our credit card form data.
@@ -2726,9 +2753,10 @@ TEST_F(CreditCardSaveManagerTest,
 
   // Verify the card details in `UploadRequest` matches the one in
   // `UserProvidedCardDetails`.
-  EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_NAME_FULL, "en-US"),
-            user_provided_details.cardholder_name);
+  EXPECT_EQ(
+      credit_card_save_manager().upload_request()->card.GetInfo(
+          CREDIT_CARD_NAME_FULL, base::i18n::GetKnownLanguageTag("en-US")),
+      user_provided_details.cardholder_name);
 }
 
 // Tests that if credit card form is submitted with a conflicting cardholder
@@ -2787,9 +2815,10 @@ TEST_F(CreditCardSaveManagerTest,
 
   // Verify the card details in `UploadRequest` matches the one in
   // `UserProvidedCardDetails`.
-  EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_NAME_FULL, "en-US"),
-            user_provided_details.cardholder_name);
+  EXPECT_EQ(
+      credit_card_save_manager().upload_request()->card.GetInfo(
+          CREDIT_CARD_NAME_FULL, base::i18n::GetKnownLanguageTag("en-US")),
+      user_provided_details.cardholder_name);
 }
 
 // Tests that if credit card form is submitted with a conflicting cardholder
@@ -2856,9 +2885,10 @@ TEST_F(CreditCardSaveManagerTest, UploadCreditCard_NamesCanMismatch) {
 
   // Verify the card details in `UploadRequest` matches the one in
   // `UserProvidedCardDetails`.
-  EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_NAME_FULL, "en-US"),
-            user_provided_details.cardholder_name);
+  EXPECT_EQ(
+      credit_card_save_manager().upload_request()->card.GetInfo(
+          CREDIT_CARD_NAME_FULL, base::i18n::GetKnownLanguageTag("en-US")),
+      user_provided_details.cardholder_name);
 }
 
 // TODO(crbug.com/40710040): Create an equivalent test for iOS, or skip
@@ -2962,9 +2992,10 @@ TEST_F(
 
   // Verify the cardholder name in `UploadRequest` matches the one in
   // `UserProvidedCardDetails`.
-  EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_NAME_FULL, "en-US"),
-            user_provided_details.cardholder_name);
+  EXPECT_EQ(
+      credit_card_save_manager().upload_request()->card.GetInfo(
+          CREDIT_CARD_NAME_FULL, base::i18n::GetKnownLanguageTag("en-US")),
+      user_provided_details.cardholder_name);
 }
 
 // Tests that if credit card form is submitted with a conflicting cardholder
@@ -3021,9 +3052,10 @@ TEST_F(
 
   // Verify the cardholder name in `UploadRequest` matches the one in
   // `UserProvidedCardDetails`.
-  EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_NAME_FULL, "en-US"),
-            user_provided_details.cardholder_name);
+  EXPECT_EQ(
+      credit_card_save_manager().upload_request()->card.GetInfo(
+          CREDIT_CARD_NAME_FULL, base::i18n::GetKnownLanguageTag("en-US")),
+      user_provided_details.cardholder_name);
 }
 
 TEST_F(CreditCardSaveManagerTest,
@@ -3296,9 +3328,10 @@ TEST_F(
 
   // Verify the card details in `UploadRequest` matches the one in
   // `UserProvidedCardDetails`.
-  EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_NAME_FULL, "en-US"),
-            user_provided_details.cardholder_name);
+  EXPECT_EQ(
+      credit_card_save_manager().upload_request()->card.GetInfo(
+          CREDIT_CARD_NAME_FULL, base::i18n::GetKnownLanguageTag("en-US")),
+      user_provided_details.cardholder_name);
 
   // Set the billing_customer_number to designate existence of a Payments
   // account.
@@ -3376,9 +3409,10 @@ TEST_F(
 
   // Verify the card details in `UploadRequest` matches the one in
   // `UserProvidedCardDetails`.
-  EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_NAME_FULL, "en-US"),
-            user_provided_details.cardholder_name);
+  EXPECT_EQ(
+      credit_card_save_manager().upload_request()->card.GetInfo(
+          CREDIT_CARD_NAME_FULL, base::i18n::GetKnownLanguageTag("en-US")),
+      user_provided_details.cardholder_name);
 }
 #endif  // BUILDFLAG(IS_IOS)
 
@@ -3427,11 +3461,13 @@ TEST_F(
 
   // Verify expiry details in `UploadRequest` matches the one in
   // `UserProvidedCardDetails`.
+  EXPECT_EQ(
+      credit_card_save_manager().upload_request()->card.GetInfo(
+          CREDIT_CARD_EXP_MONTH, base::i18n::GetKnownLanguageTag("en-US")),
+      user_provided_details.expiration_date_month);
   EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_EXP_MONTH, "en-US"),
-            user_provided_details.expiration_date_month);
-  EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_EXP_4_DIGIT_YEAR, "en-US"),
+                CREDIT_CARD_EXP_4_DIGIT_YEAR,
+                base::i18n::GetKnownLanguageTag("en-US")),
             user_provided_details.expiration_date_year);
 
   // Edit the data, include a expiration date, and submit this time.
@@ -3456,11 +3492,13 @@ TEST_F(
 
   // Verify expiry details in `UploadRequest` matches the one provided during
   // the second form submission.
+  EXPECT_EQ(
+      credit_card_save_manager().upload_request()->card.GetInfo(
+          CREDIT_CARD_EXP_MONTH, base::i18n::GetKnownLanguageTag("en-US")),
+      ASCIIToUTF16(FiveMonthsFromNow()));
   EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_EXP_MONTH, "en-US"),
-            ASCIIToUTF16(FiveMonthsFromNow()));
-  EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_EXP_4_DIGIT_YEAR, "en-US"),
+                CREDIT_CARD_EXP_4_DIGIT_YEAR,
+                base::i18n::GetKnownLanguageTag("en-US")),
             ASCIIToUTF16(FiveYearsFromNow()));
 }
 
@@ -3555,11 +3593,13 @@ TEST_F(CreditCardSaveManagerTest,
 
   // Verify expiry details in `UploadRequest` matches the one in
   // `UserProvidedCardDetails`.
+  EXPECT_EQ(
+      credit_card_save_manager().upload_request()->card.GetInfo(
+          CREDIT_CARD_EXP_MONTH, base::i18n::GetKnownLanguageTag("en-US")),
+      user_provided_details.expiration_date_month);
   EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_EXP_MONTH, "en-US"),
-            user_provided_details.expiration_date_month);
-  EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_EXP_4_DIGIT_YEAR, "en-US"),
+                CREDIT_CARD_EXP_4_DIGIT_YEAR,
+                base::i18n::GetKnownLanguageTag("en-US")),
             user_provided_details.expiration_date_year);
 }
 
@@ -3598,6 +3638,45 @@ TEST_F(CreditCardSaveManagerTest,
   EXPECT_TRUE(credit_card_save_manager().should_request_name_from_user());
   EXPECT_TRUE(
       credit_card_save_manager().should_request_expiration_date_from_user());
+}
+
+// Tests that a pending `GetCardUploadDetails()` response for an earlier form is
+// dropped once a later form starts a new upload save attempt. The later attempt
+// below returns before sending its own request because it is missing both the
+// cardholder name and the expiration date, so running the earlier response
+// would offer upload save requesting both of them.
+TEST_F(CreditCardSaveManagerTest,
+       DoNotOfferUploadSave_IfUploadDetailsResponseIsForEarlierForm) {
+  FormData address_form = CreateTestAddressFormData();
+  FormsSeen({address_form});
+  ManuallyFillAddressForm("", "", "77401", "US", &address_form);
+  FormSubmitted(address_form);
+
+  FormData credit_card_form = CreateTestCreditCardFormData();
+  FormsSeen({credit_card_form});
+  payments_network_interface().ShouldReturnCardUploadDetailsImmediately(false);
+
+  // Submit a complete card form; its upload details response is held.
+  test_api(credit_card_form).field(0).set_value(u"Jane Doe");
+  test_api(credit_card_form).field(1).set_value(u"4111111111111111");
+  test_api(credit_card_form)
+      .field(2)
+      .set_value(ASCIIToUTF16(test::NextMonth()));
+  test_api(credit_card_form).field(3).set_value(ASCIIToUTF16(test::NextYear()));
+  test_api(credit_card_form).field(4).set_value(u"123");
+  FormSubmitted(credit_card_form);
+  base::OnceClosure earlier_upload_details_response =
+      payments_network_interface().GetGetCardUploadDetailsCallback();
+  ASSERT_TRUE(earlier_upload_details_response);
+
+  // Submit the form again without the cardholder name and expiration date.
+  test_api(credit_card_form).field(0).set_value(u"");
+  test_api(credit_card_form).field(2).set_value(u"");
+  test_api(credit_card_form).field(3).set_value(u"");
+  FormSubmitted(credit_card_form);
+
+  EXPECT_CALL(payments_autofill_client(), ShowSaveCreditCardToCloud).Times(0);
+  std::move(earlier_upload_details_response).Run();
 }
 #endif  // !BUILDFLAG(IS_IOS)
 
@@ -3650,14 +3729,17 @@ TEST_F(CreditCardSaveManagerTest,
 
   // Verify the details in `UploadRequest` matches the one in
   // `UserProvidedCardDetails`.
+  EXPECT_EQ(
+      credit_card_save_manager().upload_request()->card.GetInfo(
+          CREDIT_CARD_NAME_FULL, base::i18n::GetKnownLanguageTag("en-US")),
+      user_provided_details.cardholder_name);
+  EXPECT_EQ(
+      credit_card_save_manager().upload_request()->card.GetInfo(
+          CREDIT_CARD_EXP_MONTH, base::i18n::GetKnownLanguageTag("en-US")),
+      user_provided_details.expiration_date_month);
   EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_NAME_FULL, "en-US"),
-            user_provided_details.cardholder_name);
-  EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_EXP_MONTH, "en-US"),
-            user_provided_details.expiration_date_month);
-  EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_EXP_4_DIGIT_YEAR, "en-US"),
+                CREDIT_CARD_EXP_4_DIGIT_YEAR,
+                base::i18n::GetKnownLanguageTag("en-US")),
             user_provided_details.expiration_date_year);
 }
 #endif  // BUILDFLAG(IS_IOS)
@@ -3716,11 +3798,13 @@ TEST_F(CreditCardSaveManagerTest,
 
   // Verify expiry details in `UploadRequest` matches the one in
   // `UserProvidedCardDetails`.
+  EXPECT_EQ(
+      credit_card_save_manager().upload_request()->card.GetInfo(
+          CREDIT_CARD_EXP_MONTH, base::i18n::GetKnownLanguageTag("en-US")),
+      user_provided_details.expiration_date_month);
   EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_EXP_MONTH, "en-US"),
-            user_provided_details.expiration_date_month);
-  EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_EXP_4_DIGIT_YEAR, "en-US"),
+                CREDIT_CARD_EXP_4_DIGIT_YEAR,
+                base::i18n::GetKnownLanguageTag("en-US")),
             user_provided_details.expiration_date_year);
 }
 
@@ -3778,11 +3862,13 @@ TEST_F(CreditCardSaveManagerTest,
 
   // Verify expiry details in `UploadRequest` matches the one in
   // `UserProvidedCardDetails`.
+  EXPECT_EQ(
+      credit_card_save_manager().upload_request()->card.GetInfo(
+          CREDIT_CARD_EXP_MONTH, base::i18n::GetKnownLanguageTag("en-US")),
+      user_provided_details.expiration_date_month);
   EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_EXP_MONTH, "en-US"),
-            user_provided_details.expiration_date_month);
-  EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_EXP_4_DIGIT_YEAR, "en-US"),
+                CREDIT_CARD_EXP_4_DIGIT_YEAR,
+                base::i18n::GetKnownLanguageTag("en-US")),
             user_provided_details.expiration_date_year);
 }
 
@@ -3842,11 +3928,13 @@ TEST_F(CreditCardSaveManagerTest,
 
   // Verify expiry details in `UploadRequest` matches the one in
   // `UserProvidedCardDetails`.
+  EXPECT_EQ(
+      credit_card_save_manager().upload_request()->card.GetInfo(
+          CREDIT_CARD_EXP_MONTH, base::i18n::GetKnownLanguageTag("en-US")),
+      user_provided_details.expiration_date_month);
   EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_EXP_MONTH, "en-US"),
-            user_provided_details.expiration_date_month);
-  EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_EXP_4_DIGIT_YEAR, "en-US"),
+                CREDIT_CARD_EXP_4_DIGIT_YEAR,
+                base::i18n::GetKnownLanguageTag("en-US")),
             user_provided_details.expiration_date_year);
 }
 
@@ -3904,11 +3992,13 @@ TEST_F(CreditCardSaveManagerTest,
 
   // Verify expiry details in `UploadRequest` matches the one in
   // `UserProvidedCardDetails`.
+  EXPECT_EQ(
+      credit_card_save_manager().upload_request()->card.GetInfo(
+          CREDIT_CARD_EXP_MONTH, base::i18n::GetKnownLanguageTag("en-US")),
+      user_provided_details.expiration_date_month);
   EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_EXP_MONTH, "en-US"),
-            user_provided_details.expiration_date_month);
-  EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_EXP_4_DIGIT_YEAR, "en-US"),
+                CREDIT_CARD_EXP_4_DIGIT_YEAR,
+                base::i18n::GetKnownLanguageTag("en-US")),
             user_provided_details.expiration_date_year);
 }
 
@@ -3970,11 +4060,13 @@ TEST_F(
 
   // Verify expiry details in `UploadRequest` matches the one in
   // `UserProvidedCardDetails`.
+  EXPECT_EQ(
+      credit_card_save_manager().upload_request()->card.GetInfo(
+          CREDIT_CARD_EXP_MONTH, base::i18n::GetKnownLanguageTag("en-US")),
+      user_provided_details.expiration_date_month);
   EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_EXP_MONTH, "en-US"),
-            user_provided_details.expiration_date_month);
-  EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_EXP_4_DIGIT_YEAR, "en-US"),
+                CREDIT_CARD_EXP_4_DIGIT_YEAR,
+                base::i18n::GetKnownLanguageTag("en-US")),
             user_provided_details.expiration_date_year);
 }
 
@@ -4026,6 +4118,9 @@ TEST_F(CreditCardSaveManagerTest, UploadCreditCard_UploadDetailsFails) {
 #endif  // !BUILDFLAG(IS_IOS)
 
 TEST_F(CreditCardSaveManagerTest, DuplicateMaskedCreditCard_NoUpload) {
+  base::test::ScopedFeatureList feature_list{
+      features::kAutofillEnableWalletReminderNotice};
+
   // Create, fill and submit an address form in order to establish a recent
   // profile which can be selected for the upload request.
   FormData address_form = CreateTestAddressFormData();
@@ -4033,7 +4128,7 @@ TEST_F(CreditCardSaveManagerTest, DuplicateMaskedCreditCard_NoUpload) {
   ManuallyFillAddressForm("Jane", "Doe", "77401", "US", &address_form);
   FormSubmitted(address_form);
 
-  // Add a masked credit card whose |TypeAndLastFourDigits| matches what we will
+  // Add a masked credit card whose `TypeAndLastFourDigits` matches what we will
   // enter below.
   CreditCard credit_card(CreditCard::RecordType::kMaskedServerCard, "a123");
   test::SetCreditCardInfo(&credit_card, "Jane Doe", "1111",
@@ -4055,9 +4150,61 @@ TEST_F(CreditCardSaveManagerTest, DuplicateMaskedCreditCard_NoUpload) {
   test_api(credit_card_form).field(3).set_value(ASCIIToUTF16(test::NextYear()));
   test_api(credit_card_form).field(4).set_value(u"123");
 
-  // Local save prompt should not be shown as there is already masked
-  // card with same |TypeAndLastFourDigits|.
+  // Local save prompt should not be shown as there is already a masked card
+  // with the same `TypeAndLastFourDigits`. Since no higher-priority flow is
+  // offered for the matched server card, the Wallet reminder notice is shown.
   EXPECT_CALL(payments_autofill_client(), ShowSaveCreditCardLocally).Times(0);
+  EXPECT_CALL(
+      wallet_reminder_notice_manager(),
+      ShowWalletReminderNotice(
+          payments::WalletReminderNoticeManager::FlowType::kChromeDownstream));
+
+  FormSubmitted(credit_card_form);
+
+  EXPECT_FALSE(credit_card_save_manager().CreditCardWasUploaded());
+}
+
+TEST_F(CreditCardSaveManagerTest,
+       DuplicateMaskedCreditCard_NoUpload_WalletReminderNoticeFlagOff) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      features::kAutofillEnableWalletReminderNotice);
+
+  // Create, fill and submit an address form in order to establish a recent
+  // profile which can be selected for the upload request.
+  FormData address_form = CreateTestAddressFormData();
+  FormsSeen(std::vector<FormData>(1, address_form));
+  ManuallyFillAddressForm("Jane", "Doe", "77401", "US", &address_form);
+  FormSubmitted(address_form);
+
+  // Add a masked credit card whose `TypeAndLastFourDigits` matches what we will
+  // enter below.
+  CreditCard credit_card(CreditCard::RecordType::kMaskedServerCard, "a123");
+  test::SetCreditCardInfo(&credit_card, "Jane Doe", "1111",
+                          test::NextMonth().c_str(), test::NextYear().c_str(),
+                          "1", /*cvc=*/u"123");
+  credit_card.SetNetworkForMaskedCard(kVisaCard);
+  personal_data().test_payments_data_manager().AddServerCreditCard(credit_card);
+
+  // Set up our credit card form data.
+  FormData credit_card_form = CreateTestCreditCardFormData();
+  FormsSeen(std::vector<FormData>(1, credit_card_form));
+
+  // Edit the data, and submit.
+  test_api(credit_card_form).field(0).set_value(u"Jane Doe");
+  test_api(credit_card_form).field(1).set_value(u"4111111111111111");
+  test_api(credit_card_form)
+      .field(2)
+      .set_value(ASCIIToUTF16(test::NextMonth()));
+  test_api(credit_card_form).field(3).set_value(ASCIIToUTF16(test::NextYear()));
+  test_api(credit_card_form).field(4).set_value(u"123");
+
+  // Local save prompt should not be shown as there is already a masked card
+  // with the same `TypeAndLastFourDigits`, and the Wallet reminder notice
+  // should not be shown when the flag is disabled.
+  EXPECT_CALL(payments_autofill_client(), ShowSaveCreditCardLocally).Times(0);
+  EXPECT_CALL(wallet_reminder_notice_manager(), ShowWalletReminderNotice)
+      .Times(0);
 
   FormSubmitted(credit_card_form);
 
@@ -4301,7 +4448,8 @@ TEST_F(CreditCardSaveManagerTest, DetectAddressName) {
   // Set up a new address profile.
   AutofillProfile profile(AddressCountryCode("US"));
   profile.set_guid("00000000-0000-0000-0000-000000000200");
-  profile.SetInfo(NAME_FULL, u"John Smith", "en-US");
+  profile.SetInfo(NAME_FULL, u"John Smith",
+                  base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile);
 
   // Set up our credit card form data.
@@ -4331,7 +4479,8 @@ TEST_F(CreditCardSaveManagerTest, DetectCardholderAndAddressNameIfMatching) {
   // Set up a new address profile.
   AutofillProfile profile(AddressCountryCode("US"));
   profile.set_guid("00000000-0000-0000-0000-000000000200");
-  profile.SetInfo(NAME_FULL, u"John Smith", "en-US");
+  profile.SetInfo(NAME_FULL, u"John Smith",
+                  base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile);
 
   // Set up our credit card form data.
@@ -4362,7 +4511,8 @@ TEST_F(CreditCardSaveManagerTest, DetectNoUniqueNameIfNamesConflict) {
   // Set up a new address profile.
   AutofillProfile profile(AddressCountryCode("US"));
   profile.set_guid("00000000-0000-0000-0000-000000000200");
-  profile.SetInfo(NAME_FULL, u"John Smith", "en-US");
+  profile.SetInfo(NAME_FULL, u"John Smith",
+                  base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile);
 
   // Set up our credit card form data.
@@ -4392,7 +4542,8 @@ TEST_F(CreditCardSaveManagerTest, DetectPostalCode) {
   // Set up a new address profile.
   AutofillProfile profile(AddressCountryCode("US"));
   profile.set_guid("00000000-0000-0000-0000-000000000200");
-  profile.SetInfo(ADDRESS_HOME_ZIP, u"94043", "en-US");
+  profile.SetInfo(ADDRESS_HOME_ZIP, u"94043",
+                  base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile);
 
   // Set up our credit card form data.
@@ -4422,11 +4573,13 @@ TEST_F(CreditCardSaveManagerTest, DetectNoUniquePostalCodeIfZipsConflict) {
   // Set up two new address profiles with conflicting postal codes.
   AutofillProfile profile1(AddressCountryCode("US"));
   profile1.set_guid("00000000-0000-0000-0000-000000000200");
-  profile1.SetInfo(ADDRESS_HOME_ZIP, u"94043", "en-US");
+  profile1.SetInfo(ADDRESS_HOME_ZIP, u"94043",
+                   base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile1);
   AutofillProfile profile2(AddressCountryCode("US"));
   profile2.set_guid("00000000-0000-0000-0000-000000000201");
-  profile2.SetInfo(ADDRESS_HOME_ZIP, u"95051", "en-US");
+  profile2.SetInfo(ADDRESS_HOME_ZIP, u"95051",
+                   base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile2);
 
   // Set up our credit card form data.
@@ -4453,7 +4606,8 @@ TEST_F(CreditCardSaveManagerTest, DetectAddressLine) {
   // Set up a new address profile.
   AutofillProfile profile(AddressCountryCode("US"));
   profile.set_guid("00000000-0000-0000-0000-000000000200");
-  profile.SetInfo(ADDRESS_HOME_LINE1, u"123 Testing St.", "en-US");
+  profile.SetInfo(ADDRESS_HOME_LINE1, u"123 Testing St.",
+                  base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile);
 
   // Set up our credit card form data.
@@ -4483,7 +4637,8 @@ TEST_F(CreditCardSaveManagerTest, DetectLocality) {
   // Set up a new address profile.
   AutofillProfile profile(AddressCountryCode("US"));
   profile.set_guid("00000000-0000-0000-0000-000000000200");
-  profile.SetInfo(ADDRESS_HOME_CITY, u"Mountain View", "en-US");
+  profile.SetInfo(ADDRESS_HOME_CITY, u"Mountain View",
+                  base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile);
 
   // Set up our credit card form data.
@@ -4512,7 +4667,8 @@ TEST_F(CreditCardSaveManagerTest, DetectAdministrativeArea) {
   // Set up a new address profile.
   AutofillProfile profile(AddressCountryCode("US"));
   profile.set_guid("00000000-0000-0000-0000-000000000200");
-  profile.SetInfo(ADDRESS_HOME_STATE, u"California", "en-US");
+  profile.SetInfo(ADDRESS_HOME_STATE, u"California",
+                  base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile);
 
   // Set up our credit card form data.
@@ -4542,7 +4698,8 @@ TEST_F(CreditCardSaveManagerTest, DetectCountryCode) {
   // Set up a new address profile.
   AutofillProfile profile(AddressCountryCode("US"));
   profile.set_guid("00000000-0000-0000-0000-000000000200");
-  profile.SetInfo(ADDRESS_HOME_COUNTRY, u"US", "en-US");
+  profile.SetInfo(ADDRESS_HOME_COUNTRY, u"US",
+                  base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile);
 
   // Set up our credit card form data.
@@ -4601,11 +4758,16 @@ TEST_F(CreditCardSaveManagerTest, DetectEverythingAtOnce) {
   // Set up a new address profile.
   AutofillProfile profile(AddressCountryCode("US"));
   profile.set_guid("00000000-0000-0000-0000-000000000200");
-  profile.SetInfo(NAME_FULL, u"John Smith", "en-US");
-  profile.SetInfo(ADDRESS_HOME_LINE1, u"123 Testing St.", "en-US");
-  profile.SetInfo(ADDRESS_HOME_CITY, u"Mountain View", "en-US");
-  profile.SetInfo(ADDRESS_HOME_STATE, u"California", "en-US");
-  profile.SetInfo(ADDRESS_HOME_ZIP, u"94043", "en-US");
+  profile.SetInfo(NAME_FULL, u"John Smith",
+                  base::i18n::GetKnownLanguageTag("en-US"));
+  profile.SetInfo(ADDRESS_HOME_LINE1, u"123 Testing St.",
+                  base::i18n::GetKnownLanguageTag("en-US"));
+  profile.SetInfo(ADDRESS_HOME_CITY, u"Mountain View",
+                  base::i18n::GetKnownLanguageTag("en-US"));
+  profile.SetInfo(ADDRESS_HOME_STATE, u"California",
+                  base::i18n::GetKnownLanguageTag("en-US"));
+  profile.SetInfo(ADDRESS_HOME_ZIP, u"94043",
+                  base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile);
 
   // Set up our credit card form data.
@@ -4642,9 +4804,12 @@ TEST_F(CreditCardSaveManagerTest, DetectSubsetOfPossibleFields) {
   // Set up a new address profile, taking out address line and state.
   AutofillProfile profile(AddressCountryCode("US"));
   profile.set_guid("00000000-0000-0000-0000-000000000200");
-  profile.SetInfo(NAME_FULL, u"John Smith", "en-US");
-  profile.SetInfo(ADDRESS_HOME_CITY, u"Mountain View", "en-US");
-  profile.SetInfo(ADDRESS_HOME_ZIP, u"94043", "en-US");
+  profile.SetInfo(NAME_FULL, u"John Smith",
+                  base::i18n::GetKnownLanguageTag("en-US"));
+  profile.SetInfo(ADDRESS_HOME_CITY, u"Mountain View",
+                  base::i18n::GetKnownLanguageTag("en-US"));
+  profile.SetInfo(ADDRESS_HOME_ZIP, u"94043",
+                  base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile);
 
   // Set up our credit card form data.
@@ -4680,19 +4845,23 @@ TEST_F(CreditCardSaveManagerTest, DetectAddressComponentsAcrossProfiles) {
   // Set up four new address profiles, each with a different address component.
   AutofillProfile profile1(AddressCountryCode("US"));
   profile1.set_guid("00000000-0000-0000-0000-000000000200");
-  profile1.SetInfo(ADDRESS_HOME_LINE1, u"123 Testing St.", "en-US");
+  profile1.SetInfo(ADDRESS_HOME_LINE1, u"123 Testing St.",
+                   base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile1);
   AutofillProfile profile2(AddressCountryCode("US"));
   profile2.set_guid("00000000-0000-0000-0000-000000000201");
-  profile2.SetInfo(ADDRESS_HOME_CITY, u"Mountain View", "en-US");
+  profile2.SetInfo(ADDRESS_HOME_CITY, u"Mountain View",
+                   base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile2);
   AutofillProfile profile3(AddressCountryCode("US"));
   profile3.set_guid("00000000-0000-0000-0000-000000000202");
-  profile3.SetInfo(ADDRESS_HOME_STATE, u"California", "en-US");
+  profile3.SetInfo(ADDRESS_HOME_STATE, u"California",
+                   base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile3);
   AutofillProfile profile4(AddressCountryCode("US"));
   profile4.set_guid("00000000-0000-0000-0000-000000000203");
-  profile4.SetInfo(ADDRESS_HOME_COUNTRY, u"US", "en-US");
+  profile4.SetInfo(ADDRESS_HOME_COUNTRY, u"US",
+                   base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile4);
 
   // Set up our credit card form data.
@@ -4733,9 +4902,12 @@ TEST_F(CreditCardSaveManagerTest,
   // Set up a new address profile without a name or postal code.
   AutofillProfile profile(AddressCountryCode("US"));
   profile.set_guid("00000000-0000-0000-0000-000000000200");
-  profile.SetInfo(ADDRESS_HOME_LINE1, u"123 Testing St.", "en-US");
-  profile.SetInfo(ADDRESS_HOME_CITY, u"Mountain View", "en-US");
-  profile.SetInfo(ADDRESS_HOME_STATE, u"California", "en-US");
+  profile.SetInfo(ADDRESS_HOME_LINE1, u"123 Testing St.",
+                  base::i18n::GetKnownLanguageTag("en-US"));
+  profile.SetInfo(ADDRESS_HOME_CITY, u"Mountain View",
+                  base::i18n::GetKnownLanguageTag("en-US"));
+  profile.SetInfo(ADDRESS_HOME_STATE, u"California",
+                  base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile);
 
   // Set up our credit card form data.
@@ -4790,11 +4962,16 @@ TEST_F(
   // Set up a new address profile.
   AutofillProfile profile(AddressCountryCode("US"));
   profile.set_guid("00000000-0000-0000-0000-000000000200");
-  profile.SetInfo(NAME_FULL, u"John Smith", "en-US");
-  profile.SetInfo(ADDRESS_HOME_LINE1, u"123 Testing St.", "en-US");
-  profile.SetInfo(ADDRESS_HOME_CITY, u"Mountain View", "en-US");
-  profile.SetInfo(ADDRESS_HOME_STATE, u"California", "en-US");
-  profile.SetInfo(ADDRESS_HOME_ZIP, u"94043", "en-US");
+  profile.SetInfo(NAME_FULL, u"John Smith",
+                  base::i18n::GetKnownLanguageTag("en-US"));
+  profile.SetInfo(ADDRESS_HOME_LINE1, u"123 Testing St.",
+                  base::i18n::GetKnownLanguageTag("en-US"));
+  profile.SetInfo(ADDRESS_HOME_CITY, u"Mountain View",
+                  base::i18n::GetKnownLanguageTag("en-US"));
+  profile.SetInfo(ADDRESS_HOME_STATE, u"California",
+                  base::i18n::GetKnownLanguageTag("en-US"));
+  profile.SetInfo(ADDRESS_HOME_ZIP, u"94043",
+                  base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile);
 
   // Set up our credit card form data.
@@ -4832,9 +5009,12 @@ TEST_F(
   // Set up a new address profile without a name or postal code.
   AutofillProfile profile(AddressCountryCode("US"));
   profile.set_guid("00000000-0000-0000-0000-000000000200");
-  profile.SetInfo(ADDRESS_HOME_LINE1, u"123 Testing St.", "en-US");
-  profile.SetInfo(ADDRESS_HOME_CITY, u"Mountain View", "en-US");
-  profile.SetInfo(ADDRESS_HOME_STATE, u"California", "en-US");
+  profile.SetInfo(ADDRESS_HOME_LINE1, u"123 Testing St.",
+                  base::i18n::GetKnownLanguageTag("en-US"));
+  profile.SetInfo(ADDRESS_HOME_CITY, u"Mountain View",
+                  base::i18n::GetKnownLanguageTag("en-US"));
+  profile.SetInfo(ADDRESS_HOME_STATE, u"California",
+                  base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile);
 
   // Set up our credit card form data.
@@ -4967,9 +5147,10 @@ TEST_F(CreditCardSaveManagerTest,
 
   // Verify the card details in `UploadRequest` matches the one in
   // `UserProvidedCardDetails`.
-  EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_NAME_FULL, "en-US"),
-            user_provided_details.cardholder_name);
+  EXPECT_EQ(
+      credit_card_save_manager().upload_request()->card.GetInfo(
+          CREDIT_CARD_NAME_FULL, base::i18n::GetKnownLanguageTag("en-US")),
+      user_provided_details.cardholder_name);
 }
 
 // Tests that if credit card form is submitted with a conflicting cardholder
@@ -5032,9 +5213,10 @@ TEST_F(CreditCardSaveManagerTest,
 
   // Verify the cardholder name in `UploadRequest` matches the one in
   // `UserProvidedCardDetails`.
-  EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_NAME_FULL, "en-US"),
-            user_provided_details.cardholder_name);
+  EXPECT_EQ(
+      credit_card_save_manager().upload_request()->card.GetInfo(
+          CREDIT_CARD_NAME_FULL, base::i18n::GetKnownLanguageTag("en-US")),
+      user_provided_details.cardholder_name);
 }
 
 // TODO(crbug.com/40710040): Create an equivalent test for iOS, or skip
@@ -5045,10 +5227,14 @@ TEST_F(CreditCardSaveManagerTest,
   // Set up a new address profile without a postal code.
   AutofillProfile profile(AddressCountryCode("US"));
   profile.set_guid("00000000-0000-0000-0000-000000000200");
-  profile.SetInfo(NAME_FULL, u"Jane Doe", "en-US");
-  profile.SetInfo(ADDRESS_HOME_LINE1, u"123 Testing St.", "en-US");
-  profile.SetInfo(ADDRESS_HOME_CITY, u"Mountain View", "en-US");
-  profile.SetInfo(ADDRESS_HOME_STATE, u"California", "en-US");
+  profile.SetInfo(NAME_FULL, u"Jane Doe",
+                  base::i18n::GetKnownLanguageTag("en-US"));
+  profile.SetInfo(ADDRESS_HOME_LINE1, u"123 Testing St.",
+                  base::i18n::GetKnownLanguageTag("en-US"));
+  profile.SetInfo(ADDRESS_HOME_CITY, u"Mountain View",
+                  base::i18n::GetKnownLanguageTag("en-US"));
+  profile.SetInfo(ADDRESS_HOME_STATE, u"California",
+                  base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile);
 
   // Set up our credit card form data.
@@ -5095,19 +5281,29 @@ TEST_F(CreditCardSaveManagerTest,
   // Set up two new address profiles with conflicting postal codes.
   AutofillProfile profile1(AddressCountryCode("US"));
   profile1.set_guid("00000000-0000-0000-0000-000000000200");
-  profile1.SetInfo(NAME_FULL, u"Jane Doe", "en-US");
-  profile1.SetInfo(ADDRESS_HOME_LINE1, u"123 Testing St.", "en-US");
-  profile1.SetInfo(ADDRESS_HOME_CITY, u"Mountain View", "en-US");
-  profile1.SetInfo(ADDRESS_HOME_STATE, u"California", "en-US");
-  profile1.SetInfo(ADDRESS_HOME_ZIP, u"94043", "en-US");
+  profile1.SetInfo(NAME_FULL, u"Jane Doe",
+                   base::i18n::GetKnownLanguageTag("en-US"));
+  profile1.SetInfo(ADDRESS_HOME_LINE1, u"123 Testing St.",
+                   base::i18n::GetKnownLanguageTag("en-US"));
+  profile1.SetInfo(ADDRESS_HOME_CITY, u"Mountain View",
+                   base::i18n::GetKnownLanguageTag("en-US"));
+  profile1.SetInfo(ADDRESS_HOME_STATE, u"California",
+                   base::i18n::GetKnownLanguageTag("en-US"));
+  profile1.SetInfo(ADDRESS_HOME_ZIP, u"94043",
+                   base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile1);
   AutofillProfile profile2(AddressCountryCode("US"));
   profile2.set_guid("00000000-0000-0000-0000-000000000201");
-  profile2.SetInfo(NAME_FULL, u"Jane Doe", "en-US");
-  profile2.SetInfo(ADDRESS_HOME_LINE1, u"234 Other Place", "en-US");
-  profile2.SetInfo(ADDRESS_HOME_CITY, u"Fake City", "en-US");
-  profile2.SetInfo(ADDRESS_HOME_STATE, u"Stateland", "en-US");
-  profile2.SetInfo(ADDRESS_HOME_ZIP, u"12345", "en-US");
+  profile2.SetInfo(NAME_FULL, u"Jane Doe",
+                   base::i18n::GetKnownLanguageTag("en-US"));
+  profile2.SetInfo(ADDRESS_HOME_LINE1, u"234 Other Place",
+                   base::i18n::GetKnownLanguageTag("en-US"));
+  profile2.SetInfo(ADDRESS_HOME_CITY, u"Fake City",
+                   base::i18n::GetKnownLanguageTag("en-US"));
+  profile2.SetInfo(ADDRESS_HOME_STATE, u"Stateland",
+                   base::i18n::GetKnownLanguageTag("en-US"));
+  profile2.SetInfo(ADDRESS_HOME_ZIP, u"12345",
+                   base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile2);
 
   // Set up our credit card form data.
@@ -5154,9 +5350,12 @@ TEST_F(CreditCardSaveManagerTest,
   // Set up a new address profile without a name or postal code.
   AutofillProfile profile(AddressCountryCode("US"));
   profile.set_guid("00000000-0000-0000-0000-000000000200");
-  profile.SetInfo(ADDRESS_HOME_LINE1, u"123 Testing St.", "en-US");
-  profile.SetInfo(ADDRESS_HOME_CITY, u"Mountain View", "en-US");
-  profile.SetInfo(ADDRESS_HOME_STATE, u"California", "en-US");
+  profile.SetInfo(ADDRESS_HOME_LINE1, u"123 Testing St.",
+                  base::i18n::GetKnownLanguageTag("en-US"));
+  profile.SetInfo(ADDRESS_HOME_CITY, u"Mountain View",
+                  base::i18n::GetKnownLanguageTag("en-US"));
+  profile.SetInfo(ADDRESS_HOME_STATE, u"California",
+                  base::i18n::GetKnownLanguageTag("en-US"));
   personal_data().address_data_manager().AddProfile(profile);
 
   // Set up our credit card form data.
@@ -5210,9 +5409,10 @@ TEST_F(CreditCardSaveManagerTest,
 
   // Verify the cardholder name in `UploadRequest` matches the one in
   // `UserProvidedCardDetails`.
-  EXPECT_EQ(credit_card_save_manager().upload_request()->card.GetInfo(
-                CREDIT_CARD_NAME_FULL, "en-US"),
-            user_provided_details.cardholder_name);
+  EXPECT_EQ(
+      credit_card_save_manager().upload_request()->card.GetInfo(
+          CREDIT_CARD_NAME_FULL, base::i18n::GetKnownLanguageTag("en-US")),
+      user_provided_details.cardholder_name);
 }
 
 TEST_F(CreditCardSaveManagerTest, UploadCreditCard_UploadOfLocalCard) {
@@ -5365,10 +5565,7 @@ TEST_F(CreditCardSaveManagerTest,
 TEST_F(CreditCardSaveManagerTest,
        UploadCreditCard_VerifyCvcStorageIsPresentInClientBehaviorSignals) {
   base::test::ScopedFeatureList features;
-  features.InitWithFeatures(
-      /*enabled_features=*/{features::kAutofillEnableWalletBranding,
-                            features::kAutofillEnableWalletBrandingV2},
-      /*disabled_features=*/{});
+  features.InitAndEnableFeature(features::kAutofillEnableWalletBrandingV2);
 
   // Create, fill and submit an address form in order to establish a recent
   // profile which can be selected for the upload request.
@@ -7376,6 +7573,143 @@ TEST_F(CreditCardSaveManagerTest, InitVirtualCardEnroll) {
       std::move(get_details_for_enrollment_response_details));
 }
 
+// Test fixture for verifying that upstream virtual card enrollment respects the
+// virtual card enrollment strike database. The test parameter controls whether
+// `kAutofillFixVcnStrikeDatabaseFallback` is enabled.
+class CreditCardSaveManagerVcnStrikeDatabaseFallbackTest
+    : public CreditCardSaveManagerTest,
+      public testing::WithParamInterface<bool> {
+ public:
+  CreditCardSaveManagerVcnStrikeDatabaseFallbackTest() {
+    feature_list_.InitWithFeatureState(
+        features::kAutofillFixVcnStrikeDatabaseFallback, IsFixEnabled());
+  }
+
+  bool IsFixEnabled() const { return GetParam(); }
+
+ protected:
+  MockVirtualCardEnrollmentManager& virtual_card_enrollment_manager() {
+    return *static_cast<MockVirtualCardEnrollmentManager*>(
+        payments_autofill_client().GetVirtualCardEnrollmentManager());
+  }
+
+  void AddVirtualCardEnrollmentStrikes(int num_strikes) {
+    for (int i = 0; i < num_strikes; ++i) {
+      virtual_card_enrollment_manager()
+          .AddStrikeToBlockOfferingVirtualCardEnrollment(
+              base::NumberToString(kInstrumentId));
+    }
+  }
+
+  int GetVirtualCardEnrollmentMaxStrikesLimit() {
+    return test_api(virtual_card_enrollment_manager())
+        .GetVirtualCardEnrollmentStrikeDatabase()
+        ->GetMaxStrikesLimit();
+  }
+
+  // Simulates a successful card upload where the card is eligible for virtual
+  // card enrollment, followed by the save card confirmation closing, which
+  // triggers `CreditCardSaveManager::InitVirtualCardEnroll()`.
+  void UploadEligibleCardAndCloseConfirmation() {
+    payments::GetDetailsForEnrollmentResponseDetails
+        get_details_for_enrollment_response_details;
+    get_details_for_enrollment_response_details.vcn_context_token =
+        "test_context_token";
+    payments::UploadCardResponseDetails upload_card_response_details;
+    upload_card_response_details.instrument_id = kInstrumentId;
+    upload_card_response_details.virtual_card_enrollment_state =
+        CreditCard::VirtualCardEnrollmentState::kUnenrolledAndEligible;
+    upload_card_response_details.get_details_for_enrollment_response_details =
+        get_details_for_enrollment_response_details;
+
+    credit_card_save_manager().set_upload_request_card(test::GetCreditCard());
+    credit_card_save_manager().OnDidUploadCard(
+        payments::PaymentsAutofillClient::PaymentsRpcResult::kSuccess,
+        upload_card_response_details);
+
+    // `InitVirtualCardEnroll()` is passed as a closure to the save card
+    // confirmation, which runs it once closed. Since there is no actual
+    // confirmation, call it directly.
+    credit_card_save_manager().InitVirtualCardEnroll(
+        credit_card_save_manager().upload_request()->card,
+        std::move(get_details_for_enrollment_response_details));
+  }
+
+  static constexpr int64_t kInstrumentId = 123456789;
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+INSTANTIATE_TEST_SUITE_P(,
+                         CreditCardSaveManagerVcnStrikeDatabaseFallbackTest,
+                         testing::Bool());
+
+// Tests that upstream virtual card enrollment is started for an eligible card
+// with no strikes, regardless of whether the fix is enabled.
+TEST_P(CreditCardSaveManagerVcnStrikeDatabaseFallbackTest,
+       NoStrikes_InitsEnrollment) {
+  base::HistogramTester histogram_tester;
+
+  EXPECT_CALL(payments_autofill_client(), HideSaveCardPrompt);
+  EXPECT_CALL(virtual_card_enrollment_manager(),
+              InitVirtualCardEnroll(
+                  testing::Property(&CreditCard::instrument_id, kInstrumentId),
+                  VirtualCardEnrollmentSource::kUpstream, _, _, _, _));
+
+  UploadEligibleCardAndCloseConfirmation();
+  histogram_tester.ExpectTotalCount(
+      "Autofill.StrikeDatabase.VirtualCardEnrollmentNotOfferedDueToMaxStrikes",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "Autofill.StrikeDatabase."
+      "VirtualCardEnrollmentNotOfferedDueToRequiredDelay",
+      0);
+}
+
+// Tests that upstream virtual card enrollment is not started for a card that
+// has reached the max strike limit, only if the fix is enabled, and that the
+// metrics are logged under the upstream source.
+TEST_P(CreditCardSaveManagerVcnStrikeDatabaseFallbackTest,
+       MaxStrikesReached_DoesNotInitEnrollmentOnlyIfFixEnabled) {
+  AddVirtualCardEnrollmentStrikes(GetVirtualCardEnrollmentMaxStrikesLimit());
+  base::HistogramTester histogram_tester;
+
+  // The save card prompt is hidden regardless of whether enrollment is
+  // offered.
+  EXPECT_CALL(payments_autofill_client(), HideSaveCardPrompt);
+  EXPECT_CALL(virtual_card_enrollment_manager(), InitVirtualCardEnroll)
+      .Times(IsFixEnabled() ? 0 : 1);
+
+  UploadEligibleCardAndCloseConfirmation();
+  const int expected_count = IsFixEnabled() ? 1 : 0;
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.StrikeDatabase.VirtualCardEnrollmentNotOfferedDueToMaxStrikes",
+      VirtualCardEnrollmentSource::kUpstream, expected_count);
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.VirtualCardEnrollBubble.MaxStrikesLimitReached",
+      VirtualCardEnrollmentSource::kUpstream, expected_count);
+}
+
+// Tests that upstream virtual card enrollment is not started for a card whose
+// required delay since the last strike has not passed, only if the fix is
+// enabled, and that the metric is logged under the upstream source.
+TEST_P(CreditCardSaveManagerVcnStrikeDatabaseFallbackTest,
+       RequiredDelayNotPassed_DoesNotInitEnrollmentOnlyIfFixEnabled) {
+  AddVirtualCardEnrollmentStrikes(1);
+  base::HistogramTester histogram_tester;
+
+  EXPECT_CALL(payments_autofill_client(), HideSaveCardPrompt);
+  EXPECT_CALL(virtual_card_enrollment_manager(), InitVirtualCardEnroll)
+      .Times(IsFixEnabled() ? 0 : 1);
+
+  UploadEligibleCardAndCloseConfirmation();
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.StrikeDatabase."
+      "VirtualCardEnrollmentNotOfferedDueToRequiredDelay",
+      VirtualCardEnrollmentSource::kUpstream, IsFixEnabled() ? 1 : 0);
+}
+
 // Tests that if server card upload fails, we fallback to a local card save.
 TEST_F(CreditCardSaveManagerTest,
        OnDidUploadCard_FallbackToLocalSaveOnServerUploadFailure) {
@@ -7653,7 +7987,7 @@ TEST_F(CreditCardSaveManagerTest,
           AllOf(
               Field(
                   &payments::GetDetailsForUpdateCardRequestDetails::app_locale,
-                  "en-US"),
+                  base::i18n::GetKnownLanguageTag("en-US")),
               Field(&payments::GetDetailsForUpdateCardRequestDetails::
                         billing_customer_number,
                     123456L),
@@ -7893,7 +8227,8 @@ TEST_F(CreditCardSaveManagerCardholderNameUpdateTest,
       multiple_request_payments_network_interface(),
       UpdateCard(
           AllOf(
-              Field(&payments::UpdateCardRequestDetails::app_locale, "en-US"),
+              Field(&payments::UpdateCardRequestDetails::app_locale,
+                    base::i18n::GetKnownLanguageTag("en-US")),
               Field(
                   &payments::UpdateCardRequestDetails::billing_customer_number,
                   123456L),
@@ -8094,6 +8429,133 @@ TEST_F(CreditCardSaveManagerCardholderNameUpdateTest,
   histogram_tester.ExpectTotalCount(
       "Autofill.CardholderNameUpdateFlow.GetDetailsForUpdateCardRequest."
       "Latency.ClientSideTimeout",
+      1);
+}
+
+// Tests that the UpdateCard request result and latency are logged when the
+// request succeeds.
+TEST_F(CreditCardSaveManagerCardholderNameUpdateTest,
+       Metrics_UpdateCardRequest_Success) {
+  ExpectPreflightResult(PaymentsRpcResult::kSuccess);
+  SetPromptDecision(SaveCardOfferUserDecision::kAccepted);
+  ExpectUpdateCardResult(PaymentsRpcResult::kSuccess);
+
+  base::HistogramTester histogram_tester;
+  credit_card_save_manager().AttemptToOfferCardholderNameUpdate(
+      test::GetMaskedServerCard());
+
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.CardholderNameUpdateFlow.UpdateCardRequest.Result",
+      autofill_metrics::PaymentsRpcResultMetric::kSuccess, 1);
+  histogram_tester.ExpectTotalCount(
+      "Autofill.CardholderNameUpdateFlow.UpdateCardRequest.Latency.Success", 1);
+}
+
+// Tests that the UpdateCard request result and latency are logged when the
+// request fails.
+TEST_F(CreditCardSaveManagerCardholderNameUpdateTest,
+       Metrics_UpdateCardRequest_Failure) {
+  ExpectPreflightResult(PaymentsRpcResult::kSuccess);
+  SetPromptDecision(SaveCardOfferUserDecision::kAccepted);
+  ExpectUpdateCardResult(PaymentsRpcResult::kTryAgainFailure);
+
+  base::HistogramTester histogram_tester;
+  credit_card_save_manager().AttemptToOfferCardholderNameUpdate(
+      test::GetMaskedServerCard());
+
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.CardholderNameUpdateFlow.UpdateCardRequest.Result",
+      autofill_metrics::PaymentsRpcResultMetric::kFailure, 1);
+  histogram_tester.ExpectTotalCount(
+      "Autofill.CardholderNameUpdateFlow.UpdateCardRequest.Latency.Failure", 1);
+}
+
+// Tests that the UpdateCard request result and latency are logged when the
+// request times out.
+TEST_F(CreditCardSaveManagerCardholderNameUpdateTest,
+       Metrics_UpdateCardRequest_Timeout) {
+  ExpectPreflightResult(PaymentsRpcResult::kSuccess);
+  SetPromptDecision(SaveCardOfferUserDecision::kAccepted);
+  ExpectUpdateCardResult(PaymentsRpcResult::kClientSideTimeout);
+
+  base::HistogramTester histogram_tester;
+  credit_card_save_manager().AttemptToOfferCardholderNameUpdate(
+      test::GetMaskedServerCard());
+
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.CardholderNameUpdateFlow.UpdateCardRequest.Result",
+      autofill_metrics::PaymentsRpcResultMetric::kTimeout, 1);
+  histogram_tester.ExpectTotalCount(
+      "Autofill.CardholderNameUpdateFlow.UpdateCardRequest."
+      "Latency.ClientSideTimeout",
+      1);
+}
+
+// Tests that `kEligible` is logged when the preflight request succeeds.
+TEST_F(CreditCardSaveManagerCardholderNameUpdateTest,
+       Metrics_Eligibility_Eligible) {
+  ExpectPreflightResult(PaymentsRpcResult::kSuccess);
+
+  base::HistogramTester histogram_tester;
+  credit_card_save_manager().AttemptToOfferCardholderNameUpdate(
+      test::GetMaskedServerCard());
+
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.CardholderNameUpdateFlow.Eligibility",
+      autofill_metrics::CardholderNameUpdateFlowEligibility::kEligible, 1);
+}
+
+// Tests that `kPreflightFailed` is logged when the preflight request fails.
+TEST_F(CreditCardSaveManagerCardholderNameUpdateTest,
+       Metrics_Eligibility_PreflightFailed) {
+  ExpectPreflightResult(PaymentsRpcResult::kTryAgainFailure);
+
+  base::HistogramTester histogram_tester;
+  credit_card_save_manager().AttemptToOfferCardholderNameUpdate(
+      test::GetMaskedServerCard());
+
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.CardholderNameUpdateFlow.Eligibility",
+      autofill_metrics::CardholderNameUpdateFlowEligibility::kPreflightFailed,
+      1);
+}
+
+// Tests that `kBlockedByStrikeDatabaseMaxStrikes` is logged when the card has
+// reached the max number of strikes.
+TEST_F(CreditCardSaveManagerCardholderNameUpdateTest,
+       Metrics_Eligibility_BlockedByStrikeDatabaseMaxStrikes) {
+  CreditCard server_card = test::GetMaskedServerCard();
+  CardholderNameFixFlowStrikeDatabase strike_db(&strike_database());
+  strike_db.AddStrikes(strike_db.GetMaxStrikesLimit(),
+                       base::NumberToString(server_card.instrument_id()));
+  task_environment_.FastForwardBy(
+      strike_db.GetRequiredDelaySinceLastStrike().value());
+
+  base::HistogramTester histogram_tester;
+  credit_card_save_manager().AttemptToOfferCardholderNameUpdate(server_card);
+
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.CardholderNameUpdateFlow.Eligibility",
+      autofill_metrics::CardholderNameUpdateFlowEligibility::
+          kBlockedByStrikeDatabaseMaxStrikes,
+      1);
+}
+
+// Tests that `kBlockedByStrikeDatabaseRequiredDelayNotPassed` is logged when
+// the required delay since the last strike hasn't passed.
+TEST_F(CreditCardSaveManagerCardholderNameUpdateTest,
+       Metrics_Eligibility_BlockedByStrikeDatabaseRequiredDelayNotPassed) {
+  CreditCard server_card = test::GetMaskedServerCard();
+  CardholderNameFixFlowStrikeDatabase(&strike_database())
+      .AddStrike(base::NumberToString(server_card.instrument_id()));
+
+  base::HistogramTester histogram_tester;
+  credit_card_save_manager().AttemptToOfferCardholderNameUpdate(server_card);
+
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.CardholderNameUpdateFlow.Eligibility",
+      autofill_metrics::CardholderNameUpdateFlowEligibility::
+          kBlockedByStrikeDatabaseRequiredDelayNotPassed,
       1);
 }
 

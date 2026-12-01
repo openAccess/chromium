@@ -8,6 +8,7 @@
 
 #include "base/check.h"
 #include "base/feature_list.h"
+#include "base/no_destructor.h"
 #include "base/rand_util.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
@@ -29,7 +30,6 @@
 #include "third_party/blink/renderer/core/workers/worker_settings.h"
 #include "third_party/blink/renderer/modules/canvas/htmlcanvas/canvas_context_creation_attributes_helpers.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_resource.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/canvas_utils.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
 #include "third_party/blink/renderer/platform/graphics/memory_managed_paint_recorder.h"
@@ -83,9 +83,9 @@ class OffscreenFontCache {
 };
 
 OffscreenFontCache& GetOffscreenFontCache() {
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(ThreadSpecific<OffscreenFontCache>,
-                                  thread_specific_pool, ());
-  return *thread_specific_pool;
+  static base::NoDestructor<ThreadSpecific<OffscreenFontCache>>
+      thread_specific_pool;
+  return **thread_specific_pool;
 }
 
 }  // namespace
@@ -112,7 +112,6 @@ OffscreenCanvasRenderingContext2D::OffscreenCanvasRenderingContext2D(
                              attrs,
                              canvas->GetTopExecutionContext()->GetTaskRunner(
                                  TaskType::kInternalDefault)) {
-  FlushForImageListener::Get()->AddObserver(this);
   ExecutionContext* execution_context = canvas->GetTopExecutionContext();
   if (auto* window = DynamicTo<LocalDOMWindow>(execution_context)) {
     if (window->GetFrame() && window->GetFrame()->GetSettings() &&
@@ -145,14 +144,6 @@ void OffscreenCanvasRenderingContext2D::FinalizeFrame(FlushReason reason) {
 }
 
 // BaseRenderingContext2D implementation
-int OffscreenCanvasRenderingContext2D::Width() const {
-  return Host()->Size().width();
-}
-
-int OffscreenCanvasRenderingContext2D::Height() const {
-  return Host()->Size().height();
-}
-
 bool OffscreenCanvasRenderingContext2D::CanCreateBacking() {
   const CanvasRenderingContextHost* const host = Host();
   if (host == nullptr || host->Size().IsEmpty()) [[unlikely]] {
@@ -190,7 +181,6 @@ bool OffscreenCanvasRenderingContext2D::InitializeBacking() {
     return false;
   }
 
-  gfx::Size surface_size(host->width(), host->height());
   const bool use_gpu_raster =
       SharedGpuContext::IsGpuCompositingEnabled() &&
       RuntimeEnabledFeatures::Accelerated2dCanvasEnabled() &&
@@ -219,21 +209,19 @@ bool OffscreenCanvasRenderingContext2D::InitializeBacking() {
     }
 #if BUILDFLAG(IS_MAC)
     // VTVideoEncodeAccelerator encodes an opaque SharedImage without readback
-    // only if it carries SCANOUT or MACOS_VIDEO_TOOLBOX usage, and reaches its
-    // IOSurface via ProduceVideo(). A standalone OffscreenCanvas has no
-    // SCANOUT, so MACOS_VIDEO_TOOLBOX marks it as eligible. The usage must be
-    // decided at allocation time, and it is not allocation-neutral:
+    // only if it carries SCANOUT, VIDEO_DECODE or VIDEO_ENCODE_ACCELERATOR
+    // usage, and reaches its IOSurface via ProduceVideo(). A standalone
+    // OffscreenCanvas has no SCANOUT, so VIDEO_ENCODE_ACCELERATOR marks it as
+    // eligible. The usage must be decided at allocation time, and it is not
+    // allocation-neutral:
     // BaseRenderingContext2D::CreateSharedImagePool() allocates BGRA_8888
     // instead of RGBA_8888 when it is present, which ANGLE and
     // VTVideoEncodeAccelerator require for an IOSurface, and on
     // Graphite-Dawn-Vulkan it forces an IOSurface backing instead of
     // WrappedSkImage.
-    // TODO(crbug.com/576960275): Use
-    // SHARED_IMAGE_USAGE_VIDEO_ENCODE_ACCELERATOR once
-    // IOSurfaceImageBackingFactory supports it. MACOS_VIDEO_TOOLBOX is
-    // documented as marking CVPixelBuffer-backed IOSurfaces from VideoToolbox.
     if (base::FeatureList::IsEnabled(features::kWebRtcMacSharedImageEncode)) {
-      shared_image_usage_flags |= gpu::SHARED_IMAGE_USAGE_MACOS_VIDEO_TOOLBOX;
+      shared_image_usage_flags |=
+          gpu::SHARED_IMAGE_USAGE_VIDEO_ENCODE_ACCELERATOR;
     }
 #endif
 
@@ -267,7 +255,6 @@ bool OffscreenCanvasRenderingContext2D::InitializeBacking() {
     return false;
   }
 
-  RecordBackingHistograms();
   host->DidDraw();
   return true;
 }
@@ -291,13 +278,7 @@ OffscreenCanvasRenderingContext2D::ProduceCanvasResource(FlushReason reason) {
     return nullptr;
   }
 
-  scoped_refptr<ExportedCanvasResource> frame =
-      PaintRenderingResultsToResource(kBackBuffer, reason);
-  if (!frame)
-    return nullptr;
-
-  frame->SetOriginClean(OriginClean());
-  return frame;
+  return PaintRenderingResultsToResource(kBackBuffer, reason);
 }
 
 scoped_refptr<ExportedCanvasResource>
@@ -309,15 +290,6 @@ OffscreenCanvasRenderingContext2D::GetResourceForPushFrame(
       ProduceCanvasResource(FlushReason::kOther);
   GetOffscreenFontCache().PruneLocalFontCache(kMaxCachedFonts);
   return resource;
-}
-
-CanvasRenderingContextHost*
-OffscreenCanvasRenderingContext2D::GetCanvasRenderingContextHost() const {
-  return Host();
-}
-ExecutionContext* OffscreenCanvasRenderingContext2D::GetTopExecutionContext()
-    const {
-  return Host()->GetTopExecutionContext();
 }
 
 ImageBitmap* OffscreenCanvasRenderingContext2D::TransferToImageBitmap(
@@ -339,7 +311,6 @@ ImageBitmap* OffscreenCanvasRenderingContext2D::TransferToImageBitmap(
   scoped_refptr<StaticBitmapImage> image = GetImage();
   if (!image)
     return nullptr;
-  image->SetOriginClean(OriginClean());
 
   ResetBacking();
   Host()->DiscardResources();
@@ -363,10 +334,6 @@ OffscreenCanvasRenderingContext2D::AsV8OffscreenRenderingContext() {
   return MakeGarbageCollected<V8OffscreenRenderingContext>(this);
 }
 
-Color OffscreenCanvasRenderingContext2D::GetCurrentColor() const {
-  return Color::kBlack;
-}
-
 MemoryManagedPaintCanvas*
 OffscreenCanvasRenderingContext2D::GetOrCreatePaintCanvas() {
   if (isContextLost() || !InitializeBacking()) [[unlikely]] {
@@ -375,45 +342,11 @@ OffscreenCanvasRenderingContext2D::GetOrCreatePaintCanvas() {
   return GetPaintCanvas();
 }
 
-void OffscreenCanvasRenderingContext2D::WillDraw(
-    const gfx::Rect& dirty_rect,
-    CanvasPerformanceMonitor::DrawType draw_type) {
-  CHECK(HasBacking());
-  gfx::Rect adjusted_dirty_rect = dirty_rect;
-  if (GetState().ShouldAntialias()) {
-    adjusted_dirty_rect.Outset(1);
-  }
-
-  CanvasRenderingContext::DidDraw(adjusted_dirty_rect, draw_type);
-
-  if (layer_count_ == 0) [[likely]] {
-    // TODO(crbug.com/1246486): Make auto-flushing layer friendly.
-    FlushIfRecordingLimitExceeded();
-  }
-}
-
 sk_sp<PaintFilter> OffscreenCanvasRenderingContext2D::StateGetFilter() {
   return GetState().GetFilterForOffscreenCanvas(Host()->Size(), this);
 }
 
-void OffscreenCanvasRenderingContext2D::Dispose() {
-  FlushForImageListener::Get()->RemoveObserver(this);
-  ResetBacking();
-  ResetRecorder();
-  CanvasRenderingContext::Dispose();
-}
-
-void OffscreenCanvasRenderingContext2D::LoseContext(LostContextMode lost_mode) {
-  if (context_lost_mode_ != kNotLostContext)
-    return;
-  context_lost_mode_ = lost_mode;
-  ResetInternal();
-  ResetRecorder();
-  if (CanvasRenderingContextHost* host = Host()) [[likely]] {
-    ResetBacking();
-    host->DiscardResources();
-    host->DiscardResourceDispatcher();
-  }
+void OffscreenCanvasRenderingContext2D::ScheduleContextLostEvent() {
   uint32_t delay = base::RandIntInclusive(1, kMaxIframeContextLoseDelay);
   dispatch_context_lost_event_timer_.StartOneShot(base::Milliseconds(delay),
                                                   FROM_HERE);
@@ -465,18 +398,9 @@ bool OffscreenCanvasRenderingContext2D::ResolveFont(const String& new_font) {
   return true;
 }
 
-std::optional<cc::PaintRecord> OffscreenCanvasRenderingContext2D::FlushCanvas(
-    FlushReason reason) {
-  return FlushCanvasInternal(reason);
-}
-
 OffscreenCanvas* OffscreenCanvasRenderingContext2D::HostAsOffscreenCanvas()
     const {
   return static_cast<OffscreenCanvas*>(Host());
-}
-
-UniqueFontSelector* OffscreenCanvasRenderingContext2D::GetFontSelector() const {
-  return Host()->GetFontSelector();
 }
 
 }  // namespace blink

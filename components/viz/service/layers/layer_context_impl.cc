@@ -1835,6 +1835,22 @@ void LayerContextImpl::ReceiveReturnsFromParent(
   DoReturnResources();
 }
 
+void LayerContextImpl::ReceiveUnboundedReturnsFromParent(
+    std::vector<ReturnedResource> resources) {
+  // Like ReceiveReturnsFromParent(), this can be called off the Viz thread.
+  auto* task_runner = task_runner_provider_->MainThreadTaskRunner();
+  if (!task_runner->BelongsToCurrentThread()) {
+    task_runner->PostTask(
+        FROM_HERE,
+        base::BindOnce(&LayerContextImpl::ReceiveUnboundedReturnsFromParent,
+                       unbounded_sink_weak_factory_.GetWeakPtr(),
+                       std::move(resources)));
+    return;
+  }
+  host_impl_->ReclaimUnboundedResources(std::move(resources));
+  DoReturnResources();
+}
+
 void LayerContextImpl::DoReturnResources() {
   if (!resources_to_return_.empty()) {
     compositor_sink_->DoReturnResources(std::move(resources_to_return_));
@@ -2603,6 +2619,9 @@ void LayerContextImpl::SetUnboundedFrameSinkId(
 }
 
 void LayerContextImpl::ResetBoundUnboundedFrameSink() {
+  // Drop returns posted from the old sink; its resources are released as lost
+  // when the sink is dismissed.
+  unbounded_sink_weak_factory_.InvalidateWeakPtrs();
   if (bound_unbounded_frame_sink_id_.is_valid()) {
     if (auto* support =
             compositor_sink_->frame_sink_manager()->GetFrameSinkForId(
@@ -2611,7 +2630,7 @@ void LayerContextImpl::ResetBoundUnboundedFrameSink() {
     }
     bound_unbounded_frame_sink_id_ = FrameSinkId();
   }
-  unbounded_support_.reset();
+  unbounded_frame_sink_.reset();
 }
 
 void LayerContextImpl::SetUnboundedLocalSurfaceId(
@@ -2628,6 +2647,7 @@ void LayerContextImpl::DismissUnboundedFrameSink() {
   pending_unbounded_frame_sink_id_ = FrameSinkId();
   pending_unbounded_local_surface_id_ = LocalSurfaceId();
   host_impl_->DismissUnboundedFrameSink();
+  DoReturnResources();
 }
 
 void LayerContextImpl::TryBindUnboundedFrameSink() {
@@ -2645,7 +2665,8 @@ void LayerContextImpl::TryBindUnboundedFrameSink() {
   CompositorFrameSinkSupport* existing_frame_sink =
       compositor_sink_->frame_sink_manager()->GetFrameSinkForId(
           pending_unbounded_frame_sink_id_);
-  if (existing_frame_sink && existing_frame_sink != unbounded_support_.get()) {
+  if (existing_frame_sink &&
+      existing_frame_sink != unbounded_frame_sink_.get()) {
     // A live support for the ID that wasn't created here belongs to another
     // client, so don't bind to it. The ID stays pending, so binding is retried
     // once that support is gone.
@@ -2654,15 +2675,16 @@ void LayerContextImpl::TryBindUnboundedFrameSink() {
   if (bound_unbounded_frame_sink_id_.is_valid()) {
     ResetBoundUnboundedFrameSink();
     host_impl_->DismissUnboundedFrameSink();
+    DoReturnResources();
   }
   CHECK(base::FeatureList::IsEnabled(features::kTreesInViz));
-  unbounded_support_ = std::make_unique<CompositorFrameSinkSupport>(
+  unbounded_frame_sink_ = std::make_unique<CompositorFrameSinkSupport>(
       /*client=*/nullptr, compositor_sink_->frame_sink_manager(),
       pending_unbounded_frame_sink_id_, /*is_root=*/false);
-  unbounded_support_->set_resource_return_delegate(this);
+  unbounded_frame_sink_->set_resource_return_delegate(this);
   bound_unbounded_frame_sink_id_ = pending_unbounded_frame_sink_id_;
   auto direct_sink = std::make_unique<DirectLayerTreeFrameSink>(
-      unbounded_support_->GetWeakPtr(), pending_unbounded_local_surface_id_);
+      unbounded_frame_sink_->GetWeakPtr(), pending_unbounded_local_surface_id_);
   host_impl_->SetUnboundedFrameSink(std::move(direct_sink),
                                     pending_unbounded_local_surface_id_);
   pending_unbounded_frame_sink_id_ = FrameSinkId();

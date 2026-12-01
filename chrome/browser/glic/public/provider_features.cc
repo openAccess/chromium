@@ -23,6 +23,9 @@ PopulateExperimentalTriggeringFeatureParams(const base::Feature& feature) {
   glic::GlicExperimentalTriggeringFeatureParams params;
   params.opt_in_url = base::GetFieldTrialParamByFeatureAsString(
       feature, kGlicExperimentalTriggeringOptInUrlParam, params.opt_in_url);
+  params.load_timeout = base::GetFieldTrialParamByFeatureAsTimeDelta(
+      feature, kGlicExperimentalTriggeringLoadTimeoutParam,
+      params.load_timeout);
   return params;
 }
 
@@ -139,6 +142,30 @@ glic::GlicIndigoFeatureParams PopulateIndigoFeatureParams(
   return params;
 }
 
-BASE_FEATURE(kGlicDynamicChromeTools, base::FEATURE_DISABLED_BY_DEFAULT);
+// TODO(crbug.com/588592255): Enable on Android once CreateAiOverlayTools is
+// supported.
+BASE_FEATURE(kGlicDynamicChromeTools,
+#if BUILDFLAG(IS_ANDROID)
+             base::FEATURE_DISABLED_BY_DEFAULT
+#else
+             base::FEATURE_ENABLED_BY_DEFAULT
+#endif
+);
 
+BASE_FEATURE(kGeicPinOnBind, base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Default-enabled platforms: all (kill switch for the modal Drive picker; only
+// desktop advertises the capability, so this has no effect on Android).
+BASE_FEATURE(kGlicDrivePicker, base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kGlicShareImage, base::FEATURE_DISABLED_BY_DEFAULT);
+
+// When off, disables both live mode and the glic floating panel.
+BASE_FEATURE(kGlicLiveMode,
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
+             base::FEATURE_DISABLED_BY_DEFAULT
+#else
+             base::FEATURE_ENABLED_BY_DEFAULT
+#endif
+);
 }  // namespace features

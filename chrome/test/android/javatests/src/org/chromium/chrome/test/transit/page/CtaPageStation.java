@@ -16,7 +16,12 @@ import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.view.View;
 
+import com.google.errorprone.annotations.CheckReturnValue;
+
 import org.chromium.base.DeviceInfo;
+import org.chromium.base.test.transit.Condition;
+import org.chromium.base.test.transit.Outcome;
+import org.chromium.base.test.transit.SimpleConditions;
 import org.chromium.base.test.transit.TripBuilder;
 import org.chromium.base.test.transit.ViewSpec;
 import org.chromium.build.annotations.Nullable;
@@ -25,10 +30,16 @@ import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
 import org.chromium.chrome.browser.layouts.LayoutType;
+import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.NewWindowAppSource;
+import org.chromium.chrome.browser.multiwindow.MultiInstanceOrchestratorFactory;
+import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 import org.chromium.chrome.browser.omnibox.UrlBar;
+import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab.TabSelectionType;
+import org.chromium.chrome.browser.tabmodel.TabClosingSource;
 import org.chromium.chrome.browser.tabmodel.TabModelUtils;
 import org.chromium.chrome.browser.url_constants.UrlOverrideUtils;
 import org.chromium.chrome.test.transit.ChromeTriggers;
@@ -43,12 +54,14 @@ import org.chromium.chrome.test.transit.omnibox.OmniboxFacility;
 import org.chromium.chrome.test.transit.signin.SignedOutAccountMenuFacility;
 import org.chromium.chrome.test.transit.tab_search.TabSearchOverlayFacility;
 import org.chromium.chrome.test.transit.tab_strip.TabStripFacility;
+import org.chromium.chrome.test.transit.tabmodel.TabClosingCondition;
 import org.chromium.chrome.test.transit.toolbar.ToolbarFacility;
 import org.chromium.chrome.test.transit.vertical_tabs.VerticalTabsFacility;
 import org.chromium.components.signin.SigninFeatureMap;
 import org.chromium.components.signin.SigninFeatures;
 import org.chromium.content_public.browser.test.util.TouchCommon;
 
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -66,8 +79,7 @@ public class CtaPageStation extends BasePageStation<ChromeTabbedActivity> {
                     withId(R.id.optional_toolbar_button),
                     withContentDescription(R.string.accessibility_toolbar_btn_mic));
 
-    /** The toolbar, entered by default with this Station. */
-    public final ToolbarFacility toolbar;
+    private final ToolbarFacility mToolbar;
 
     /** Prefer the CtaPageStation's subclass |newBuilder()|. */
     public static Builder<CtaPageStation> newGenericBuilder() {
@@ -81,7 +93,22 @@ public class CtaPageStation extends BasePageStation<ChromeTabbedActivity> {
         declareEnterCondition(
                 new LayoutTypeVisibleCondition(mActivityElement, LayoutType.BROWSING));
 
-        toolbar = declareDefaultFacility(new ToolbarFacility());
+        mToolbar = declareDefaultFacility(new ToolbarFacility());
+    }
+
+    /** Returns the ACTIVE toolbar of this Station. */
+    public ToolbarFacility getToolbar() {
+        ToolbarFacility activeToolbar = getActiveFacility(ToolbarFacility.class);
+        assert activeToolbar != null : getName() + " has no active ToolbarFacility";
+        return activeToolbar;
+    }
+
+    /**
+     * Returns the ToolbarFacility entered by default with this Station, e.g. to skip it with {@link
+     * Outcome#withoutDefaultFacility} before the Station is entered.
+     */
+    public ToolbarFacility getDefaultToolbar() {
+        return mToolbar;
     }
 
     /**
@@ -91,7 +118,8 @@ public class CtaPageStation extends BasePageStation<ChromeTabbedActivity> {
      * @return the {@link WebPageStation} representing the search results page
      */
     public WebPageStation clickToolbarMicToSearchPage(String query) {
-        return toolbar.optionalToolbarMicButtonElement
+        return getToolbar()
+                .optionalToolbarMicButtonElement
                 .clickTo()
                 .arriveAt(createSearchPageStation(query));
     }
@@ -107,14 +135,15 @@ public class CtaPageStation extends BasePageStation<ChromeTabbedActivity> {
 
     /** Long presses the tab switcher button to open the action menu. */
     public TabSwitcherActionMenuFacility openTabSwitcherActionMenu() {
-        return toolbar.tabSwitcherButtonElement
+        return getToolbar()
+                .tabSwitcherButtonElement
                 .longPressTo()
                 .enterFacility(new TabSwitcherActionMenuFacility());
     }
 
     /** Opens the app menu by pressing the toolbar "..." button */
     public PageAppMenuFacility<CtaPageStation> openGenericAppMenu() {
-        return toolbar.menuButtonElement.clickTo().enterFacility(new PageAppMenuFacility<>());
+        return getToolbar().menuButtonElement.clickTo().enterFacility(new PageAppMenuFacility<>());
     }
 
     /**
@@ -125,7 +154,8 @@ public class CtaPageStation extends BasePageStation<ChromeTabbedActivity> {
         assert DeviceInfo.isDesktop() : "The account menu is only available on desktop";
         assert SigninFeatureMap.isEnabled(SigninFeatures.SIGNIN_BUTTON_PROFILE_MENU)
                 : "The account menu requires SIGNIN_BUTTON_PROFILE_MENU";
-        return toolbar.signinButtonElement
+        return getToolbar()
+                .signinButtonElement
                 .clickTo()
                 .enterFacility(new SignedOutAccountMenuFacility());
     }
@@ -190,10 +220,15 @@ public class CtaPageStation extends BasePageStation<ChromeTabbedActivity> {
 
     /** Shortcut to open a new tab programmatically as if selecting "New Tab" from the app menu. */
     public RegularNewTabPageStation openNewTabFast() {
+        return openNewTabFastTo().reach(RegularNewTabPageStation.openedInNewTabFrom(this));
+    }
+
+    /** Trigger to open a new tab programmatically as if selecting "New Tab" from the app menu. */
+    @CheckReturnValue
+    public TripBuilder openNewTabFastTo() {
         assert !mIsIncognito || !IncognitoUtils.shouldOpenIncognitoAsWindow()
                 : "Regular tabs can only be opened in regular (non-incognito) windows.";
-        return ChromeTriggers.invokeCustomMenuActionTo(R.id.new_tab_menu_id, this)
-                .arriveAt(RegularNewTabPageStation.newBuilder().initOpeningNewTab().build());
+        return ChromeTriggers.invokeCustomMenuActionTo(R.id.new_tab_menu_id, this);
     }
 
     /**
@@ -213,8 +248,7 @@ public class CtaPageStation extends BasePageStation<ChromeTabbedActivity> {
      */
     public RegularNewTabPageStation openNewWindowFast() {
         return ChromeTriggers.invokeCustomMenuActionTo(R.id.new_window_menu_id, this)
-                .inNewTask()
-                .arriveAt(RegularNewTabPageStation.newBuilder().withEntryPoint().build());
+                .reach(RegularNewTabPageStation.newBuilder().inNewWindow());
     }
 
     /**
@@ -223,8 +257,59 @@ public class CtaPageStation extends BasePageStation<ChromeTabbedActivity> {
      */
     public IncognitoNewTabPageStation openNewIncognitoWindowFast() {
         return ChromeTriggers.invokeCustomMenuActionTo(R.id.new_incognito_window_menu_id, this)
-                .inNewTask()
-                .arriveAt(IncognitoNewTabPageStation.newBuilder().withEntryPoint().build());
+                .reach(IncognitoNewTabPageStation.newBuilder().inNewWindow());
+    }
+
+    /**
+     * Creates a new secondary profile and opens a new window bound to it, arriving at its NTP.
+     * Callers must be {@code @DoNotBatch} and enable {@code AndroidMultiprofile} and {@code
+     * AndroidMultiprofileStartupData}.
+     */
+    public RegularNewTabPageStation openNewWindowInNewProfileFast(String profileName) {
+        assert profileName != null && !profileName.isEmpty() : "Expected a non-empty profile name";
+        assert ChromeFeatureList.sAndroidMultiprofile.isEnabled()
+                : "Requires ChromeFeatureList.ANDROID_MULTIPROFILE";
+        assert MultiWindowUtils.isMultiInstanceApi31Enabled() : "Requires multi-instance API 31+";
+        AtomicReference<@Nullable Profile> created = new AtomicReference<>();
+        AtomicReference<@Nullable String> error = new AtomicReference<>();
+        return runOnUiThreadTo(
+                        () -> {
+                            ChromeTabbedActivity activity = getActivity();
+                            ProfileManager.createMultiProfileAsync(
+                                    profileName,
+                                    profile -> {
+                                        if (profile == null) {
+                                            error.set("createMultiProfileAsync returned null");
+                                            return;
+                                        }
+                                        boolean launched =
+                                                MultiInstanceOrchestratorFactory.getInstance()
+                                                        .createNewWindowForTesting(
+                                                                activity,
+                                                                profile,
+                                                                /* additionalIntentExtras= */ null,
+                                                                /* startActivityOptions= */ null,
+                                                                NewWindowAppSource.ACCOUNT_MENU);
+                                        if (!launched) {
+                                            error.set("createNewWindowForTesting returned false");
+                                            return;
+                                        }
+                                        created.set(profile);
+                                    });
+                        })
+                .reach(
+                        RegularNewTabPageStation.newBuilder()
+                                .inNewWindow(created::get)
+                                .andWaitFor(
+                                        SimpleConditions.instrumentationThreadCondition(
+                                                "Secondary profile window launched",
+                                                () -> {
+                                                    String err = error.get();
+                                                    if (err != null) return Condition.error(err);
+                                                    return created.get() == null
+                                                            ? Condition.awaiting("Creating profile")
+                                                            : Condition.fulfilled();
+                                                })));
     }
 
     /**
@@ -269,32 +354,52 @@ public class CtaPageStation extends BasePageStation<ChromeTabbedActivity> {
                                 .build());
     }
 
-    /** Opens the tab switcher by pressing the toolbar tab switcher button. */
-    public RegularTabSwitcherStation openRegularTabSwitcher() {
-        return openRegularTabSwitcherAnd().completeAndGet(RegularTabSwitcherStation.class);
+    /** The current tab starts closing and the next tab in the same TabModel is selected. */
+    public <T extends CtaPageStation> Outcome<T> nextTabSelected(Builder<T> nextPageBuilder) {
+        return Outcome.enter(nextPageBuilder.initFrom(this).withIsSelectingTabs(1).build())
+                .andWaitFor(new TabClosingCondition(tabModelElement));
     }
 
-    /** Start a Trip to open the tab switcher by pressing the toolbar tab switcher button. */
-    public TripBuilder openRegularTabSwitcherAnd() {
+    /**
+     * Closes the current tab programmatically, without undo, and arrives at the tab selected next
+     * in the same TabModel.
+     *
+     * <p>Programmatic version of {@link
+     * TabSwitcherActionMenuFacility#selectCloseTabAndDisplayAnotherTab(Builder)}.
+     */
+    public <T extends CtaPageStation> T closeCurrentTabFast(Builder<T> nextPageBuilder) {
+        return ChromeTriggers.closeCurrentTabTo(this).reach(nextTabSelected(nextPageBuilder));
+    }
+
+    /**
+     * Closes the last tab programmatically, without undo, and arrives at the empty tab switcher.
+     *
+     * <p>Programmatic version of {@link
+     * TabSwitcherActionMenuFacility#selectCloseTabAndDisplayTabSwitcher()}; also uses {@link
+     * TabClosingSource#GRID_TAB_SWITCHER}, so the window stays open.
+     */
+    public RegularTabSwitcherStation closeLastTabToTabSwitcherFast() {
+        return ChromeTriggers.closeCurrentTabTo(this, TabClosingSource.GRID_TAB_SWITCHER)
+                .reach(RegularTabSwitcherStation.afterClosingLastTab(this));
+    }
+
+    /** Opens the tab switcher by pressing the toolbar tab switcher button. */
+    public RegularTabSwitcherStation openRegularTabSwitcher() {
         assert !mIsIncognito;
-        return toolbar.tabSwitcherButtonElement
-                .clickTo()
-                .arriveAtAnd(RegularTabSwitcherStation.from(getTabModelSelector()));
+        return clickTabSwitcherButtonTo()
+                .arriveAt(RegularTabSwitcherStation.from(getTabModelSelector()));
     }
 
     /** Opens the incognito tab switcher by pressing the toolbar tab switcher button. */
     public IncognitoTabSwitcherStation openIncognitoTabSwitcher() {
-        return openIncognitoTabSwitcherAnd().completeAndGet(IncognitoTabSwitcherStation.class);
+        assert mIsIncognito;
+        return clickTabSwitcherButtonTo()
+                .arriveAt(IncognitoTabSwitcherStation.from(getTabModelSelector()));
     }
 
-    /**
-     * Start a Trip to open the incognito tab switcher by pressing the toolbar tab switcher button.
-     */
-    public TripBuilder openIncognitoTabSwitcherAnd() {
-        assert mIsIncognito;
-        return toolbar.tabSwitcherButtonElement
-                .clickTo()
-                .arriveAtAnd(IncognitoTabSwitcherStation.from(getTabModelSelector()));
+    /** Start a Trip pressing the toolbar tab switcher button. */
+    public TripBuilder clickTabSwitcherButtonTo() {
+        return getToolbar().tabSwitcherButtonElement.clickTo();
     }
 
     /** Loads a |url| leading to a web page in the same tab and waits to transition. */
@@ -430,13 +535,14 @@ public class CtaPageStation extends BasePageStation<ChromeTabbedActivity> {
     }
 
     public TripBuilder swipeToolbarTo(boolean directionRight) {
-        ToolbarSwipeCoordinates coords =
-                new ToolbarSwipeCoordinates(toolbar.toolbarElement.value(), directionRight);
+        // Read the toolbar before the Trip: the trigger runs once it is TRANSITIONING_FROM.
+        View toolbarView = getToolbar().toolbarElement.value();
+        ToolbarSwipeCoordinates coords = new ToolbarSwipeCoordinates(toolbarView, directionRight);
 
         return runTo(
                         () ->
                                 TouchCommon.performDrag(
-                                        toolbar.toolbarElement.value(),
+                                        toolbarView,
                                         coords.mFromX,
                                         coords.mToX,
                                         coords.mY,
@@ -453,7 +559,7 @@ public class CtaPageStation extends BasePageStation<ChromeTabbedActivity> {
 
     private SwipingToTabFacility swipeToolbarPartial(boolean directionRight) {
         ToolbarSwipeCoordinates coords =
-                new ToolbarSwipeCoordinates(toolbar.toolbarElement.value(), directionRight);
+                new ToolbarSwipeCoordinates(getToolbar().toolbarElement.value(), directionRight);
         long downTime = SystemClock.uptimeMillis();
         Activity activity = getActivity();
 

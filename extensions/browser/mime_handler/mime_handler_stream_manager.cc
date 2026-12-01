@@ -9,8 +9,10 @@
 #include <memory>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/to_string.h"
@@ -28,13 +30,18 @@
 #include "extensions/browser/mime_handler/mime_handler_stream_delegate.h"
 #include "extensions/browser/mime_handler/stream_container.h"
 #include "extensions/browser/mime_handler/stream_info.h"
+#include "extensions/browser/unloaded_extension_reason.h"
 #include "extensions/common/api/mime_handler.mojom.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/mojom/guest_view.mojom.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "net/http/http_response_headers.h"
+#include "services/network/public/mojom/url_response_head.mojom.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
 #include "third_party/blink/public/common/frame/frame_owner_element_type.h"
+#include "third_party/blink/public/mojom/loader/transferrable_url_loader.mojom.h"
+#include "url/origin.h"
+#include "url/scheme_host_port.h"
 
 namespace extensions::mime_handler {
 
@@ -159,6 +166,13 @@ MimeHandlerStreamManager::CachedFallbackBody MakeCachedFallbackBody(
   response.pipe = std::move(body);
   return response;
 }
+
+// An embedder frame that reloads when the handler extension of its stream
+// unloads.
+struct PendingReload {
+  MimeHandlerStreamManager::EmbedderHostInfo embedder_info;
+  GURL original_url;
+};
 
 }  // namespace
 
@@ -397,6 +411,7 @@ bool MimeHandlerStreamManager::IsPendingNativeFallback(
     const GURL& response_url) const {
   auto it = pending_native_fallback_frames_.find(frame_tree_node_id);
   return it != pending_native_fallback_frames_.end() &&
+         it->second.allowed_handlers == AllowedHandlers::kNativeOnly &&
          response_url.EqualsIgnoringRef(it->second.original_url);
 }
 
@@ -634,6 +649,13 @@ void MimeHandlerStreamManager::DidFinishNavigation(
   if (fallback != pending_native_fallback_frames_.end() &&
       fallback->second.navigation_id == navigation_handle->GetNavigationId()) {
     pending_native_fallback_frames_.erase(fallback);
+    // The rest of this method handles streams. Without them, the manager may
+    // no longer be needed.
+    if (stream_infos_.empty()) {
+      DeleteSelfIfNoStreams();
+      // DO NOT add code past this point. `this` may have been deleted.
+      return;
+    }
   }
 
   if (IsContentFrameNavigation(navigation_handle)) {
@@ -751,6 +773,11 @@ void MimeHandlerStreamManager::SetContentFrameTreeNodeIdForTesting(  // IN-TEST
   stream_info->set_content_host_frame_tree_node_id(frame_tree_node_id);
 }
 
+void MimeHandlerStreamManager::SetOnFallbackDataPipeForTesting(  // IN-TEST
+    base::OnceClosure callback) {
+  on_fallback_data_pipe_for_testing_ = std::move(callback);
+}
+
 void MimeHandlerStreamManager::NavigateToExtensionUrl(
     content::FrameTreeNodeId extension_host_frame_tree_node_id,
     extensions::StreamInfo* stream_info,
@@ -796,6 +823,18 @@ MimeHandlerStreamManager::GetClaimedStreamInfoFromContentNavigation(
   return GetClaimedStreamInfo(embedder_host);
 }
 
+MimeHandlerStreamManager::ScopedDeferSelfDelete::ScopedDeferSelfDelete(
+    MimeHandlerStreamManager& manager)
+    : manager_(manager.weak_factory_.GetWeakPtr()) {
+  ++manager.self_delete_deferrals_;
+}
+
+MimeHandlerStreamManager::ScopedDeferSelfDelete::~ScopedDeferSelfDelete() {
+  if (manager_ && --manager_->self_delete_deferrals_ == 0) {
+    manager_->DeleteSelfIfNoStreams();
+  }
+}
+
 extensions::StreamInfo* MimeHandlerStreamManager::ClaimStreamInfo(
     content::RenderFrameHost* embedder_host) {
   auto unclaimed_embedder_info =
@@ -824,6 +863,16 @@ void MimeHandlerStreamManager::DeleteClaimedStreamInfo(
 
 MimeHandlerStreamManager::StreamInfoMap::iterator
 MimeHandlerStreamManager::EraseStreamInfo(StreamInfoMap::iterator iter) {
+  // A native fallback that has not started waits for this stream's body, so it
+  // can no longer start once the stream goes.
+  auto fallback =
+      pending_native_fallback_frames_.find(iter->first.frame_tree_node_id);
+  if (fallback != pending_native_fallback_frames_.end() &&
+      fallback->second.allowed_handlers == AllowedHandlers::kNativeOnly &&
+      !fallback->second.navigation_id.has_value()) {
+    pending_native_fallback_frames_.erase(fallback);
+  }
+
   extensions::StreamInfo* stream_info = iter->second.get();
   if (stream_info->mime_handler_view_container_manager()) {
     stream_info->mime_handler_view_container_manager()->DestroyFrameContainer(
@@ -834,6 +883,9 @@ MimeHandlerStreamManager::EraseStreamInfo(StreamInfoMap::iterator iter) {
 }
 
 void MimeHandlerStreamManager::DeleteSelfIfNoStreams() {
+  if (self_delete_deferrals_ > 0) {
+    return;
+  }
   if (stream_infos_.empty() && pending_native_fallback_frames_.empty()) {
     web_contents()->RemoveUserData(UserDataKey());
     // DO NOT add code past this point. RemoveUserData() deleted `this`.
@@ -844,11 +896,13 @@ void MimeHandlerStreamManager::OnGotFallbackDataPipe(
     EmbedderHostInfo embedder_info,
     base::WeakPtr<StreamContainer> weak_stream,
     mojo::ScopedDataPipeConsumerHandle body) {
+  base::ScopedClosureRunner notify_test(
+      std::move(on_fallback_data_pipe_for_testing_));
   StreamContainer* stream = weak_stream.get();
   if (!stream) {
-    pending_native_fallback_frames_.erase(embedder_info.frame_tree_node_id);
     return;
   }
+  ScopedDeferSelfDelete defer_self_delete(*this);
   std::optional<CachedFallbackBody> response;
   if (body.is_valid()) {
     response =
@@ -856,38 +910,46 @@ void MimeHandlerStreamManager::OnGotFallbackDataPipe(
                                stream->GetCachedBodySize(), std::move(body));
   }
   StartFallbackNavigation(embedder_info, stream->original_url(),
-                          std::move(response));
+                          std::move(response), AllowedHandlers::kNativeOnly);
 }
 
 void MimeHandlerStreamManager::StartFallbackNavigation(
     EmbedderHostInfo embedder_info,
     const GURL& original_url,
-    std::optional<CachedFallbackBody> response) {
+    std::optional<CachedFallbackBody> response,
+    AllowedHandlers allowed_handlers) {
+  CHECK_GT(self_delete_deferrals_, 0u);
   const content::FrameTreeNodeId embedder_ftn =
       embedder_info.frame_tree_node_id;
 
   // If the page moved this frame elsewhere while the body was buffering, the
   // user is no longer looking at the document the handler gave up, and the
   // fallback navigation would drag them back to it. The controller of
-  // `web_contents()` can only navigate active frames.
+  // `embedder_host` can only navigate active frames.
   content::RenderFrameHost* embedder_host =
       content::RenderFrameHost::FromID(embedder_info.global_id);
   if (!embedder_host || !embedder_host->IsActive() ||
       !embedder_host->GetLastCommittedURL().EqualsIgnoringRef(original_url)) {
-    pending_native_fallback_frames_.erase(embedder_ftn);
+    if (allowed_handlers == AllowedHandlers::kNativeOnly) {
+      pending_native_fallback_frames_.erase(embedder_ftn);
+    }
     return;
   }
 
   const bool has_cached_response = response.has_value();
   pending_native_fallback_frames_.insert_or_assign(
-      embedder_ftn, PendingNativeFallback{original_url, std::move(response)});
+      embedder_ftn,
+      PendingNativeFallback{.original_url = original_url,
+                            .response = std::move(response),
+                            .allowed_handlers = allowed_handlers});
 
   // Re-navigate just the embedder frame - not the whole WebContents -
   // so iframe-hosted MIME handlers fall back without blowing away the
   // main frame. For a primary-main-frame embedder this is equivalent to
   // a main-frame reload. FTN is stable across the scoped navigation, so
   // the throttle's FTN-keyed peek matches the registration made here.
-  content::NavigationController::LoadURLParams params(original_url);
+  content::NavigationController::LoadURLParams params(
+      embedder_host->GetLastCommittedURL());
   params.frame_tree_node_id = embedder_ftn;
   params.transition_type = ui::PAGE_TRANSITION_CLIENT_REDIRECT;
   // The embedder is already committed on this URL. Without a reload
@@ -901,7 +963,7 @@ void MimeHandlerStreamManager::StartFallbackNavigation(
                            ? content::ReloadType::BYPASSING_CACHE
                            : content::ReloadType::NORMAL;
   base::WeakPtr<content::NavigationHandle> fallback_navigation =
-      web_contents()->GetController().LoadURLWithParams(params);
+      embedder_host->GetController().LoadURLWithParams(params);
   if (!fallback_navigation) {
     pending_native_fallback_frames_.erase(embedder_ftn);
     return;
@@ -918,6 +980,39 @@ void MimeHandlerStreamManager::StartFallbackNavigation(
   navigation_id = fallback_navigation->GetNavigationId();
 }
 
+bool MimeHandlerStreamManager::ShouldReloadEmbedderOnUnload(
+    content::RenderFrameHost* embedder_host,
+    const ExtensionId& extension_id,
+    const GURL& original_url) const {
+  // An unclaimed stream has no frame yet.
+  if (!embedder_host || !embedder_host->IsActive() ||
+      !embedder_host->GetLastCommittedURL().EqualsIgnoringRef(original_url)) {
+    return false;
+  }
+  // A document of the unloaded extension, such as
+  // `chrome-extension://<id>/file.pdf`, can no longer load. A frame inside such
+  // a document is not reloaded either: the document stops working with the
+  // extension.
+  for (content::RenderFrameHost* frame = embedder_host; frame;
+       frame = frame->GetParentOrOuterDocument()) {
+    const url::SchemeHostPort& tuple =
+        frame->GetLastCommittedOrigin().GetTupleOrPrecursorTupleIfOpaque();
+    if (tuple.scheme() == kExtensionScheme && tuple.host() == extension_id) {
+      return false;
+    }
+  }
+  // A native fallback navigation that has already started reloads the frame
+  // by itself. One that has not started yet never will: it waits for the body
+  // of the handler's stream, and the unload erases that stream.
+  auto fallback =
+      pending_native_fallback_frames_.find(embedder_host->GetFrameTreeNodeId());
+  if (fallback != pending_native_fallback_frames_.end() &&
+      fallback->second.navigation_id.has_value()) {
+    return false;
+  }
+  return true;
+}
+
 void MimeHandlerStreamManager::OnExtensionUnloaded(
     content::BrowserContext* browser_context,
     const Extension* extension,
@@ -928,18 +1023,34 @@ void MimeHandlerStreamManager::OnExtensionUnloaded(
   // teardown can be deferred arbitrarily long (e.g. by a beforeunload
   // dialog) while UI lookups keep resolving the stream's extension ID
   // against the enabled set.
+  ScopedDeferSelfDelete defer_self_delete(*this);
   const ExtensionId& extension_id = extension->id();
+  // The embedder frame of every stream of the handler, top-level or embedded,
+  // reloads so that the next handler can show the document. Each frame is
+  // recorded before its stream is erased.
+  std::vector<PendingReload> pending_reloads;
   for (auto iter = stream_infos_.begin(); iter != stream_infos_.end();) {
     StreamContainer* stream = iter->second->stream();
-    if (stream && stream->extension_id() == extension_id) {
-      iter = EraseStreamInfo(iter);
-    } else {
+    if (!stream || stream->extension_id() != extension_id) {
       ++iter;
+      continue;
     }
+    // The frame of a crashed handler is not reloaded, like other pages of a
+    // crashed extension.
+    if (reason != UnloadedExtensionReason::TERMINATE &&
+        ShouldReloadEmbedderOnUnload(
+            content::RenderFrameHost::FromID(iter->first.global_id),
+            extension_id, stream->original_url())) {
+      pending_reloads.push_back({.embedder_info = iter->first,
+                                 .original_url = stream->original_url()});
+    }
+    iter = EraseStreamInfo(iter);
   }
 
-  DeleteSelfIfNoStreams();
-  // DO NOT add code past this point. `this` may have been deleted.
+  for (const PendingReload& reload : pending_reloads) {
+    StartFallbackNavigation(reload.embedder_info, reload.original_url,
+                            /*response=*/std::nullopt, AllowedHandlers::kAny);
+  }
 }
 
 bool MimeHandlerStreamManager::MaybeDeleteStreamOnExtensionHostChanged(

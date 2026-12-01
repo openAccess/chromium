@@ -77,7 +77,7 @@ const int kMaxProfileShortcutFileNameLength = 64;
 // Incrementing this number will cause profile icons to be regenerated on
 // profile startup (it should be incremented whenever the product/avatar icons
 // change, etc).
-const int kCurrentProfileIconVersion = 10;
+const int kCurrentProfileIconVersion = 11;
 
 bool disabled_for_unit_tests = false;
 bool disable_unpinning_for_unit_tests = false;
@@ -87,10 +87,15 @@ bool disable_oop_shortcut_update_or_create_for_unit_tests = false;
 // success.
 void OnProfileIconCreateSuccess(base::FilePath profile_path) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
-  if (!g_browser_process->profile_manager())
+  ProfileManager* profile_manager = g_browser_process->profile_manager();
+  // A profile being deleted is removed from `ProfileAttributesStorage` before
+  // its `Profile` object is destroyed; avoid writing `kProfileIconVersion` and
+  // triggering `BrowserWindowPropertyManager` for an orphaned profile.
+  if (!profile_manager || !profile_manager->GetProfileAttributesStorage()
+                               .GetProfileAttributesWithPath(profile_path)) {
     return;
-  Profile* profile =
-      g_browser_process->profile_manager()->GetProfileByPath(profile_path);
+  }
+  Profile* profile = profile_manager->GetProfileByPath(profile_path);
   if (profile) {
     profile->GetPrefs()->SetInteger(prefs::kProfileIconVersion,
                                     kCurrentProfileIconVersion);
@@ -952,7 +957,9 @@ void ProfileShortcutManagerWin::GetShortcutProperties(
       profile_manager_->GetProfileAttributesStorage();
   ProfileAttributesEntry* entry =
       storage.GetProfileAttributesWithPath(profile_path);
-  CHECK(entry, base::NotFatalUntil::M162);
+  // TODO(crbug.com/587146121): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(entry);
 
   // The shortcut shouldn't include the profile name if there is only 1 profile.
   std::u16string shortcut_profile_name;

@@ -286,12 +286,8 @@ std::string GetBase64UrlVariations(Profile* profile) {
   std::string variations_decoded;
   base::Base64Decode(variations_base64, &variations_decoded);
 
-  std::string variations_base64url;
-  base::Base64UrlEncode(variations_decoded,
-                        base::Base64UrlEncodePolicy::OMIT_PADDING,
-                        &variations_base64url);
-
-  return variations_base64url;
+  return base::Base64UrlEncode(variations_decoded,
+                               base::Base64UrlEncodePolicy::OMIT_PADDING);
 }
 
 BASE_FEATURE(kDropMismatchedSelections, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -441,6 +437,9 @@ base::DictValue SearchboxHandler::GetProfileIndependentWebUIDataSourceDict(
        IDS_STS_MEGAPLUS_AUTOMATICALLY_ADD_TABS_HEADER},
       {"stsMegaplusManuallyAddTabsHeader",
        IDS_STS_MEGAPLUS_MANUALLY_ADD_TABS_HEADER},
+      {"stsMegaplusCheckedA11yLabel", IDS_STS_MEGAPLUS_CHECKED_A11Y_LABEL},
+      {"stsMegaplusTurnOffSharingHint", IDS_STS_MEGAPLUS_TURN_OFF_SHARING_HINT},
+      {"stsMegaplusTurnOnSharingHint", IDS_STS_MEGAPLUS_TURN_ON_SHARING_HINT},
       {"dismissButton", IDS_NTP_DISMISS},
       {"searchboxComposeButtonText", IDS_NTP_COMPOSE_ENTRYPOINT},
       {"searchboxComposeButtonTitle", IDS_NTP_COMPOSE_ENTRYPOINT_A11Y_LABEL},
@@ -751,10 +750,6 @@ std::string SearchboxHandler::VectorIconToResourceName(
   } else if (icon.name == (features::IsRoundedIconsEnabled()
                                ? omnibox::kConversionPathIcon.name
                                : omnibox::kJourneysChromeRefreshOldIcon.name)) {
-    resource_name = kJourneysIconResourceName;
-  } else if (icon.name == (features::IsRoundedIconsEnabled()
-                               ? omnibox::kConversionPathIcon.name
-                               : omnibox::kJourneysOldIcon.name)) {
     resource_name = kJourneysIconResourceName;
   } else if (icon.name == (features::IsRoundedIconsEnabled()
                                ? omnibox::kNotesSparkIcon.name

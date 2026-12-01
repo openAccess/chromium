@@ -165,11 +165,20 @@ public class ContentFeatureList {
                     ContentInternalFeatures.STRICT_HIGH_RANK_PROCESS_LRU,
                     true);
 
-    public static final MutableFlagWithSafeDefault sEarlyTopAppForSandboxedRenderer =
+    private static final MutableFlagWithSafeDefault sAndroidSpeechRecognitionInProcessAudio =
             new MutableFlagWithSafeDefault(
                     ContentFeatureMap.getInstance(),
-                    ContentInternalFeatures.EARLY_TOP_APP_FOR_SANDBOXED_RENDERER,
+                    ContentInternalFeatures.ANDROID_SPEECH_RECOGNITION_IN_PROCESS_AUDIO,
                     true);
+
+    /**
+     * Checks "AndroidSpeechRecognitionInProcessAudio" feature flag, requiring at least Android SDK
+     * 33 (Tiramisu) where {@code RecognizerIntent.EXTRA_AUDIO_SOURCE} was introduced.
+     */
+    public static boolean isAndroidSpeechRecognitionInProcessAudioEnabled() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && sAndroidSpeechRecognitionInProcessAudio.isEnabled();
+    }
 
     public static final MutableFlagWithSafeDefault sSpareRendererProcessPriority =
             new MutableFlagWithSafeDefault(

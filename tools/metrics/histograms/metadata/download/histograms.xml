@@ -194,7 +194,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Download.BandwidthOverallBytesPerSecond2" units="bytes/second"
-    expires_after="2027-03-28">
+    expires_after="2027-05-30">
   <owner>qinmin@chromium.org</owner>
   <summary>
     Overall bandwidth seen for a completed download. This includes all file
@@ -292,7 +292,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Download.Counts.{ParallelizableDownload}"
-    enum="DownloadCountType" expires_after="2027-03-14">
+    enum="DownloadCountType" expires_after="2027-05-23">
   <owner>shaktisahu@chromium.org</owner>
   <owner>yawfrempong@google.com</owner>
   <owner>clank-downloads@google.com</owner>
@@ -473,7 +473,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Download.History.LoadedInSession" enum="BooleanLoaded"
-    expires_after="2027-03-18">
+    expires_after="2027-05-23">
   <owner>qinmin@chromium.org</owner>
   <owner>chrome-downloads@google.com</owner>
   <summary>
@@ -483,7 +483,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Download.History.LoadLatency" units="ms"
-    expires_after="2027-03-18">
+    expires_after="2027-05-23">
   <owner>qinmin@chromium.org</owner>
   <owner>chrome-downloads@google.com</owner>
   <summary>
@@ -494,7 +494,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Download.History.LoadTrigger"
-    enum="DownloadHistoryLoadTrigger" expires_after="2027-03-18">
+    enum="DownloadHistoryLoadTrigger" expires_after="2027-05-23">
   <owner>qinmin@chromium.org</owner>
   <owner>chrome-downloads@google.com</owner>
   <summary>
@@ -504,7 +504,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Download.History.TimeToFirstLoad" units="ms"
-    expires_after="2027-03-18">
+    expires_after="2027-05-23">
   <owner>qinmin@chromium.org</owner>
   <owner>chrome-downloads@google.com</owner>
   <summary>
@@ -546,16 +546,6 @@ chromium-metrics-reviews@google.com.
   <owner>clank-downloads@google.com</owner>
   <summary>
     The reason that a download was interrupted. {DownloadSource}
-  </summary>
-</histogram>
-
-<histogram name="Download.Interstitial.UIAction"
-    enum="DownloadInterstitialUIAction" expires_after="2026-12-08">
-  <owner>alexmitra@chromium.org</owner>
-  <owner>clank-downloads@google.com</owner>
-  <summary>
-    Records any user action taken within a download interstitial. Download
-    interstitials are shown only on Android inside CCTs.
   </summary>
 </histogram>
 
@@ -1189,30 +1179,6 @@ chromium-metrics-reviews@google.com.
     started. Logged on Desktop platforms. Warning: This histogram had expired
     from M85 to M106, data may be missing.
   </summary>
-</histogram>
-
-<histogram name="Download.Start.ContentType.NormalProfile"
-    enum="DownloadContentType" expires_after="2025-07-13">
-  <owner>shaktisahu@chromium.org</owner>
-  <owner>clank-downloads@google.com</owner>
-  <summary>
-    Content types of the downloads that are started in non-incognito profile.
-    This histogram is logged when a download is started. Logged on Desktop
-    platforms. Warning: This histogram had expired from 2022-05-01 to
-    2022-08-15, data may be missing.
-  </summary>
-</histogram>
-
-<histogram name="Download.Start.ContentType.NormalProfile.{TransientType}"
-    enum="DownloadContentType" expires_after="2025-01-31">
-  <owner>qinmin@chromium.org</owner>
-  <owner>clank-downloads@google.com</owner>
-  <summary>
-    Records content types of the downloads that are started in non-incognito
-    profile, divided by whether the download is transient. This histogram is
-    logged when a download is started. Logged on Android only.
-  </summary>
-  <token key="TransientType" variants="TransientType"/>
 </histogram>
 
 <histogram name="Download.Start.ContentType.{TransientType}"

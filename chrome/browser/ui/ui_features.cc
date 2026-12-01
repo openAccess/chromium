@@ -56,13 +56,13 @@ BASE_FEATURE(kFastFaviconDisplay, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Enables showing the identity provider's account management page, privacy
 // policy and terms of service links in the FedCM modal permission dialog on
-// desktop and the active mode bottom sheet on Android. On desktop, an account
-// that needs permission in passive mode then requests it through the modal
-// dialog instead of the bubble (with multiple identity providers, this also
-// requires `kFedCmActiveModeMultipleIdentityProviders`). Passive mode on
-// Android is unchanged. The links are shown in the disclosure container, so
-// this also enables the container UI, as if `kFedCmPermissionUiWithContainer`
-// were enabled.
+// desktop and the active mode bottom sheet on Android. An account that needs
+// permission in passive mode then requests it through the modal dialog instead
+// of the bubble on desktop, or through the active mode bottom sheet instead of
+// the passive mode one on Android. With multiple identity providers, this also
+// requires `kFedCmActiveModeMultipleIdentityProviders`. The links are shown in
+// the disclosure container, so this also enables the container UI, as if
+// `kFedCmPermissionUiWithContainer` were enabled.
 BASE_FEATURE(kFedCmIdpLinks, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Populates an opaque `initiator_origin` when Desktop FedCM opens modal dialog
@@ -114,7 +114,7 @@ BASE_FEATURE(kKeyboardLockHeldEscExitsTabFullscreen,
 BASE_FEATURE(kLinuxPerProfileAppId, base::FEATURE_DISABLED_BY_DEFAULT);
 #endif
 
-BASE_FEATURE(kTabStripDeclutter, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kTabStripDeclutter, base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE_PARAM(bool,
                    kTabStripDeclutterActiveTabCloseHideEnabled,
                    &kTabStripDeclutter,
@@ -127,7 +127,7 @@ BASE_FEATURE_PARAM(int,
                    kTabStripDeclutterMaxTabWidthForCloseHide,
                    &kTabStripDeclutter,
                    100);
-BASE_FEATURE(kToolbarGlowUp, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kToolbarGlowUp, base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE_PARAM(bool,
                    kToolbarGlowUpReloadEnabled,
                    &kToolbarGlowUp,
@@ -148,8 +148,7 @@ BASE_FEATURE_PARAM(bool,
                    kMenuSimplificationGlicSearchAboveSaveAndPrint,
                    &kMenuSimplification,
                    false);
-BASE_FEATURE(kTabGroupColorRefresh, base::FEATURE_ENABLED_BY_DEFAULT);
-BASE_FEATURE(kWebuiRefresh2026, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kWebuiRefresh2026, base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kAppMenuGlowUp, base::FEATURE_DISABLED_BY_DEFAULT);
 // Enables the redesigned Settings 2026 refresh features and search UX.
 BASE_FEATURE(kSettingsRefresh2026, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -209,11 +208,6 @@ bool IsToolbarGlowUpBookmarkEnabled() {
 bool IsMenuSimplificationEnabled() {
   return base::FeatureList::IsEnabled(kDesktopGlowUp) ||
          base::FeatureList::IsEnabled(kMenuSimplification);
-}
-
-bool IsTabGroupColorRefreshEnabled() {
-  return base::FeatureList::IsEnabled(kDesktopGlowUp) ||
-         base::FeatureList::IsEnabled(kTabGroupColorRefresh);
 }
 
 bool IsWebuiRefresh2026Enabled() {
@@ -336,36 +330,7 @@ BASE_FEATURE(kOmniboxPopupDesktopWidget, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kWebuiBrowserVirtualFocusNavigation,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kSplitViewTabDraggingUpdates, base::FEATURE_ENABLED_BY_DEFAULT);
-BASE_FEATURE_PARAM(base::TimeDelta,
-                   kShowDropTargetForTabDelay,
-                   &kSplitViewTabDraggingUpdates,
-                   "show_drop_target_for_tab_delay",
-                   base::Milliseconds(1000));
-
-BASE_FEATURE(kSplitViewDragAndDropVelocity, base::FEATURE_ENABLED_BY_DEFAULT);
-BASE_FEATURE_PARAM(base::TimeDelta,
-                   kSplitViewDragAndDropMinDelay,
-                   &kSplitViewDragAndDropVelocity,
-                   "min_delay",
-                   base::Milliseconds(1000));
-BASE_FEATURE_PARAM(base::TimeDelta,
-                   kSplitViewDragAndDropMaxDelay,
-                   &kSplitViewDragAndDropVelocity,
-                   "max_delay",
-                   base::Milliseconds(1000));
-BASE_FEATURE_PARAM(int,
-                   kSplitViewDragAndDropMinDistanceThreshold,
-                   &kSplitViewDragAndDropVelocity,
-                   "min_distance_threshold",
-                   20);
-BASE_FEATURE_PARAM(int,
-                   kSplitViewDragAndDropMaxDistanceThreshold,
-                   &kSplitViewDragAndDropVelocity,
-                   "max_distance_threshold",
-                   20);
-
-BASE_FEATURE(kTabDuplicateMetrics, base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kTabCopyLinks, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Enables collapsing a tab group programmatically during a drag.
 BASE_FEATURE(kCollapseTabGroupDuringDrag, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -427,7 +392,7 @@ BASE_FEATURE(kPageSpecificDataDialogRelatedInstalledAppsSection,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kLensOverlayHomeworkPageActionFocusOptimization,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kPageActionAnchoredMessageEasyDismiss,
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -435,7 +400,7 @@ BASE_FEATURE(kPageActionAnchoredMessageEasyDismiss,
 BASE_FEATURE(kPageActionAnchoredMessageActiveTabOnly,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kAiModePageActionOptimization, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kAiModePageActionOptimization, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kPageActionsFocusChangeOptimizations,
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -639,6 +604,11 @@ BASE_FEATURE_PARAM(base::TimeDelta,
                    &kTabGroupsFocusing,
                    base::Seconds(3));
 
+BASE_FEATURE_PARAM(base::TimeDelta,
+                   kTabGroupsUnfocusingIphPromoDelay,
+                   &kTabGroupsFocusing,
+                   base::Seconds(3));
+
 bool IsTabGroupsFocusFreezingEnabled() {
   return base::FeatureList::IsEnabled(kTabGroupsFocusing) &&
          kTabGroupsFocusFreezing.Get();
@@ -655,6 +625,21 @@ BASE_FEATURE(kToolbarAppMenuLabelResizing, base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kToolbarProfileChipResizing, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kToolbarGlicButtonResizing, base::FEATURE_ENABLED_BY_DEFAULT);
+
+// When enabled, UnloadController dispatches ClosePage() unload events across
+// pending tabs in parallel rather than serially waiting on each IPC.
+// TODO(crbug.com/586491737): Remove the serial path once
+// kParallelUnloadDispatch launches.
+BASE_FEATURE(kParallelUnloadDispatch, base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Maximum number of concurrent in-flight ClosePage() unload requests per
+// browser window when kParallelUnloadDispatch is enabled (so batched shutdown
+// across W windows allows up to W * cap in flight). At most one tab per
+// renderer process is in flight regardless of this cap. 0 means unlimited.
+BASE_FEATURE_PARAM(size_t,
+                   kParallelUnloadMaxInFlight,
+                   &kParallelUnloadDispatch,
+                   8);
 
 BASE_FEATURE(kOSCryptAsyncAvailabilityInfoBar,
 #if BUILDFLAG(IS_MAC)

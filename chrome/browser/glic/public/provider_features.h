@@ -29,6 +29,8 @@ namespace features {
 BASE_DECLARE_FEATURE(kGlicExperimentalTriggering);
 inline constexpr char kGlicExperimentalTriggeringOptInUrlParam[] =
     "glic-experimental-triggering-opt-in-url";
+inline constexpr char kGlicExperimentalTriggeringLoadTimeoutParam[] =
+    "glic-experimental-triggering-load-timeout";
 glic::GlicExperimentalTriggeringFeatureParams
 PopulateExperimentalTriggeringFeatureParams(const base::Feature& feature);
 
@@ -112,6 +114,25 @@ glic::GlicIndigoFeatureParams PopulateIndigoFeatureParams(
 // GlicFeature::kDynamicChromeTools.
 BASE_DECLARE_FEATURE(kGlicDynamicChromeTools);
 
+// GEiC pins daisy-chained tabs like Gemini in Chrome (b/553983194).
+// See `GlicProviderSpec::PinOnBindEnabled()`.
+BASE_DECLARE_FEATURE(kGeicPinOnBind);
+
+// Lets Glic show Chrome's modal Google Drive picker
+// (chrome://drive-picker-host) by advertising `HostCapability::kDrivePicker`
+// to the web client, starting in M160. This does not turn on Drive upload in
+// Glic by itself: the web client decides server-side whether to offer "Add
+// from Drive", and whether to open this modal picker or its own in-panel
+// picker. Kept as a kill switch for the modal picker. See
+// GlicFeature::kDrivePicker.
+BASE_DECLARE_FEATURE(kGlicDrivePicker);
+
+// Sharing images with Glic from the context menu. See
+// GlicFeature::kShareImage.
+BASE_DECLARE_FEATURE(kGlicShareImage);
+
+// Live mode and the glic floating panel. See GlicFeature::kLive.
+BASE_DECLARE_FEATURE(kGlicLiveMode);
 }  // namespace features
 
 #endif  // CHROME_BROWSER_GLIC_PUBLIC_PROVIDER_FEATURES_H_

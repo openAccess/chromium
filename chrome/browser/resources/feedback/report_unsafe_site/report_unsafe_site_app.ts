@@ -12,6 +12,7 @@ import '/strings.m.js';
 import type {CrCheckboxElement} from '//resources/cr_elements/cr_checkbox/cr_checkbox.js';
 import {loadTimeData} from '//resources/js/load_time_data.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
+import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
 
 import {browserProxyFactory} from '../report_unsafe_site.mojom-webui.js';
 
@@ -43,7 +44,6 @@ export class ReportUnsafeSiteAppElement extends CrLitElement {
       includeScreenshot_: {type: Boolean},
       screenshotDataUri_: {type: String},
       isSendingCsdPing_: {type: Boolean},
-      webuiRoundedIconsEnabled_: {type: Boolean},
     };
   }
 
@@ -51,7 +51,7 @@ export class ReportUnsafeSiteAppElement extends CrLitElement {
   protected accessor includeScreenshot_: boolean = false;
   protected accessor screenshotDataUri_: string = '';
   protected accessor isSendingCsdPing_: boolean = false;
-  protected accessor webuiRoundedIconsEnabled_: boolean =
+  protected readonly webuiRoundedIconsEnabled_: boolean =
       loadTimeData.getBoolean('webuiRoundedIconsEnabled');
 
   override async connectedCallback() {
@@ -63,7 +63,8 @@ export class ReportUnsafeSiteAppElement extends CrLitElement {
     this.includeScreenshot_ = (this.screenshotDataUri_.length > 0);
   }
 
-  override firstUpdated() {
+  override firstUpdated(changedProperties: PropertyValues<this>) {
+    super.firstUpdated(changedProperties);
     const pageHandler = browserProxyFactory.getInstance().handler;
     pageHandler.showUi();
 

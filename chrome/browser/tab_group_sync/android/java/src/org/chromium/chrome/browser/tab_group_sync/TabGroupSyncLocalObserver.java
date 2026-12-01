@@ -27,6 +27,7 @@ import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.SavedTabGroupTab;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
 import org.chromium.components.tab_groups.TabGroupColorId;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.url.GURL;
 
 import java.util.HashSet;
@@ -86,6 +87,11 @@ public final class TabGroupSyncLocalObserver {
     public void destroy() {
         mTabModel.removeTabGroupObserver(mTabGroupObserver);
         mTabModel.removeObserver(mTabModelObserver);
+    }
+
+    /** Returns whether local tab group observation is enabled. */
+    public boolean isObserving() {
+        return mIsObserving;
     }
 
     /**
@@ -266,7 +272,8 @@ public final class TabGroupSyncLocalObserver {
             public void onTabGroupCreated(Token tabGroupId) {
                 if (!mIsObserving) return;
                 LogUtils.log(TAG, "onTabGroupCreated");
-                LocalTabGroupId localTabGroupId = new LocalTabGroupId(tabGroupId);
+                LocalTabGroupId localTabGroupId =
+                        new LocalTabGroupId(TabGroupId.fromRawToken(tabGroupId));
                 if (groupExistsInSync(localTabGroupId)) return;
 
                 mRemoteTabGroupMutationHelper.createRemoteTabGroup(localTabGroupId);
@@ -283,7 +290,7 @@ public final class TabGroupSyncLocalObserver {
                 LogUtils.log(TAG, builder.toString());
 
                 mRemoteTabGroupMutationHelper.handleWillCloseTabGroup(
-                        new LocalTabGroupId(tabGroupId), isHiding);
+                        new LocalTabGroupId(TabGroupId.fromRawToken(tabGroupId)), isHiding);
             }
 
             @Override
@@ -291,7 +298,8 @@ public final class TabGroupSyncLocalObserver {
                     Token oldTabGroupId, @DidRemoveTabGroupReason int removalReason) {
                 if (!mIsObserving) return;
                 LogUtils.log(TAG, "didRemoveTabGroup, oldTabGroupId = " + oldTabGroupId);
-                LocalTabGroupId localTabGroupId = new LocalTabGroupId(oldTabGroupId);
+                LocalTabGroupId localTabGroupId =
+                        new LocalTabGroupId(TabGroupId.fromRawToken(oldTabGroupId));
                 if (removalReason == DidRemoveTabGroupReason.MERGE
                         || removalReason == DidRemoveTabGroupReason.UNGROUP) {
                     mRemoteTabGroupMutationHelper.removeGroup(localTabGroupId);
@@ -303,8 +311,9 @@ public final class TabGroupSyncLocalObserver {
     private void updateVisualData(Token tabGroupId) {
         // During group creation from sync, we set the title and color before the group is actually
         // created.
-        if (!mTabModel.containsTabGroup(tabGroupId)) return;
-        mRemoteTabGroupMutationHelper.updateVisualData(new LocalTabGroupId(tabGroupId));
+        if (!mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(tabGroupId))) return;
+        mRemoteTabGroupMutationHelper.updateVisualData(
+                new LocalTabGroupId(TabGroupId.fromRawToken(tabGroupId)));
     }
 
     private boolean groupExistsInSync(LocalTabGroupId localTabGroupId) {

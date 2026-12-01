@@ -115,6 +115,8 @@ class BrowserAutofillManager : public AutofillManager {
     explicit MetricsState(BrowserAutofillManager* owner);
     ~MetricsState();
 
+    const raw_ref<BrowserAutofillManager> owner;
+
     // The address and credit card event loggers are used to emit key and funnel
     // metrics.
     autofill_metrics::AddressFormEventLogger address_form_event_logger;
@@ -163,6 +165,8 @@ class BrowserAutofillManager : public AutofillManager {
   BrowserAutofillManager(const BrowserAutofillManager&) = delete;
   BrowserAutofillManager& operator=(const BrowserAutofillManager&) = delete;
 
+  // This calls into its owning AutofillDriver. That is known and accepted.
+  // See crbug.com/587056767 for pros and cons.
   ~BrowserAutofillManager() override;
 
   // Fills or previews the form corresponding to `form_id` with the information
@@ -328,13 +332,6 @@ class BrowserAutofillManager : public AutofillManager {
                                            const FormGlobalId& form_id,
                                            const FieldGlobalId& field_id);
 
-  // Reports whether a document collects phone numbers, uses one time code, uses
-  // WebOTP. There are cases that the reporting is not expected:
-  //   1. some unit tests do not set necessary members,
-  //   |browser_autofill_manager_|
-  //   2. there is no form and WebOTP is not used
-  void ReportAutofillWebOTPMetrics(bool used_web_otp) override;
-
   TouchToFillPaymentMethodDelegate* touch_to_fill_payment_method_delegate() {
     return touch_to_fill_payment_method_delegate_.get();
   }
@@ -405,7 +402,9 @@ class BrowserAutofillManager : public AutofillManager {
       const FormData& form,
       const FieldGlobalId& field_id,
       const std::u16string& old_value) override;
-  void OnLoadedServerPredictionsImpl(
+  void OnFieldTypesDeterminedImpl(base::span<const FormGlobalId> forms,
+                                  FieldTypeSource source) override;
+  void HandleLoadedServerPredictionsForAutofillAi(
       base::span<const raw_ref<FormStructure>> forms) override;
   void OnDidDetectJavaScriptAutofillImpl(
       const FormData& form,
@@ -448,6 +447,12 @@ class BrowserAutofillManager : public AutofillManager {
   // Updates event loggers with information about data stored for Autofill. Some
   // loggers require a form of interest, and `form` specifies that.
   void UpdateLoggersReadinessData(const FormStructure* form);
+
+  // Clones the cached `FormStructure` matching `form.global_id()` and updates
+  // it with `form`'s latest field data, preserving query-time form signatures.
+  // Returns `nullptr` if `form` is not in the cache.
+  std::unique_ptr<FormStructure> CloneAndUpdateCachedForm(
+      const FormData& form) const;
 
   // Creates a FormStructure using the FormData received from the renderer. Will
   // return an empty scoped_ptr if the data should not be processed for upload
@@ -679,15 +684,6 @@ class BrowserAutofillManager : public AutofillManager {
                                const AutofillProfile& filled_profile,
                                AutofillTriggerSource trigger_source,
                                bool is_refill);
-
-  // Updates Autofill Ai's model cache after server predictions were loaded.
-  void HandleLoadedServerPredictionsForAutofillAi(
-      base::span<const raw_ref<FormStructure>> forms);
-
-  // Retrieves the Autofill AI predictions for `form` in `cache` and adds them
-  // to `form`'s fields, then runs rationalization and sectioning.
-  void AddCachedAutofillAiPredictions(const AutofillAiModelCache& cache,
-                                      FormStructure& form);
 
   // Calls `OnDidIdentifyForms()` on all appropriate form event loggers,
   // depending on the form types of the `form_structure`.

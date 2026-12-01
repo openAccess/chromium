@@ -175,7 +175,7 @@ class ShardingTests(unittest.TestCase):
         def num_shards(usable_cpus, files):
             with (
                 mock.patch.object(
-                    compile_java, '_GetUsableCpuCount', return_value=usable_cpus
+                    build_utils, 'GetUsableCpuCount', return_value=usable_cpus
                 ),
                 mock.patch.object(
                     compile_java, '_ERRORPRONE_MIN_SHARD_SIZE', 10
@@ -198,10 +198,12 @@ class ShardingTests(unittest.TestCase):
         self.assertEqual(1, num_shards(96, files[:3]))
 
     def testGetUsableCpuCount(self):
+        self.addCleanup(build_utils.GetUsableCpuCount.cache_clear)
         with mock.patch(
             'os.sched_getaffinity', return_value={0, 1, 2}, create=True
         ):
-            self.assertEqual(3, compile_java._GetUsableCpuCount())
+            build_utils.GetUsableCpuCount.cache_clear()
+            self.assertEqual(3, build_utils.GetUsableCpuCount())
         for error in (AttributeError, OSError):
             with (
                 mock.patch(
@@ -209,11 +211,12 @@ class ShardingTests(unittest.TestCase):
                 ),
                 mock.patch('os.cpu_count', return_value=5),
             ):
-                self.assertEqual(5, compile_java._GetUsableCpuCount())
+                build_utils.GetUsableCpuCount.cache_clear()
+                self.assertEqual(5, build_utils.GetUsableCpuCount())
 
     def testShardJavaFiles(self):
         files = self._CreateFiles([10, 10, 10, 10, 40, 10, 10])
-        shards = compile_java._ShardJavaFiles(list(reversed(files)), 3)
+        shards = build_utils.ShardFilesBySize(list(reversed(files)), 3)
         # Files stay in sorted order, and are balanced by size.
         self.assertEqual(
             [files[0:3], files[3:5], files[5:7]],
@@ -223,7 +226,7 @@ class ShardingTests(unittest.TestCase):
 
     def testShardJavaFiles_OmitsEmptyShards(self):
         files = self._CreateFiles([100, 1])
-        shards = compile_java._ShardJavaFiles(files, 4)
+        shards = build_utils.ShardFilesBySize(files, 4)
         self.assertEqual([[files[0]], [files[1]]], shards)
 
     def testAllowSharding(self):
@@ -235,7 +238,7 @@ class ShardingTests(unittest.TestCase):
             )
             return compile_java._AllowSharding(options, [javac], use_errorprone)
 
-        graalvm = compile_java._JAVAC_GRAALVM_PATH
+        graalvm = compile_java.build_utils.JDK_TOOLS_GRAALVM_PATH
         self.assertTrue(allow(['header.jar'], [], graalvm, False))
         # Needs the header jar to find classes from other shards.
         self.assertFalse(allow([], [], graalvm, False))
@@ -254,7 +257,10 @@ class ShardingTests(unittest.TestCase):
         rsp_path = os.path.join(self._temp_dir.name, 'files.txt')
         # Prints the files it is given, and fails if F02.java is one of them.
         script = (
-            'import sys; files = open(sys.argv[1][1:]).read().split(); '
+            'import sys; '
+            'usage = sys.argv[1].split("=", 1)[1]; '
+            'files = open(sys.argv[2][1:]).read().split(); '
+            'open(usage, "w").write("\\n".join(files) + "\\n"); '
             'names = [f.rsplit("/", 1)[1] for f in files]; '
             'print("out", *names); print("err", *names, file=sys.stderr); '
             'sys.exit("F02.java" in names)'
@@ -265,7 +271,7 @@ class ShardingTests(unittest.TestCase):
         callback = mock.Mock()
         output_filter = mock.Mock(side_effect=lambda x: x)
         try:
-            compile_java._RunShardedJavac(
+            usage_paths = compile_java._RunShardedJavac(
                 [sys.executable, '-c', script, '@' + rsp_path],
                 files,
                 len(sizes),
@@ -273,6 +279,12 @@ class ShardingTests(unittest.TestCase):
                 options,
                 output_filter,
                 callback,
+            )
+            self.assertEqual(
+                files,
+                compile_java._ExtractUsedClasspathJarsFromUsageFiles(
+                    usage_paths, files
+                ),
             )
         finally:
             callback.assert_called_once_with()
@@ -381,6 +393,34 @@ class ClasspathDepfileFilteringTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             turbine.ExtractUsedClasspathJarsFromJdeps(
                 uninitialized.SerializePartialToString(), classpath
+            )
+
+    def testExtractUsedClasspathJarsFromUsageFiles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            u0 = os.path.join(tmp, 'shard0.usage.txt')
+            u1 = os.path.join(tmp, 'shard1.usage.txt')
+            with open(u0, 'w', encoding='utf-8') as f:
+                f.write('obj/./b.jar\nobj/not_in_cp.jar\n\n')
+            with open(u1, 'w', encoding='utf-8') as f:
+                f.write('obj/a.jar\nobj/b.jar\n')
+            classpath = ['obj/c.jar', 'obj/a.jar', 'obj/b.jar']
+            self.assertEqual(
+                ['obj/a.jar', 'obj/b.jar'],
+                compile_java._ExtractUsedClasspathJarsFromUsageFiles(
+                    [u0, u1], classpath
+                ),
+            )
+
+    def testExtractUsedClasspathJarsFromUsageFiles_Empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            u0 = os.path.join(tmp, 'usage.txt')
+            with open(u0, 'w', encoding='utf-8') as f:
+                f.write('')
+            self.assertEqual(
+                [],
+                compile_java._ExtractUsedClasspathJarsFromUsageFiles(
+                    [u0], ['obj/a.jar', 'obj/b.jar']
+                ),
             )
 
 

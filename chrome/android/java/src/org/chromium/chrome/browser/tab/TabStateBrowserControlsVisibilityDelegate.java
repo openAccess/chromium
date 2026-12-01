@@ -101,7 +101,8 @@ public class TabStateBrowserControlsVisibilityDelegate extends BrowserControlsVi
     private final Set<Long> mOutstandingNavigations = new ArraySet<>();
 
     // Outstanding navigations that skipped the load lock (ClankOmniboxMinimization). They take the
-    // lock if they do not finish within the slow-load fallback delay, or if the tab is hidden.
+    // lock if they do not finish within the slow-load fallback delay, on tab hide, detachment from
+    // the activity, or a WebContents swap, or at commit when they no longer qualify to stay hidden.
     // Always a subset of mOutstandingNavigations.
     private final Set<Long> mKeepHiddenNavigationIds = new ArraySet<>();
 
@@ -148,7 +149,6 @@ public class TabStateBrowserControlsVisibilityDelegate extends BrowserControlsVi
                         int fallbackShowAfterMs =
                                 BrowserControlsUtils.getSameOriginOmniboxFallbackShowAfterMs();
                         if (shouldKeepControlsHiddenOnStart(navigation, fallbackShowAfterMs)) {
-                            // Keep any existing lock: another navigation may commit cross-origin.
                             mKeepHiddenNavigationIds.add(navigation.getNavigationId());
                             // Keep the deadline of the first kept-hidden navigation while any
                             // kept-hidden navigation is in flight.
@@ -215,7 +215,13 @@ public class TabStateBrowserControlsVisibilityDelegate extends BrowserControlsVi
                     @Override
                     public void onActivityAttachmentChanged(
                             Tab tab, @Nullable WindowAndroid window) {
-                        if (window != null) updateVisibilityConstraints();
+                        if (window == null) {
+                            // Cancel the slow-load timer and lock this delegate when the tab
+                            // detaches from its activity.
+                            lockKeptHiddenNavigations();
+                        } else {
+                            updateVisibilityConstraints();
+                        }
                     }
 
                     @Override
@@ -236,6 +242,7 @@ public class TabStateBrowserControlsVisibilityDelegate extends BrowserControlsVi
     private void onWebContentsUpdated(@Nullable WebContents contents) {
         if (mWebContents == contents) return;
         mWebContents = contents;
+        lockKeptHiddenNavigations();
 
         if (mWebContents == null) return;
 
@@ -251,69 +258,85 @@ public class TabStateBrowserControlsVisibilityDelegate extends BrowserControlsVi
         updateVisibilityConstraints();
     }
 
-    private boolean enableHidingBrowserControls() {
+    /**
+     * Based on the current tab and {@link WebContents} state, returns whether the browser controls
+     * can be hidden or must stay locked visible.
+     *
+     * @param recordMetrics Whether to record {@code Android.BrowserControls.LockedByTabState} and
+     *     debug flags.
+     */
+    private boolean enableHidingBrowserControlsDueToLockState(boolean recordMetrics) {
         WebContents webContents = mTab.getWebContents();
         if (webContents == null || webContents.isDestroyed()) return false;
 
-        GURL url = mTab.getUrl();
-        boolean enableHidingBrowserControls = true;
         int flags = 0;
-        if (UrlUtilities.isChromeScheme(url)) {
-            enableHidingBrowserControls = false;
+        if (UrlUtilities.isChromeScheme(mTab.getUrl())) {
             flags |= (1 << (int) LockReason.CHROME_URL);
         }
-        if (SecurityStateModel.isContentDangerous(mTab.getWebContents())) {
-            enableHidingBrowserControls = false;
+        if (SecurityStateModel.isContentDangerous(webContents)) {
             flags |= (1 << (int) LockReason.TAB_CONTENT_DANGEROUS);
         }
         if (mIsFocusedNodeEditable) {
-            enableHidingBrowserControls = false;
             flags |= (1 << (int) LockReason.EDITABLE_NODE_FOCUS);
         }
         if (mTab.isShowingErrorPage() || mTab.isRendererUnresponsive()) {
-            enableHidingBrowserControls = false;
             flags |= (1 << (int) LockReason.TAB_ERROR);
         }
         if (mTab.isHidden()) {
-            enableHidingBrowserControls = false;
             flags |= (1 << (int) LockReason.TAB_HIDDEN);
         }
         if (mIsFullscreenWaitingForLoad) {
-            enableHidingBrowserControls = false;
             flags |= (1 << (int) LockReason.FULLSCREEN_LOADING);
         }
         // TODO(tedchoc): AccessibilityUtil and DeviceClassManager checks do not belong in Tab
         //                logic.  They should be moved to application level checks.
         if (ChromeAccessibilityUtil.get().isAccessibilityEnabled()) {
-            enableHidingBrowserControls = false;
             flags |= (1 << (int) LockReason.A11Y_ENABLED);
         }
         if (!DeviceClassManager.enableFullscreen()) {
-            enableHidingBrowserControls = false;
             flags |= (1 << (int) LockReason.FULLSCREEN_DISABLED);
         }
 
-        RecordHistogram.recordBooleanHistogram(
-                "Android.BrowserControls.LockedByTabState", !enableHidingBrowserControls);
+        boolean enableHidingBrowserControls = flags == 0;
+        if (recordMetrics) {
+            RecordHistogram.recordBooleanHistogram(
+                    "Android.BrowserControls.LockedByTabState", !enableHidingBrowserControls);
 
-        if (ChromeFeatureList.sBrowserControlsDebugging.isEnabled()) {
-            Log.i(TAG, "Browser controls hiding reason flags: " + Integer.toBinaryString(flags));
+            if (ChromeFeatureList.sBrowserControlsDebugging.isEnabled()) {
+                Log.i(
+                        TAG,
+                        "Browser controls hiding reason flags: " + Integer.toBinaryString(flags));
+            }
         }
-
         return enableHidingBrowserControls;
     }
 
+    /** Returns whether the browser controls are unlocked and allowed to stay hidden. */
+    private boolean canHideBrowserControls() {
+        // Require that the composed visibility constraints are not forced to SHOWN or HIDDEN (such
+        // as during a transient show or fullscreen) and that no tab state locks the controls.
+        return TabBrowserControlsConstraintsHelper.getConstraints(mTab) == BrowserControlsState.BOTH
+                && enableHidingBrowserControlsDueToLockState(/* recordMetrics= */ false);
+    }
+
+    private boolean enableHidingBrowserControls() {
+        return enableHidingBrowserControlsDueToLockState(/* recordMetrics= */ true);
+    }
+
     /**
-     * Returns whether a navigation can skip the load lock (ClankOmniboxMinimization Exp A). A
-     * fallback delay of 0 ms or less shows the controls at once, so the navigation takes the lock.
+     * Returns whether a navigation can skip the load lock ({@code ClankOmniboxMinimization} {@code
+     * hide_on_same_origin_nav} arm). A fallback delay of 0 ms or less shows the controls at once,
+     * so the navigation takes the lock.
      *
-     * @param fallbackShowAfterMs The slow-load fallback delay, which is 0 if Exp A is off.
+     * @param fallbackShowAfterMs The slow-load fallback delay, which is 0 when {@link
+     *     BrowserControlsUtils#isHideOmniboxOnSameOriginNavEnabled()} is false.
      */
     private boolean shouldKeepControlsHiddenOnStart(
             NavigationHandle navigation, int fallbackShowAfterMs) {
         return fallbackShowAfterMs > 0
                 && canKeepOmniboxHiddenInTab()
-                && areBrowserControlsOffScreen()
+                && isToolbarScrolledOffScreen()
+                && canHideBrowserControls()
                 && isSameOriginHttpOrHttpsNavigation(navigation)
                 && isEligibleNavigationType(navigation);
     }
@@ -365,17 +388,28 @@ public class TabStateBrowserControlsVisibilityDelegate extends BrowserControlsVi
 
     /** Returns whether the Omnibox can stay hidden across navigations in this tab. */
     private boolean canKeepOmniboxHiddenInTab() {
-        // A hidden tab reads the controls offset of the foreground tab, which does not show
-        // whether the user saw the URL of this tab. Keep the load lock for hidden tabs.
-        if (!mTab.isTabInBrowser() || mTab.isHidden()) return false;
-        if (DeviceInfo.isAutomotive() || DeviceInfo.isTV() || DeviceInfo.isXr()) return false;
+        // A hidden tab reads the controls offset of the foreground tab, and a detached tab retains
+        // its previous WindowAndroid without setting isHidden(). Keep the load lock for both.
+        if (!mTab.isTabInBrowser() || mTab.isHidden() || mTab.isDetachedFromActivity()) {
+            return false;
+        }
+        if (DeviceInfo.isAutomotive() || DeviceInfo.isTV() || DeviceInfo.isXr()) {
+            return false;
+        }
         BrowserControlsStateProvider provider = getBrowserControlsStateProvider();
+        // Keeping the Omnibox hidden across navigations covers only the top toolbar. With a bottom
+        // toolbar, navigations keep the load lock.
         return provider != null && provider.getControlsPosition() == ControlsPosition.TOP;
     }
 
-    private boolean areBrowserControlsOffScreen() {
+    /**
+     * Returns whether the toolbar and the layers that scroll with it are scrolled off screen. A
+     * non-scrollable strip above them (for example the edge-to-edge top scalp) can still be
+     * visible.
+     */
+    private boolean isToolbarScrolledOffScreen() {
         BrowserControlsStateProvider provider = getBrowserControlsStateProvider();
-        return provider != null && BrowserControlsUtils.areBrowserControlsOffScreen(provider);
+        return provider != null && BrowserControlsUtils.isTopToolbarScrolledOffScreen(provider);
     }
 
     private @Nullable BrowserControlsStateProvider getBrowserControlsStateProvider() {
@@ -383,12 +417,35 @@ public class TabStateBrowserControlsVisibilityDelegate extends BrowserControlsVi
         return BrowserControlsStateProviderSupplier.getValueOrNullFrom(mTab.getWindowAndroid());
     }
 
+    /**
+     * Finishes tracking a navigation that skipped the load lock at start, snapping the browser
+     * controls to {@link BrowserControlsState#SHOWN} without animation and acquiring the load lock
+     * if the committed page no longer qualifies to keep the Omnibox hidden.
+     */
     private void onKeptHiddenNavigationFinished(NavigationHandle navigation) {
         if (!mKeepHiddenNavigationIds.remove(navigation.getNavigationId())) return;
         if (mKeepHiddenNavigationIds.isEmpty()) {
             mHandler.removeMessages(MSG_ID_SHOW_CONTROLS_ON_SLOW_LOAD);
         }
-        // TODO(crbug.com/579544758): Re-check the origin and error state at commit.
+        // Uncommitted navigations (e.g. 204, download, abort) leave the previous document on
+        // screen.
+        if (!navigation.hasCommitted() || canKeepControlsHiddenOnCommit(navigation)) return;
+
+        // TabBrowserControlsConstraintsHelper's observer runs first on navigation finish:
+        // - BOTH: the helper sends (BOTH, BOTH, true) (a no-op in cc), then this
+        //   (BOTH, SHOWN, false) snap sets the shown ratio to 1.0 immediately before
+        //   updateWaitingForLoad(true) transitions constraints to SHOWN and sends
+        //   (SHOWN, BOTH, true).
+        // - SHOWN (another lock already active while controls are not fully visible): the helper
+        //   sends (SHOWN, BOTH, true) to start a slide-in on the new renderer, so cc ignores this
+        //   snap while keeping the lock.
+        // - HIDDEN (e.g. composed fullscreen): TabBrowserControlsConstraintsHelper#update drops
+        //   this SHOWN snap, while updateWaitingForLoad(true) still records the load lock here.
+        if (!mTab.isFrozen() && mTab.getWebContents() != null) {
+            TabBrowserControlsConstraintsHelper.update(
+                    mTab, BrowserControlsState.SHOWN, /* animate= */ false);
+        }
+        updateWaitingForLoad(true);
     }
 
     /** Takes the load lock that the kept-hidden navigations skipped. */
@@ -398,6 +455,26 @@ public class TabStateBrowserControlsVisibilityDelegate extends BrowserControlsVi
         mKeepHiddenNavigationIds.clear();
         // Released getLoadDelayMs() after the last outstanding navigation finishes.
         updateWaitingForLoad(true);
+    }
+
+    /**
+     * Returns whether a committed navigation that skipped the load lock at start still qualifies to
+     * keep the browser controls hidden.
+     */
+    private boolean canKeepControlsHiddenOnCommit(NavigationHandle navigation) {
+        // Re-check tab and window eligibility in case the tab moved windows or changed controls
+        // position while the navigation was in flight.
+        if (!canKeepOmniboxHiddenInTab()) return false;
+        // If the user scrolled to partially reveal the controls mid-load, finish showing and lock
+        // them rather than leaving them partially visible on the new document.
+        if (!isToolbarScrolledOffScreen()) return false;
+        // Error pages must always display the Omnibox even when NavigationHandle#isSameOrigin() is
+        // true.
+        if (navigation.isErrorPage()) return false;
+        // Use the committed document's security origin (not URL comparison) so cross-origin
+        // redirects and opaque origins (e.g. CSP sandbox) reveal the URL.
+        if (!navigation.isSameOrigin()) return false;
+        return UrlUtilities.isHttpOrHttps(navigation.getUrl());
     }
 
     /** Returns the constraints that determine the visibility of the browser controls. */

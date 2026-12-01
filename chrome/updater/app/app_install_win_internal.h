@@ -11,6 +11,7 @@
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/sequence_checker.h"
+#include "base/types/optional_ref.h"
 #include "chrome/updater/app/app_install_progress.h"
 #include "chrome/updater/update_service.h"
 
@@ -21,6 +22,8 @@ class Version;
 }  // namespace base
 
 namespace updater {
+
+enum class UpdaterScope;
 
 // Forwards `AppInstallProgress` calls to a target which can be replaced while
 // an install is in progress. The most recent call is remembered and replayed
@@ -73,9 +76,40 @@ class AppInstallProgressForwarder : public AppInstallProgress {
   base::RepeatingCallback<void(AppInstallProgress*)> last_call_;
 };
 
+// Returns true if the registry shows `app_id` as installed for `scope`. Its
+// `Clients` key must exist in either registry view. The version in the 32-bit
+// view of that key must be newer than `kNullVersion`; if that version is
+// missing or invalid, the version in the `ClientState` key must be.
+[[nodiscard]] bool IsAppInstalled(UpdaterScope scope,
+                                  const std::string& app_id);
+
+// Returns the result of an install that ended in `update_state`, with text
+// localized in `lang`. A no-update result reports
+// `GOOPDATE_E_NO_UPDATE_RESPONSE` unless `is_app_installed`; other results
+// ignore `is_app_installed`. If `update_state.state` is `kUpdateError` or
+// `kNotStarted` and `update_state.error_code` is 0, the result reports
+// `kErrorNoErrorCode`. `update_state.state` must be `kUpdated`, `kNoUpdate`,
+// `kUpdateError`, or `kNotStarted`.
 [[nodiscard]] ObserverCompletionInfo HandleInstallResult(
     const UpdateService::UpdateState& update_state,
+    bool is_app_installed,
     const std::wstring& lang);
+
+// Returns the result of installing `app_id` on an OS that the app doesn't
+// support, with text localized in `lang`. The result reports
+// `GOOPDATE_E_OS_NOT_SUPPORTED`.
+[[nodiscard]] ObserverCompletionInfo MakeOsNotSupportedCompletionInfo(
+    const std::string& app_id,
+    const std::wstring& lang);
+
+// Returns the exit code of an install that completed with `info`:
+// `kErrorNoObserverCompletionInfo` if `info` is empty, else `kErrorOk` if the
+// install didn't fail, else `kErrorNoApps` if `info` has no apps, else the
+// error code of the first app with the highest-priority completion code. If
+// that app has no error code, returns `kErrorOk` if its `is_noupdate` is set,
+// else `kErrorNoErrorCode`.
+[[nodiscard]] int GetInstallExitCode(
+    base::optional_ref<const ObserverCompletionInfo> info);
 
 }  // namespace updater
 

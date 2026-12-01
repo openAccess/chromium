@@ -278,7 +278,9 @@ class CONTENT_EXPORT ChildProcessLauncher
       scoped_refptr<base::RefCountedData<base::ReadOnlySharedMemoryRegion>>
           trace_config_memory_region = nullptr,
       scoped_refptr<base::RefCountedData<base::UnsafeSharedMemoryRegion>>
-          trace_output_memory_region = nullptr);
+          trace_output_memory_region = nullptr,
+      base::ReadOnlySharedMemoryRegion renderer_process_security_state_region =
+          {});
 
   ChildProcessLauncher(const ChildProcessLauncher&) = delete;
   ChildProcessLauncher& operator=(const ChildProcessLauncher&) = delete;
@@ -345,6 +347,10 @@ class CONTENT_EXPORT ChildProcessLauncher
 #if BUILDFLAG(IS_ANDROID)
   // Returns the highest binding state for the ChildProcessConnection.
   base::android::ChildBindingState GetEffectiveChildBindingState();
+
+  // Returns whether the child process runs under an isolated UID distinct from
+  // the browser process's UID.
+  bool HasIsolatedUid() const;
 
   // Dumps the stack of the child process without crashing it.
   void DumpProcessStack();

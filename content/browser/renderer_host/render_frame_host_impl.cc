@@ -19,7 +19,7 @@
 #include "base/check_op.h"
 #include "base/command_line.h"
 #include "base/containers/flat_set.h"
-#include "base/containers/span_reader.h"
+#include "base/containers/span.h"
 #include "base/debug/crash_logging.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/feature_list.h"
@@ -39,7 +39,6 @@
 #include "base/no_destructor.h"
 #include "base/notreached.h"
 #include "base/process/kill.h"
-#include "base/process/memory.h"
 #include "base/state_transitions.h"
 #include "base/strings/escape.h"
 #include "base/strings/strcat.h"
@@ -127,6 +126,7 @@
 #include "content/browser/renderer_host/clipboard_host_impl.h"
 #include "content/browser/renderer_host/code_cache_host_impl.h"
 #include "content/browser/renderer_host/cookie_utils.h"
+#include "content/browser/renderer_host/crash_report_utils.h"
 #include "content/browser/renderer_host/cross_process_frame_connector.h"
 #include "content/browser/renderer_host/dip_util.h"
 #include "content/browser/renderer_host/frame_tree.h"
@@ -137,7 +137,6 @@
 #include "content/browser/renderer_host/local_network_access_util.h"
 #include "content/browser/renderer_host/media/peer_connection_tracker_host.h"
 #include "content/browser/renderer_host/mixed_content_checker.h"
-#include "content/browser/renderer_host/model_context_user_data.h"
 #include "content/browser/renderer_host/navigation_controller_impl.h"
 #include "content/browser/renderer_host/navigation_entry_impl.h"
 #include "content/browser/renderer_host/navigation_metrics_utils.h"
@@ -158,6 +157,7 @@
 #include "content/browser/renderer_host/render_widget_host_impl.h"
 #include "content/browser/renderer_host/render_widget_host_view_base.h"
 #include "content/browser/renderer_host/render_widget_host_view_child_frame.h"
+#include "content/browser/renderer_host/script_tools/script_tool_document_user_data.h"
 #include "content/browser/renderer_host/text_input_manager.h"
 #include "content/browser/renderer_host/unbounded_surface_host_impl.h"
 #include "content/browser/renderer_host/unbounded_surface_window.h"
@@ -221,6 +221,7 @@
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/runtime_feature_state/runtime_feature_state_document_data.h"
 #include "content/public/browser/secure_payment_confirmation_utils.h"
+#include "content/public/browser/security_principal.h"
 #include "content/public/browser/shared_cors_origin_access_list.h"
 #include "content/public/browser/site_isolation_policy.h"
 #include "content/public/browser/sms_fetcher.h"
@@ -264,7 +265,6 @@
 #include "net/http/http_util.h"
 #include "net/net_buildflags.h"
 #include "net/storage_access_api/status.h"
-#include "partition_alloc/page_allocator.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
 #include "services/network/public/cpp/connection_allowlist.h"
@@ -374,15 +374,6 @@
 #include "content/browser/renderer_host/no_op_mdns_responder.h"
 #endif
 
-#if BUILDFLAG(IS_POSIX)
-#include <signal.h>
-#include <sys/wait.h>
-#endif
-
-#if BUILDFLAG(IS_WIN)
-#include "base/win/windows_types.h"
-#endif
-
 #if BUILDFLAG(USE_EXTERNAL_POPUP_MENU)
 #include "content/browser/renderer_host/render_view_host_delegate_view.h"
 #endif
@@ -469,6 +460,12 @@ class RenderFrameHostOrProxy {
 
 namespace {
 
+// Kill switch for returning true (inactive) from
+// RenderFrameHostImpl::IsInactiveAndDisallowActivation() when called on a
+// speculative or pending commit RenderFrameHost.
+BASE_FEATURE(kDisallowActivationForSpeculativeAndPendingCommitRFH,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 // Maximum amount of time to wait for beforeunload/unload handlers to be
 // processed by the renderer process.
 constexpr base::TimeDelta kUnloadTimeout = base::Milliseconds(500);
@@ -495,8 +492,6 @@ uint32_t g_accessibility_reset_token = 0;
 bool g_allow_injecting_javascript = false;
 
 const char kDotGoogleDotCom[] = ".google.com";
-
-const char kCrashReportingGroupName[] = "crash-reporting";
 
 using RoutingIDFrameMap =
     absl::flat_hash_map<GlobalRenderFrameHostId, RenderFrameHostImpl*>;
@@ -639,14 +634,14 @@ class RemoterFactoryImpl final : public media::mojom::RemoterFactory {
 };
 #endif  // BUILDFLAG(ENABLE_MEDIA_REMOTING)
 
-RenderFrameHostOrProxy LookupRenderFrameHostOrProxy(int process_id,
+RenderFrameHostOrProxy LookupRenderFrameHostOrProxy(ChildProcessId process_id,
                                                     int routing_id) {
-  // TODO(crbug.com/379869738): Remove FromUnsafeValue().
   RenderFrameHostImpl* rfh = RenderFrameHostImpl::FromID(
-      ChildProcessId::FromUnsafeValue(process_id), routing_id);
+      GlobalRenderFrameHostId(process_id, routing_id));
   RenderFrameProxyHost* proxy = nullptr;
   if (!rfh) {
-    proxy = RenderFrameProxyHost::FromID(process_id, routing_id);
+    proxy =
+        RenderFrameProxyHost::FromID(GlobalRoutingID(process_id, routing_id));
   }
   return RenderFrameHostOrProxy(rfh, proxy);
 }
@@ -2643,8 +2638,7 @@ RenderFrameHostImpl::RenderFrameHostImpl(
 
   GetAgentSchedulingGroup().AddRoute(routing_id_, this);
   g_routing_id_frame_map.Get().emplace(
-      GlobalRenderFrameHostId(GetProcess()->GetDeprecatedID(), routing_id_),
-      this);
+      GlobalRenderFrameHostId(GetProcess()->GetID(), routing_id_), this);
   GetTokenFrameMap().insert(std::make_pair(frame_token_, this));
   site_instance_->group()->AddObserver(this);
   auto* process = GetProcess();
@@ -2843,7 +2837,7 @@ RenderFrameHostImpl::~RenderFrameHostImpl() {
   // calling any delegates/observers, so that any calls to |FromID| no longer
   // return |this|.
   g_routing_id_frame_map.Get().erase(
-      GlobalRenderFrameHostId(GetProcess()->GetDeprecatedID(), routing_id_));
+      GlobalRenderFrameHostId(GetProcess()->GetID(), routing_id_));
 
   // Remove this object from the isolatable sandboxed iframe set as well, if
   // necessary.
@@ -3041,10 +3035,7 @@ RenderFrameHostImpl::~RenderFrameHostImpl() {
 
   // Delete this before destroying the widget, to guard against reentrancy
   // by in-process screen readers such as JAWS.
-  if (browser_accessibility_manager_) {
-    browser_accessibility_manager_->DetachFromParentManager();
-    browser_accessibility_manager_.reset();
-  }
+  ResetBrowserAccessibilityManager();
 
   // Note: The RenderWidgetHost of the main frame is owned by the RenderViewHost
   // instead. In this case the RenderViewHost is responsible for shutting down
@@ -3729,11 +3720,17 @@ void RenderFrameHostImpl::GetSerializedHtmlWithLocalLinks(
     const base::flat_map<GURL, base::FilePath>& url_map,
     const base::flat_map<blink::FrameToken, base::FilePath>& frame_token_map,
     bool save_with_empty_url,
-    mojo::PendingRemote<mojom::FrameHTMLSerializerHandler> serializer_handler) {
+    mojo::PendingRemote<blink::mojom::FrameHTMLSerializerHandler>
+        serializer_handler) {
   if (!IsRenderFrameLive()) {
     return;
   }
-  GetMojomFrameInRenderer()->GetSerializedHtmlWithLocalLinks(
+#if DCHECK_IS_ON()
+  for (const auto& [url, path] : url_map) {
+    DCHECK(url.is_valid()) << "Invalid URL in url_map: " << url;
+  }
+#endif
+  GetAssociatedLocalFrame()->GetSerializedHtmlWithLocalLinks(
       url_map, frame_token_map, save_with_empty_url,
       std::move(serializer_handler));
 }
@@ -4239,9 +4236,17 @@ void RenderFrameHostImpl::AccessibilityReset() {
   render_accessibility_->Reset(*accessibility_reset_token_);
 }
 
+void RenderFrameHostImpl::ResetBrowserAccessibilityManager() {
+  if (!browser_accessibility_manager_) {
+    return;
+  }
+  browser_accessibility_manager_->DetachFromParentManager();
+  browser_accessibility_manager_.reset();
+}
+
 void RenderFrameHostImpl::UnrecoverableAccessibilityError() {
   CHECK(!ui::AXTreeManager::IsFailFastMode());
-  browser_accessibility_manager_.reset();
+  ResetBrowserAccessibilityManager();
   if (!render_accessibility_) {
     return;
   }
@@ -4761,6 +4766,10 @@ void RenderFrameHostImpl::RenderProcessGone(
     const ChildProcessTerminationInfo& info) {
   CHECK_EQ(site_instance_->group(), site_instance_group);
 
+  // Observers and callbacks run by the calls below can synchronously delete
+  // `this` (e.g. https://crbug.com/590106540). Return early if that happens.
+  base::WeakPtr<RenderFrameHostImpl> weak_self = GetWeakPtr();
+
   if (IsInBackForwardCache()) {
     EvictFromBackForwardCacheWithReason(
         info.status == base::TERMINATION_STATUS_PROCESS_CRASHED
@@ -4768,12 +4777,18 @@ void RenderFrameHostImpl::RenderProcessGone(
                   kRendererProcessCrashed
             : BackForwardCacheMetrics::NotRestoredReason::
                   kRendererProcessKilled);
+    if (!weak_self) {
+      return;
+    }
   }
 
   CancelPrerendering(PrerenderCancellationReason(
       info.status == base::TERMINATION_STATUS_PROCESS_CRASHED
           ? PrerenderFinalStatus::kRendererProcessCrashed
           : PrerenderFinalStatus::kRendererProcessKilled));
+  if (!weak_self) {
+    return;
+  }
 
   // Generate crash reports for this frame and any descendant frames hosted in
   // the crashed process before `owned_render_widget_host_->RendererExited()`
@@ -4782,17 +4797,31 @@ void RenderFrameHostImpl::RenderProcessGone(
   // reporting sources in `~RenderFrameHostImpl()`).
   ForEachRenderFrameHostImpl([&](RenderFrameHostImpl* rfh) {
     if (rfh->GetProcess() == GetProcess()) {
-      rfh->MaybeGenerateCrashReport(info);
+      crash_report::MaybeGenerate(*rfh, info);
     }
   });
 
   if (owned_render_widget_host_) {
     owned_render_widget_host_->RendererExited();
+    if (!weak_self) {
+      return;
+    }
   }
 
   // The renderer process is gone, so this frame can no longer be loading.
   ResetOwnedNavigationRequests(NavigationDiscardReason::kRenderProcessGone);
+  // Destroying owned NavigationRequests can drop the last SiteInstance
+  // reference and trigger renderer fast shutdown -> BFCache eviction ->
+  // restarting a queued BFCache restore -> discarding this speculative /
+  // pending-commit RenderFrameHost. There is nothing else to clean up since
+  // `this` is gone. See https://crbug.com/590106540.
+  if (!weak_self) {
+    return;
+  }
   ResetLoadingState();
+  if (!weak_self) {
+    return;
+  }
 
   // Also, clear any pending navigations that have been blocked while the
   // embedder is processing window.open() requests.  This is consistent
@@ -4800,6 +4829,12 @@ void RenderFrameHostImpl::RenderProcessGone(
   // makes sense because certain parts of `pending_navigate_`, like the
   // NavigationClient remote interface, can no longer be used.
   pending_navigate_.reset();
+  // Destroying the pending navigation can drop the last reference to a
+  // SiteInstance and trigger renderer fast shutdown, like the
+  // ResetOwnedNavigationRequests() case above.
+  if (!weak_self) {
+    return;
+  }
 
   // Any future UpdateState or UpdateTitle messages from this or a recreated
   // process should be ignored until the next commit.
@@ -4809,6 +4844,9 @@ void RenderFrameHostImpl::RenderProcessGone(
   // removal notifications after this function ends.
   if (!GetProcess()->FastShutdownStarted()) {
     CleanUpMediaStreams();
+    if (!weak_self) {
+      return;
+    }
   }
 
   ++renderer_exit_count_;
@@ -4816,10 +4854,16 @@ void RenderFrameHostImpl::RenderProcessGone(
   // When a frame's process dies, its RenderFrame no longer exists, which means
   // that its child frames must be cleaned up as well.
   ResetChildren();
+  if (!weak_self) {
+    return;
+  }
 
   // Reset state for the current RenderFrameHost once the FrameTreeNode has been
   // reset.
   RenderFrameDeleted();
+  if (!weak_self) {
+    return;
+  }
 
   // Reporting API: Send any queued reports and mark the reporting source as
   // expired so that the reporting configuration in the network service can be
@@ -4846,14 +4890,22 @@ void RenderFrameHostImpl::RenderProcessGone(
   has_committed_any_navigation_ = false;
 
 #if BUILDFLAG(IS_ANDROID)
-  // Execute any pending Samsung smart clip callbacks.
+  // Move pending Samsung smart clip callbacks out of `smart_clip_callbacks_`
+  // before running them, as running a callback may synchronously delete `this`
+  // (and `base::IDMap::iterator` holds a `raw_ptr` to `smart_clip_callbacks_`).
+  std::vector<ExtractSmartClipDataCallback> smart_clip_callbacks;
   for (base::IDMap<std::unique_ptr<ExtractSmartClipDataCallback>>::iterator
            iter(&smart_clip_callbacks_);
        !iter.IsAtEnd(); iter.Advance()) {
-    std::move(*iter.GetCurrentValue())
-        .Run(std::u16string(), std::u16string(), gfx::Rect());
+    smart_clip_callbacks.push_back(std::move(*iter.GetCurrentValue()));
   }
   smart_clip_callbacks_.Clear();
+  for (auto& callback : smart_clip_callbacks) {
+    std::move(callback).Run(std::u16string(), std::u16string(), gfx::Rect());
+  }
+  if (!weak_self) {
+    return;
+  }
 #endif  // BUILDFLAG(IS_ANDROID)
 
   // Ensure that future remote interface requests are associated with the new
@@ -5174,7 +5226,7 @@ void RenderFrameHostImpl::RenderFrameCreated() {
 
   const RenderFrameState old_render_frame_state = render_frame_state_;
   render_frame_state_ = RenderFrameState::kCreated;
-  has_reported_crash_ = false;
+  crash_report_attempted_ = false;
 
   if (old_render_frame_state == RenderFrameState::kDeleted) {
     // Dispatch update notification when a Page is recreated after a crash. Only
@@ -5238,7 +5290,11 @@ void RenderFrameHostImpl::RenderFrameDeleted() {
   // If the current status is different than the new status, the delegate
   // needs to be notified.
   if (was_created) {
+    base::WeakPtr<RenderFrameHostImpl> weak_self = GetWeakPtr();
     delegate_->RenderFrameDeleted(this);
+    if (!weak_self) {
+      return;
+    }
   }
   TearDownMojoConnection();
 
@@ -7005,13 +7061,11 @@ RenderWidgetHostViewBase* RenderFrameHostImpl::GetView() {
 }
 
 GlobalRenderFrameHostId RenderFrameHostImpl::GetGlobalId() const {
-  return GlobalRenderFrameHostId(GetProcess()->GetDeprecatedID(),
-                                 GetRoutingID());
+  return GlobalRenderFrameHostId(GetProcess()->GetID(), GetRoutingID());
 }
 
 GlobalRenderFrameHostToken RenderFrameHostImpl::GetGlobalFrameToken() const {
-  return GlobalRenderFrameHostToken(GetProcess()->GetDeprecatedID(),
-                                    GetFrameToken());
+  return GlobalRenderFrameHostToken(GetProcess()->GetID(), GetFrameToken());
 }
 
 bool RenderFrameHostImpl::HasPendingCommitNavigation() const {
@@ -7177,7 +7231,7 @@ void RenderFrameHostImpl::MaybeDispatchDOMContentLoadedOnPrerenderActivation() {
   }
 
   delegate_->DOMContentLoaded(this);
-  if (base::FeatureList::IsEnabled(blink::features::kWebMCPWaitForToolsUntil)) {
+  if (base::FeatureList::IsEnabled(blink::features::kWebMCP)) {
     delegate_->ScriptToolsReadyStateChanged(this);
   }
   if (last_committed_url_.SchemeIsHTTPOrHTTPS() && IsOutermostMainFrame()) {
@@ -7218,7 +7272,7 @@ void RenderFrameHostImpl::SwapOuterDelegateFrame(
   // that any in-flight tree updates received before the unload ACK are ignored.
   last_ax_mode_ = ui::AXMode();
   render_accessibility_.reset();
-  browser_accessibility_manager_.reset();
+  ResetBrowserAccessibilityManager();
   ax_unique_ids_.clear();
   accessibility_reset_token_.reset();
   ax_tree_data_ = ui::AXTreeData();
@@ -8900,7 +8954,7 @@ FrameTreeNode* RenderFrameHostImpl::FindAndVerifyChild(
     int32_t child_frame_routing_id,
     bad_message::BadMessageReason reason) {
   auto child_frame_or_proxy = LookupRenderFrameHostOrProxy(
-      GetProcess()->GetDeprecatedID(), child_frame_routing_id);
+      GetProcess()->GetID(), child_frame_routing_id);
   return FindAndVerifyChildInternal(child_frame_or_proxy, reason);
 }
 
@@ -9032,11 +9086,7 @@ RenderFrameHostImpl::CreateDownloadUrlParameters(
 }
 
 void RenderFrameHostImpl::UpdateEncoding(const std::string& encoding_name) {
-  if (!is_main_frame()) {
-    mojo::ReportBadMessage("Renderer sent updated encoding for a subframe.");
-    return;
-  }
-
+  // TODO(crbug.com/40188381): Consider moving this to PageImpl.
   GetPage().UpdateEncoding(encoding_name);
 }
 
@@ -9636,18 +9686,23 @@ bool RenderFrameHostImpl::IsInactiveAndDisallowActivation(uint64_t reason) {
       // We do not expect speculative or pending commit RenderFrameHosts to
       // generate events that require an active/inactive check. Don't crash the
       // browser process in case it comes from a compromised renderer, but kill
-      // the renderer to avoid further confusion.
+      // the renderer to avoid further confusion. Return true so that callers
+      // ignore the event instead of continuing to process it (e.g. starting a
+      // navigation) on behalf of a process that is being terminated.
       bad_message::ReceivedBadMessage(
           GetProcess(), bad_message::RFH_INACTIVE_CHECK_FROM_SPECULATIVE_RFH);
-      return false;
+      return base::FeatureList::IsEnabled(
+          kDisallowActivationForSpeculativeAndPendingCommitRFH);
     case LifecycleStateImpl::kPendingCommit:
       // TODO(crbug.com/40174540): Understand the expected behaviour to
       // disallow activation for kPendingCommit RenderFrameHosts and update
-      // accordingly.
+      // accordingly. Like the speculative case above, kill the renderer and
+      // return true so that callers ignore the event.
       bad_message::ReceivedBadMessage(
           GetProcess(),
           bad_message::RFH_INACTIVE_CHECK_FROM_PENDING_COMMIT_RFH);
-      return false;
+      return base::FeatureList::IsEnabled(
+          kDisallowActivationForSpeculativeAndPendingCommitRFH);
     case LifecycleStateImpl::kActive:
       return false;
   }
@@ -11384,51 +11439,7 @@ void RenderFrameHostImpl::RecordWindowProxyUsageMetrics(
 void RenderFrameHostImpl::InitializeCrashReportContext(
     uint64_t length,
     InitializeCrashReportContextCallback callback) {
-  if (!base::FeatureList::IsEnabled(
-          blink::features::kCrashReportingStorageAPI)) {
-    mojo::ReportBadMessage("kCrashReportingStorageAPI feature must be enabled");
-    return;
-  }
-
-  if (length > blink::mojom::kMaxCrashReportContextSize) {
-    bad_message::ReceivedBadMessage(
-        GetProcess(), bad_message::RFH_CRASH_REPORT_STORAGE_SIZE_TOO_LARGE);
-    return;
-  }
-
-  // A renderer process must not try and create and initialize its shared memory
-  // buffer for crash reports more than once. See
-  // `CrashReportContext::initialize()`.
-  if (document_associated_data_->crash_report_storage_region().IsValid()) {
-    bad_message::ReceivedBadMessage(
-        GetProcess(),
-        bad_message::RFH_CRASH_REPORT_STORAGE_ALREADY_INITIALIZED);
-    return;
-  }
-
-  // The shared memory buffer that the browser allocates needs to be as many
-  // bytes as the renderer requests, plus `sizeof(uint32_t)` bytes for a leading
-  // integer that describes how many bytes of the buffer are used/written to.
-  //
-  // Every time a value is added or removed from the shared memory, this leading
-  // integer is updated by the renderer, and the browser process finally uses it
-  // in `MaybeGenerateCrashReport()` when parsing the bytes.
-  base::CheckedNumeric<uint32_t> total_size = length;
-  total_size += sizeof(uint32_t);
-
-  // We can use `ValueOrDie()` below because we know `length` is sufficiently
-  // far enough from the boundary of `uint32_t` (because of the
-  // `kMaxCrashReportContextSize` check) such that it cannot have overflown at
-  // this point.
-  base::UnsafeSharedMemoryRegion region =
-      base::UnsafeSharedMemoryRegion::Create(total_size.ValueOrDie());
-  if (!region.IsValid()) {
-    std::move(callback).Run(base::UnsafeSharedMemoryRegion());
-    return;
-  }
-
-  document_associated_data_->SetCrashReportContextRegion(region.Duplicate());
-  std::move(callback).Run(std::move(region));
+  crash_report::InitializeContext(*this, length, std::move(callback));
 }
 
 // Preconditions/permissions for unbounded elements are checked in:
@@ -13041,8 +13052,8 @@ void RenderFrameHostImpl::SetFocusedFrame() {
 
 void RenderFrameHostImpl::AdvanceFocus(blink::mojom::FocusType type,
                                        RenderFrameProxyHost* source_proxy) {
-  CHECK(!source_proxy || (source_proxy->GetProcess()->GetDeprecatedID() ==
-                          GetProcess()->GetDeprecatedID()));
+  CHECK(!source_proxy ||
+        (source_proxy->GetProcess()->GetID() == GetProcess()->GetID()));
 
   std::optional<blink::RemoteFrameToken> frame_token;
   if (source_proxy) {
@@ -14168,7 +14179,7 @@ void RenderFrameHostImpl::SetWebUI(NavigationRequest& request) {
   // Verify expectation that WebUI should not be created for error pages.
   // TODO(522875554): CHECK-exclusion: Convert to a CHECK once we are confident
   // it won't be triggered.
-  DCHECK(!GetSiteInstance()->GetSiteInfo().is_error_page());
+  DCHECK(!GetSiteInstance()->GetSecurityPrincipal().IsErrorPage());
 
   // Ensure that the RenderFrameHost's process is locked.  Usually this happens
   // as part of creating a speculative RFH for WebUI navigations, but it's also
@@ -14305,8 +14316,7 @@ void RenderFrameHostImpl::UpdateAccessibilityMode() {
       browser_accessibility_manager_) {
     // Missing kWebContents and/or kNativeAPIs, so BrowserAccessibilityManager
     // is no longer necessary.
-    browser_accessibility_manager_->DetachFromParentManager();
-    browser_accessibility_manager_.reset();
+    ResetBrowserAccessibilityManager();
     // Retain ax_unique_ids_ so that if browser accessibility is re-enabled, the
     // platform nodes corresponding to the blink nodes will have the same IDs.
   }
@@ -14335,13 +14345,13 @@ void RenderFrameHostImpl::UpdateAccessibilityMode() {
 
 void RenderFrameHostImpl::RequestAXTreeSnapshot(
     AXTreeSnapshotCallback callback,
-    mojom::SnapshotAccessibilityTreeParamsPtr params) {
+    blink::mojom::SnapshotAccessibilityTreeParamsPtr params) {
   // TODO(crbug.com/40583141): Remove once frame_ can no longer be null.
   if (!IsRenderFrameLive()) {
     return;
   }
 
-  GetMojomFrameInRenderer()->SnapshotAccessibilityTree(
+  GetAssociatedLocalFrame()->SnapshotAccessibilityTree(
       std::move(params),
       base::BindOnce(&RenderFrameHostImpl::RequestAXTreeSnapshotCallback,
                      weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
@@ -14734,8 +14744,22 @@ void RenderFrameHostImpl::UpdatePermissionsForNavigation(
   // Note that GetOriginToCommit() internally CHECKs that the origin to commit
   // is valid for this process, using CanCommitNewOrigin() to perform jail and
   // citadel process lock checks, so this origin should to be safe to add.
+  url::Origin origin_to_commit = request->GetOriginToCommit().value();
+
+  // Navigations that leave the SiteInstance unassigned (e.g., about:blank with
+  // no initiator, or other empty document schemes) commit in a process that
+  // isn't locked to a site. Such navigations must commit an opaque origin with
+  // no precursor (i.e., not inherited from the initiator), so that adding it
+  // below doesn't let the unlocked process claim to host origins derived from
+  // another site.
+  CHECK(GetSiteInstance()->HasSite() ||
+            !origin_to_commit.GetTupleOrPrecursorTupleIfOpaque().IsValid(),
+        base::NotFatalUntil::M162)
+      << "Unexpected origin with precursor in an unassigned SiteInstance: "
+      << origin_to_commit;
+
   ChildProcessSecurityPolicyImpl::GetInstance()->AddCommittedOrigin(
-      GetProcess()->GetDeprecatedID(), request->GetOriginToCommit().value());
+      GetProcess()->GetDeprecatedID(), origin_to_commit);
 }
 
 mojo::AssociatedRemote<mojom::NavigationClient>
@@ -14932,7 +14956,9 @@ bool RenderFrameHostImpl::CanExecuteJavaScript() {
 FrameTreeNodeId RenderFrameHost::GetFrameTreeNodeIdForRoutingId(
     int process_id,
     int routing_id) {
-  auto frame_or_proxy = LookupRenderFrameHostOrProxy(process_id, routing_id);
+  // TODO(crbug.com/379869738): Remove FromUnsafeValue().
+  auto frame_or_proxy = LookupRenderFrameHostOrProxy(
+      ChildProcessId::FromUnsafeValue(process_id), routing_id);
   if (frame_or_proxy) {
     return frame_or_proxy.GetFrameTreeNode()->frame_tree_node_id();
   }
@@ -15246,8 +15272,7 @@ void RenderFrameHostImpl::GetFeatureObserver(
       return;
     }
     feature_observer_ = std::make_unique<FeatureObserver>(
-        client,
-        GlobalRenderFrameHostId(GetProcess()->GetDeprecatedID(), routing_id_));
+        client, GlobalRenderFrameHostId(GetProcess()->GetID(), routing_id_));
   }
   feature_observer_->GetFeatureObserver(std::move(receiver));
 }
@@ -15381,6 +15406,10 @@ void RenderFrameHostImpl::RendererWillActivateForPrerendering() {
   CHECK(mojo_binder_policy_applier_)
       << "activating prerendering pages should have a policy applier";
   mojo_binder_policy_applier_->PrepareToGrantAll();
+
+  if (audio_service_audio_output_stream_factory_) {
+    audio_service_audio_output_stream_factory_->ReleaseRestriction();
+  }
 }
 
 void RenderFrameHostImpl::BindMediaMetricsProviderReceiver(
@@ -15450,6 +15479,15 @@ void RenderFrameHostImpl::CreateWebSocketConnector(
       std::move(receiver));
 }
 
+RenderFrameHostImpl* RenderFrameHostImpl::GetLocalRoot() {
+  RenderFrameHostImpl* local_root = this;
+  while (!local_root->is_local_root()) {
+    local_root = local_root->GetParent();
+    CHECK(local_root);
+  }
+  return local_root;
+}
+
 void RenderFrameHostImpl::CreateWebTransportConnector(
     mojo::PendingReceiver<blink::mojom::WebTransportConnector> receiver) {
   if (is_mhtml_document()) {
@@ -15465,7 +15503,8 @@ void RenderFrameHostImpl::CreateWebTransportConnector(
           GetProcess()->GetDeprecatedID(), weak_ptr_factory_.GetWeakPtr(),
           GetWeakDocumentPtr(), last_committed_origin_,
           isolation_info_.network_anonymization_key(),
-          BuildClientSecurityState(), GetNetworkRestrictionsID()),
+          BuildClientSecurityState(), GetNetworkRestrictionsID(),
+          GetLocalRoot()->GetDevToolsFrameToken()),
       std::move(receiver));
 }
 
@@ -15671,7 +15710,7 @@ void RenderFrameHostImpl::BindWebOTPServiceReceiver(
     mojo::PendingReceiver<blink::mojom::WebOTPService> receiver) {
   auto* fetcher = SmsFetcher::Get(GetProcess()->GetBrowserContext());
   if (WebOTPService::Create(fetcher, this, std::move(receiver))) {
-    document_used_web_otp_ = true;
+    delegate_->OnDocumentUsedWebOtp(this);
   }
 }
 
@@ -16100,7 +16139,7 @@ bool RenderFrameHostImpl::ShouldBypassSecurityChecksForErrorPage(
   }
 
   if (SiteIsolationPolicy::IsErrorPageIsolationEnabled(is_main_frame())) {
-    if (GetSiteInstance()->GetSiteInfo().is_error_page()) {
+    if (GetSiteInstance()->GetSecurityPrincipal().IsErrorPage()) {
       if (should_commit_error_page) {
         *should_commit_error_page = true;
       }
@@ -16797,19 +16836,36 @@ bool RenderFrameHostImpl::DidCommitNavigationInternal(
       SCOPED_CRASH_KEY_STRING256("SameDocIRP", "url", params->url.spec());
       SCOPED_CRASH_KEY_STRING256("SameDocIRP", "origin",
                                  GetLastCommittedOrigin().GetDebugString());
-      // TODO(crbug.com/549229687): Collect data on the mismatch before
-      // enforcing. The root cause is not yet identified — keeping as
-      // DumpWithoutCrashing to gather crash reports without killing the
-      // renderer.
+      // TODO(crbug.com/40580002): Replace with a renderer kill after confirming
+      // that the insecure request state fixes have addressed the mismatches.
       base::debug::DumpWithoutCrashing();
     }
 
     if (params->insecure_navigations_set !=
         frame_tree_node_->current_replication_state()
             .insecure_navigations_set) {
-      bad_message::ReceivedBadMessage(
-          GetProcess(), bad_message::RFH_SAME_DOC_INSECURE_NAV_SET_CHANGE);
-      return false;
+      SCOPED_CRASH_KEY_NUMBER("SameDocINS", "renderer_set_size",
+                              params->insecure_navigations_set.size());
+      SCOPED_CRASH_KEY_NUMBER("SameDocINS", "browser_set_size",
+                              frame_tree_node_->current_replication_state()
+                                  .insecure_navigations_set.size());
+      SCOPED_CRASH_KEY_STRING256(
+          "SameDocINS", "renderer_set",
+          base::ToString(base::span(params->insecure_navigations_set)));
+      SCOPED_CRASH_KEY_STRING256(
+          "SameDocINS", "browser_set",
+          base::ToString(
+              base::span(frame_tree_node_->current_replication_state()
+                             .insecure_navigations_set)));
+      SCOPED_CRASH_KEY_BOOL("SameDocINS", "is_main_frame", !GetParent());
+      SCOPED_CRASH_KEY_NUMBER("SameDocINS", "lifecycle",
+                              static_cast<int>(lifecycle_state()));
+      SCOPED_CRASH_KEY_STRING256("SameDocINS", "url", params->url.spec());
+      SCOPED_CRASH_KEY_STRING256("SameDocINS", "origin",
+                                 GetLastCommittedOrigin().GetDebugString());
+      // TODO(crbug.com/40580002): Replace with a renderer kill after confirming
+      // that the insecure request state fixes have addressed the mismatches.
+      base::debug::DumpWithoutCrashing();
     }
   }
 
@@ -17057,6 +17113,18 @@ bool RenderFrameHostImpl::DidCommitNavigationInternal(
     // Note that `params.origin` is safe to add since it's already been
     // validated in ValidateDidCommitParams() above prior to getting here.
     if (is_synchronous_about_blank_commit) {
+      // Navigations that leave the SiteInstance unassigned (e.g., about:blank
+      // with no initiator, or other empty document schemes) commit in a process
+      // that isn't locked to a site. Such navigations must commit an opaque
+      // origin with no precursor (i.e., not inherited from the initiator), so
+      // that adding it below doesn't let the unlocked process claim to host
+      // origins derived from another site.
+      CHECK(GetSiteInstance()->HasSite() ||
+                !params->origin.GetTupleOrPrecursorTupleIfOpaque().IsValid(),
+            base::NotFatalUntil::M162)
+          << "Unexpected origin with precursor in an unassigned SiteInstance: "
+          << params->origin;
+
       ChildProcessSecurityPolicyImpl::GetInstance()->AddCommittedOrigin(
           GetProcess()->GetDeprecatedID(), params->origin);
     }
@@ -17229,10 +17297,6 @@ bool RenderFrameHostImpl::DidCommitNavigationInternal(
       device_bound_session_observers_.Add(this, std::move(receiver));
     }
 
-    // Resets when navigating to a new document. This is needed because
-    // RenderFrameHost might be reused for a new document
-    document_used_web_otp_ = false;
-
     // Get the UKM source id sent to the renderer.
     const ukm::SourceId document_ukm_source_id =
         navigation_request->commit_params().document_ukm_source_id;
@@ -17328,7 +17392,7 @@ bool RenderFrameHostImpl::DidCommitNavigationInternal(
 
   if (navigated_to_new_document &&
       lifecycle_state() != LifecycleStateImpl::kPrerendering &&
-      base::FeatureList::IsEnabled(blink::features::kWebMCPWaitForToolsUntil)) {
+      base::FeatureList::IsEnabled(blink::features::kWebMCP)) {
     delegate_->ScriptToolsReadyStateChanged(this);
   }
 
@@ -17374,13 +17438,13 @@ bool RenderFrameHostImpl::ShouldResetDocumentAssociatedDataAtCommit() const {
 }
 
 void RenderFrameHostImpl::ResetStateForReplacedRendererDocument() {
-  // Drop the replaced Document's ModelContextUserData. `ModelContextHost` is
-  // navigation-associated, so the binds from the replaced and the new Document
-  // are processed in order with the IPC that reports the replacement.
+  // Drop the replaced Document's ScriptToolDocumentUserData. `ModelContextHost`
+  // is navigation-associated, so the binds from the replaced and the new
+  // Document are processed in order with the IPC that reports the replacement.
   // TODO(crbug.com/576419973): Do this for all Document scoped user data.
-  if (ModelContextUserData::GetForCurrentDocument(this)) {
+  if (ScriptToolDocumentUserData::GetForCurrentDocument(this)) {
     const auto previous_state = GetScriptToolsReadyState();
-    ModelContextUserData::DeleteForCurrentDocument(this);
+    ScriptToolDocumentUserData::DeleteForCurrentDocument(this);
     if (previous_state != GetScriptToolsReadyState()) {
       delegate_->ScriptToolsReadyStateChanged(this);
     }
@@ -17563,6 +17627,8 @@ void RenderFrameHostImpl::TakeNewDocumentPropertiesFromNavigation(
   blink::StorageKey storage_key_to_commit = CalculateStorageKey(
       origin, base::OptionalToPtr(provisional_storage_key.nonce()));
   SetStorageKey(storage_key_to_commit);
+  document_associated_data_->set_service_worker_client(
+      navigation_request->GetCommittedServiceWorkerClient());
 
   coep_reporter_ = navigation_request->TakeCoepReporter();
 
@@ -17637,7 +17703,6 @@ void RenderFrameHostImpl::TakeNewDocumentPropertiesFromNavigation(
   local_network_access_request_policy_ =
       navigation_request->local_network_access_request_policy();
 
-  reporting_endpoints_.clear();
   CHECK(navigation_request);
 
   // Reporting API: If a Reporting-Endpoints header was received with this
@@ -17645,14 +17710,14 @@ void RenderFrameHostImpl::TakeNewDocumentPropertiesFromNavigation(
   // configure the endpoints in the reporting cache.
   if (GURL::SchemeIsCryptographic(origin.scheme()) &&
       navigation_request->response() &&
-      navigation_request->response()->parsed_headers->reporting_endpoints) {
-    base::flat_map<std::string, std::string> endpoints =
-        navigation_request->response()
-            ->parsed_headers->reporting_endpoints.value();
+      !navigation_request->response()
+           ->parsed_headers->reporting_endpoints.empty()) {
+    const base::flat_map<std::string, std::string>& endpoints =
+        navigation_request->response()->parsed_headers->reporting_endpoints;
     if (base::FeatureList::IsEnabled(
             blink::features::kOverrideCrashReportingEndpoint) &&
-        endpoints.find(kCrashReportingGroupName) != endpoints.end()) {
-      crash_reporting_group_ = kCrashReportingGroupName;
+        endpoints.contains(crash_report::kGroupName)) {
+      crash_reporting_group_ = crash_report::kGroupName;
     }
     GetStoragePartition()->GetNetworkContext()->SetDocumentReportingEndpoints(
         GetReportingSource(), origin, isolation_info_, endpoints);
@@ -17713,264 +17778,6 @@ void RenderFrameHostImpl::OnSameDocumentCommitProcessed(
   // renderer itself cancelled the navigation and already did its own cleanup.
   request->second->set_pending_navigation_api_key(std::nullopt);
   same_document_navigation_requests_.erase(navigation_token);
-}
-
-void RenderFrameHostImpl::MaybeGenerateCrashReport(
-    const ChildProcessTerminationInfo& info) {
-  if (has_reported_crash_) {
-    return;
-  }
-  has_reported_crash_ = true;
-
-  if (!last_committed_url_.SchemeIsHTTPOrHTTPS()) {
-    return;
-  }
-
-  // Only generate crash reports for active documents (and not documents in
-  // BackForwardCache, Prerendering, PendingCommit, Speculative, or
-  // PendingDeletion states). When a renderer process terminates in those
-  // states, the browser silently evicts the BFCached page, cancels
-  // prerendering, or completes frame deletion in the background; the user is
-  // not interacting with the document and never observes a crash.
-  if (!IsActive()) {
-    return;
-  }
-
-  const int exit_code = info.exit_code;
-  auto metrics = GetProcess()->GetCrashMemoryMetrics();
-
-  const bool is_oom =
-      (metrics && metrics->allocation_failed != 0) ||
-#if BUILDFLAG(IS_WIN)
-      static_cast<DWORD>(exit_code) == base::win::kOomExceptionCode ||
-      static_cast<DWORD>(exit_code) == base::win::kSandboxFatalMemoryExceeded ||
-#endif
-      exit_code ==
-          static_cast<int>(partition_alloc::kTerminateOnCommitFailureExitCode);
-
-  // All frames in the same renderer process share the main thread and V8
-  // isolate, so if one frame hangs, every frame in the process is blocked and
-  // killed together. A single `RenderProcessHost` can host multiple
-  // `RenderWidgetHostImpl`s (e.g. sibling cross-origin subframes from the same
-  // site, an A1 -> B -> A2 frame tree, or multiple tabs/popups sharing a
-  // process), and input ack or commit timeouts only mark the single targeted
-  // `RenderWidgetHostImpl` as unresponsive. Check whether any widget in the
-  // process is unresponsive so that all active frames in the hung process
-  // receive `reason: "unresponsive"`.
-  bool is_unresponsive =
-      exit_code == RESULT_CODE_HUNG ||
-      !GetProcess()->GetUnresponsiveDocumentJavascriptCallStack().empty();
-  if (!is_unresponsive) {
-    GetProcess()->ForEachRenderFrameHost(
-        [&is_unresponsive](RenderFrameHost* rfh) {
-          if (rfh->GetRenderWidgetHost() &&
-              rfh->GetRenderWidgetHost()->IsCurrentlyUnresponsive()) {
-            is_unresponsive = true;
-          }
-        });
-  }
-
-  // Check the termination status to see if a crash occurred (and potentially
-  // determine the |reason| for the crash). Note: |is_oom| takes precedence over
-  // |is_unresponsive| because a renderer exhausting memory often becomes
-  // unresponsive prior to termination.
-  std::string reason;
-  switch (info.status) {
-    case base::TERMINATION_STATUS_ABNORMAL_TERMINATION:
-    case base::TERMINATION_STATUS_PROCESS_CRASHED:
-#if BUILDFLAG(IS_WIN)
-    case base::TERMINATION_STATUS_INTEGRITY_FAILURE:
-#endif
-      if (is_oom) {
-        reason = "oom";
-      } else if (is_unresponsive) {
-        reason = "unresponsive";
-      }
-      break;
-    case base::TERMINATION_STATUS_PROCESS_WAS_KILLED:
-      if (is_oom) {
-        reason = "oom";
-      } else if (is_unresponsive) {
-        reason = "unresponsive";
-      } else if (exit_code == RESULT_CODE_KILLED_BAD_MESSAGE
-#if BUILDFLAG(IS_POSIX)
-                 || (WIFSIGNALED(exit_code) && WTERMSIG(exit_code) == SIGKILL)
-#endif
-      ) {
-        // On POSIX, bad-message kills, kernel OOM kills, and
-        // GetKnownDeadTerminationStatus() races terminate the process with
-        // SIGKILL (mapping to TERMINATION_STATUS_PROCESS_WAS_KILLED). Report
-        // these as generic crashes with no reason.
-      } else {
-        // A kill that is neither OOM, unresponsive, nor a forced SIGKILL /
-        // bad-message termination (such as a manual kill via the Task Manager,
-        // which sends SIGTERM on POSIX or RESULT_CODE_KILLED on Windows) is an
-        // intentional termination and should not be reported.
-        return;
-      }
-      break;
-    case base::TERMINATION_STATUS_OOM:
-    case base::TERMINATION_STATUS_EVICTED_FOR_MEMORY:
-      reason = "oom";
-      break;
-#if BUILDFLAG(IS_ANDROID)
-    case base::TERMINATION_STATUS_OOM_PROTECTED:
-      // On Android, child processes are spawned from the system Zygote rather
-      // than being direct children of the browser process, so waitpid() does
-      // not work and ChildProcessLauncherHelper::GetTerminationInfo() maps all
-      // foreground process terminations to TERMINATION_STATUS_OOM_PROTECTED
-      // (while background/waived processes—including routine OS memory
-      // evictions—receive TERMINATION_STATUS_NORMAL_TERMINATION and are not
-      // reported).
-      if (GetProcess()->FastShutdownStarted() ||
-          GetProcess()->IsDeletingSoon() || info.clean_exit) {
-        return;
-      }
-      if (is_oom) {
-        reason = "oom";
-      } else if (is_unresponsive) {
-        reason = "unresponsive";
-      } else if (info.was_killed_intentionally_by_browser ||
-                 GetProcess()->ShutdownRequested()) {
-        if (exit_code != RESULT_CODE_KILLED_BAD_MESSAGE) {
-          // An intentional browser-initiated shutdown or Task Manager kill
-          // should not be reported.
-          return;
-        }
-      }
-      break;
-#endif
-#if BUILDFLAG(IS_CHROMEOS)
-    case base::TERMINATION_STATUS_PROCESS_WAS_KILLED_BY_OOM:
-      // On ChromeOS, GetTerminationStatus() maps any SIGKILL to
-      // TERMINATION_STATUS_PROCESS_WAS_KILLED_BY_OOM, even when the process was
-      // killed by the browser (e.g. via TerminateInternal() for a bad IPC
-      // message, or via GetKnownDeadTerminationStatus() while reaping an
-      // unresponsive or shutting-down renderer). Check |is_oom|,
-      // |is_unresponsive|, and |exit_code| before attributing the kill to OOM.
-      if (is_oom) {
-        reason = "oom";
-      } else if (is_unresponsive) {
-        reason = "unresponsive";
-      } else if (exit_code == RESULT_CODE_KILLED_BAD_MESSAGE) {
-        // Report bad-message kills as generic crashes with no reason.
-      } else if (exit_code == RESULT_CODE_NORMAL_EXIT ||
-                 exit_code == RESULT_CODE_KILLED) {
-        // An intentional browser-initiated shutdown or Task Manager kill that
-        // was reaped with SIGKILL should not be reported.
-        return;
-      } else {
-        reason = "oom";
-      }
-      break;
-#endif
-    default:
-      // Other termination statuses do not indicate a crash.
-      return;
-  }
-
-  // Construct the crash report.
-  base::DictValue body;
-  if (base::FeatureList::IsEnabled(
-          blink::features::kCrashReportingAPIMoreContextData)) {
-    body.Set("is_top_level", IsOutermostMainFrame() ? true : false);
-    body.Set("visibility_state",
-             GetVisibilityState() == PageVisibilityState::kVisible ? "visible"
-                                                                   : "hidden");
-  }
-
-  // Read the key/value data from the document associated data shared memory
-  // buffer that the renderer may have written to; parse it as JSON, and add it
-  // to the crash report.
-  base::DictValue crash_report_api_body = ReadCrashReportAPIBody();
-  body.Set("crash_report_api", std::move(crash_report_api_body));
-
-  if (!reason.empty()) {
-    body.Set("reason", reason);
-  }
-
-  if (reason == "unresponsive" &&
-      base::FeatureList::IsEnabled(
-          blink::features::kDocumentPolicyIncludeJSCallStacksInCrashReports)) {
-    const std::string& unresponsive_document_javascript_call_stack =
-        GetProcess()->GetUnresponsiveDocumentJavascriptCallStack();
-    const blink::LocalFrameToken& unresponsive_document_token =
-        GetProcess()->GetUnresponsiveDocumentToken();
-
-    if (!unresponsive_document_javascript_call_stack.empty()) {
-      if (unresponsive_document_token == GetFrameToken()) {
-        body.Set("stack", unresponsive_document_javascript_call_stack);
-      } else {
-        body.Set("stack", "Unable to collect JS call stack.");
-      }
-    }
-  }
-
-  // Send the crash report to the Reporting API.
-  GetProcess()->GetStoragePartition()->GetNetworkContext()->QueueReport(
-      /*type=*/"crash", crash_reporting_group_, last_committed_url_,
-      GetReportingSource(), isolation_info_.network_anonymization_key(),
-      std::move(body));
-}
-
-base::DictValue RenderFrameHostImpl::ReadCrashReportAPIBody() {
-  base::DictValue crash_report_api_body;
-  if (!document_associated_data_->crash_report_storage_region().IsValid()) {
-    return crash_report_api_body;
-  }
-
-  // Create a writable mapping that we only read from; we cannot create a
-  // read-only mapping from an unsafe shared memory region, since the
-  // read-only mapping has no way to guarantee that the platform handle
-  // backing the unsafe region is truly no longer writable.
-  base::WritableSharedMemoryMapping mapping =
-      document_associated_data_->crash_report_storage_region().Map();
-
-  if (!mapping.IsValid() || mapping.size() < sizeof(uint32_t)) {
-    return crash_report_api_body;
-  }
-
-  base::SpanReader<const uint8_t> reader(
-      mapping.GetMemoryAsSpan<const uint8_t>());
-  // The first uint32_t-sized chunk of the memory tells us how large the
-  // *remaining* amount of data that we need to read is.
-  uint32_t data_size = 0;
-  reader.ReadU32NativeEndian(data_size);
-
-  // Only attempt to read the report data if the recorded size of the data
-  // fits inside the real size of the shared memory. Only a compromised
-  // renderer could set us up to fail this condition; see
-  // `CrashReportContext::set()`, which ensures that the writes of oversized
-  // reports are not attempted.
-  if (mapping.size() < sizeof(data_size) + data_size) {
-    return crash_report_api_body;
-  }
-
-  // Take a copy of the entire crash report API memory, to snapshot the data so
-  // that a malicious writer can't change it while it's being parsed. Note that
-  // a malicious writer could technically change the data that we're about to
-  // snapshot, after we've read `data_size`, but changing the contents or format
-  // of this data after we snapshot the body below shouldn't matter; the worst
-  // that can happen is the data is no longer valid JSON, and it gets omitted
-  // from the report.
-  std::string body_copy(data_size, '\0');
-  const bool read_success =
-      reader.ReadCopy(base::as_writable_bytes(base::span(body_copy)));
-  CHECK(read_success);
-  // We use `JSON_PARSE_RFC` here, because the writer uses
-  // `JSONValue::ToJSONString()` which outputs RFC-compliant JSON.
-  std::optional<base::Value> parsed_json = base::JSONReader::Read(
-      body_copy, base::JSONParserOptions::JSON_PARSE_RFC);
-
-  if (parsed_json && parsed_json->is_dict()) {
-    for (auto it : parsed_json->GetDict()) {
-      if (it.second.is_string()) {
-        crash_report_api_body.Set(it.first, it.second.GetString());
-      }
-    }
-  }
-
-  return crash_report_api_body;
 }
 
 void RenderFrameHostImpl::UpdateOrDisableCompositorMetricRecorder() const {
@@ -18570,7 +18377,6 @@ void RenderFrameHostImpl::AddServiceWorkerClient(
             kEnteredBackForwardCacheBeforeServiceWorkerHostAdded);
   }
   CHECK(!service_worker_clients_.contains(uuid));
-  last_committed_service_worker_client_ = service_worker_client;
   service_worker_clients_[uuid] = std::move(service_worker_client);
 }
 
@@ -18585,7 +18391,7 @@ void RenderFrameHostImpl::RemoveServiceWorkerClient(const std::string& uuid) {
 base::WeakPtr<ServiceWorkerClient>
 RenderFrameHostImpl::GetLastCommittedServiceWorkerClient() {
   CHECK_CURRENTLY_ON(BrowserThread::UI);
-  return last_committed_service_worker_client_;
+  return document_associated_data_->service_worker_client();
 }
 
 bool RenderFrameHostImpl::MaybeInterceptCommitCallback(
@@ -19723,8 +19529,7 @@ bool RenderFrameHostImpl::IsDOMContentLoaded() {
 
 RenderFrameHost::ScriptToolsReadyState
 RenderFrameHostImpl::GetScriptToolsReadyState() {
-  if (!base::FeatureList::IsEnabled(
-          blink::features::kWebMCPWaitForToolsUntil)) {
+  if (!base::FeatureList::IsEnabled(blink::features::kWebMCP)) {
     return ScriptToolsReadyState::kReady;
   }
   if (!IsRenderFrameLive()) {
@@ -19733,7 +19538,7 @@ RenderFrameHostImpl::GetScriptToolsReadyState() {
   if (!IsDOMContentLoaded()) {
     return ScriptToolsReadyState::kLoading;
   }
-  auto* user_data = ModelContextUserData::GetForCurrentDocument(this);
+  auto* user_data = ScriptToolDocumentUserData::GetForCurrentDocument(this);
   if (user_data && user_data->script_tools_waiting()) {
     return ScriptToolsReadyState::kWaiting;
   }
@@ -19994,9 +19799,13 @@ void RenderFrameHostImpl::OnWebAuthSecurityChecksCompleted(
 #endif
 
 void RenderFrameHostImpl::CleanUpMediaStreams() {
+  base::WeakPtr<RenderFrameHostImpl> weak_self = GetWeakPtr();
   for (int i = 0; i < static_cast<int>(MediaStreamType::kCount); ++i) {
     while (media_stream_counts_[i] != 0) {
       OnMediaStreamRemoved(static_cast<MediaStreamType>(i));
+      if (!weak_self) {
+        return;
+      }
     }
   }
 }
@@ -20613,15 +20422,10 @@ void RenderFrameHostImpl::SetEmbeddingToken(
   // Finally, since the AXTreeID changed, we have to ensure the
   // BrowserAccessibilityManager gets a new tree as well.
   if (browser_accessibility_manager_) {
-    browser_accessibility_manager_->DetachFromParentManager();
-    browser_accessibility_manager_.reset();
+    ResetBrowserAccessibilityManager();
     // Clear the node id mapping on account of having a new tree.
     ax_unique_ids_.clear();
   }
-}
-
-bool RenderFrameHostImpl::DocumentUsedWebOTP() {
-  return document_used_web_otp_;
 }
 
 void RenderFrameHostImpl::SetFrameTreeNode(FrameTreeNode& frame_tree_node) {

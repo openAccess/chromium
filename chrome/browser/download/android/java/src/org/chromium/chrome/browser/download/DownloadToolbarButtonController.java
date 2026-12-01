@@ -19,6 +19,7 @@ import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.download.DownloadToolbarButtonMetrics.ButtonState;
 import org.chromium.chrome.browser.download.DownloadToolbarButtonState.IconState;
 import org.chromium.chrome.browser.tabmodel.IncognitoStateProvider;
 import org.chromium.chrome.browser.tabmodel.IncognitoStateProvider.IncognitoStateObserver;
@@ -38,10 +39,12 @@ import java.util.concurrent.TimeUnit;
  * in {@code chrome/browser/download/bubble/} as the behavioural reference.
  *
  * <p>The button is shown while any trackable item is active (in progress, pending or paused). Once
- * the last active item reaches a terminal state it stays visible for {@link #AUTO_HIDE_DELAY_MS}
- * within the current session, then hides. If every tracked item is removed before then, it hides
- * immediately. After a download completes the icon is drawn in the active colour for {@link
- * #ACTIVE_AFTER_COMPLETE_MS}, or until the user acts on the button via {@link #markActioned()}.
+ * the last active item completes or is interrupted it stays visible for {@link #AUTO_HIDE_DELAY_MS}
+ * within the current session, then hides; cancelled and failed items, which the download UI doesn't
+ * list ({@link DownloadStateModel#isListedWhenEnded}), don't keep it. If every tracked item is
+ * removed or stops being listed before then, it hides immediately. After a download completes the
+ * icon is drawn in the active colour for {@link #ACTIVE_AFTER_COMPLETE_MS}, or until the user acts
+ * on the button via {@link #markActioned()}.
  *
  * <p>Items are tracked regardless of profile, but the published state only reflects those the
  * window may surface ({@link DownloadStateModel#isVisibleInWindow}), so e.g. an incognito download
@@ -70,9 +73,9 @@ public class DownloadToolbarButtonController implements DownloadStateModel.Obser
             ObservableSuppliers.createNonNull(DownloadToolbarButtonState.HIDDEN);
 
     /**
-     * Items that ended during this session and have not been removed since, with their last
+     * Listed items that ended during this session and have not been removed since, with their last
      * reported data (which says which profile they belong to). While nothing is active these are
-     * what the lingering button surfaces; once all are removed it hides.
+     * what the lingering button surfaces; once all are gone it hides.
      */
     private final Map<ContentId, OfflineItem> mEndedItems = new HashMap<>();
 
@@ -96,6 +99,13 @@ public class DownloadToolbarButtonController implements DownloadStateModel.Obser
     private boolean mIsIncognitoSelected;
 
     /**
+     * Whether {@link DownloadToolbarButtonMetrics#recordShown()} has fired for the current show
+     * cycle; reset when the button hides (other than on a tab-mode switch) or when no active or
+     * lingering ended items remain.
+     */
+    private boolean mHasRecordedShown;
+
+    /**
      * Creates a controller deriving the button state from {@code model}.
      *
      * @param model The model to observe for download state changes. Must outlive this controller.
@@ -117,6 +127,26 @@ public class DownloadToolbarButtonController implements DownloadStateModel.Obser
     /** Returns a supplier of the state the download toolbar button should currently display. */
     public NonNullObservableSupplier<DownloadToolbarButtonState> getStateSupplier() {
         return mStateSupplier;
+    }
+
+    /** Records that the user clicked the toolbar button in its current state. */
+    public void recordButtonClicked() {
+        if (mDestroyChecker.isDestroyed()) {
+            return;
+        }
+        DownloadToolbarButtonState state = mStateSupplier.get();
+        if (!state.shouldShow) {
+            return;
+        }
+        @ButtonState int buttonState;
+        if (state.iconState == IconState.PROGRESS) {
+            buttonState = ButtonState.IN_PROGRESS;
+        } else if (state.isActive) {
+            buttonState = ButtonState.COMPLETE_ACTIVE;
+        } else {
+            buttonState = ButtonState.COMPLETE_INACTIVE;
+        }
+        DownloadToolbarButtonMetrics.recordClicked(buttonState);
     }
 
     /**
@@ -158,25 +188,29 @@ public class DownloadToolbarButtonController implements DownloadStateModel.Obser
         ContentId id = assumeNonNull(item.id); // The model only reports trackable items.
         if (DownloadStateModel.isActive(item)) {
             // A resumed or retried item is active again rather than ended.
-            mEndedItems.remove(id);
-            if (mUnactionedCompletions.remove(id) && mUnactionedCompletions.isEmpty()) {
-                mHandler.removeCallbacks(mInactiveRunnable);
-            }
+            removeEndedItem(id);
             publishState();
             return;
         }
 
+        boolean wasActive = previous != null && DownloadStateModel.isActive(previous);
+        if (!DownloadStateModel.isListedWhenEnded(item)) {
+            // Cancelled or failed: nothing lists it, so it doesn't keep the button visible, e.g.
+            // an interrupted download cancelled from the Downloads page.
+            if (removeEndedItem(id) || wasActive) {
+                publishState();
+            }
+            return;
+        }
         // Only items observed active this session count as ended here; terminal updates for
         // anything else (e.g. a pre-existing download being opened) are not tracked.
-        boolean wasActive = previous != null && DownloadStateModel.isActive(previous);
         if (!wasActive) {
             return;
         }
         mEndedItems.put(id, item);
         if (item.state == OfflineItemState.COMPLETE) {
-            // Only a successful completion draws the icon in the active colour for a while. The
-            // other terminal states (CANCELLED, FAILED, INTERRUPTED) still keep the button visible
-            // via mEndedItems but do not call attention to themselves.
+            // Only a successful completion draws the icon in the active colour for a while. An
+            // interrupted download keeps the button visible but doesn't call attention to itself.
             mUnactionedCompletions.add(id);
             mHandler.removeCallbacks(mInactiveRunnable);
             mHandler.postDelayed(mInactiveRunnable, ACTIVE_AFTER_COMPLETE_MS);
@@ -187,14 +221,22 @@ public class DownloadToolbarButtonController implements DownloadStateModel.Obser
     @Override
     public void onItemRemoved(ContentId id, @Nullable OfflineItem previous) {
         boolean wasActive = previous != null && DownloadStateModel.isActive(previous);
-        boolean wasEnded = mEndedItems.remove(id) != null;
-        if (mUnactionedCompletions.remove(id) && mUnactionedCompletions.isEmpty()) {
-            mHandler.removeCallbacks(mInactiveRunnable);
-        }
+        boolean wasEnded = removeEndedItem(id);
         if (!wasActive && !wasEnded) {
             return;
         }
         publishState();
+    }
+
+    /**
+     * Removes {@code id} from the ended items, and from the un-actioned completions (a subset of
+     * them). Returns whether it was an ended item.
+     */
+    private boolean removeEndedItem(ContentId id) {
+        if (mUnactionedCompletions.remove(id) && mUnactionedCompletions.isEmpty()) {
+            mHandler.removeCallbacks(mInactiveRunnable);
+        }
+        return mEndedItems.remove(id) != null;
     }
 
     /**
@@ -204,7 +246,7 @@ public class DownloadToolbarButtonController implements DownloadStateModel.Obser
     private void onIncognitoStateChanged(boolean isIncognitoSelected) {
         if (mIsIncognitoSelected == isIncognitoSelected) return;
         mIsIncognitoSelected = isIncognitoSelected;
-        publishState();
+        publishState(/* isTabModeSwitch= */ true);
     }
 
     private void scheduleAutoHide() {
@@ -248,6 +290,10 @@ public class DownloadToolbarButtonController implements DownloadStateModel.Obser
         publishState();
     }
 
+    private void publishState() {
+        publishState(/* isTabModeSwitch= */ false);
+    }
+
     /**
      * Recomputes the button state, notifies observers if it changed and keeps the auto-hide timer
      * in step with it: it runs while the button lingers after the window's last active download
@@ -255,14 +301,28 @@ public class DownloadToolbarButtonController implements DownloadStateModel.Obser
      * active download shows again or nothing is left to show. Deriving it from the published state,
      * rather than from the model's active items, makes it follow the items this window surfaces,
      * including across switches between regular and incognito tabs.
+     *
+     * @param isTabModeSwitch Whether this publish is due to switching between regular and incognito
+     *     tabs; a hide caused by that switch does not end the Shown metric cycle.
      */
-    private void publishState() {
+    private void publishState(boolean isTabModeSwitch) {
         // The model may outlive this controller, so a destroyed controller publishes HIDDEN
         // rather than deriving a state from the model's items.
         DownloadToolbarButtonState state =
                 mDestroyChecker.isDestroyed() ? DownloadToolbarButtonState.HIDDEN : computeState();
+        boolean wasShowing = mStateSupplier.get().shouldShow;
         if (!state.equals(mStateSupplier.get())) {
             mStateSupplier.set(state);
+        }
+        if (state.shouldShow) {
+            if (!mHasRecordedShown) {
+                mHasRecordedShown = true;
+                DownloadToolbarButtonMetrics.recordShown();
+            }
+        } else if ((wasShowing && !isTabModeSwitch) || !hasAnyItemThisWindowCanShow()) {
+            // A real hide ends the cycle; updates while already hidden (e.g. progress ticks after
+            // switching away from incognito) end it only once no items remain for either tab mode.
+            mHasRecordedShown = false;
         }
         boolean lingering = state.shouldShow && state.iconState == IconState.COMPLETE;
         if (!lingering) {
@@ -271,6 +331,21 @@ public class DownloadToolbarButtonController implements DownloadStateModel.Obser
             // Removing one of several ended items keeps lingering without extending the window.
             scheduleAutoHide();
         }
+    }
+
+    /** Whether any active or lingering ended item could be surfaced in regular or incognito. */
+    private boolean hasAnyItemThisWindowCanShow() {
+        for (OfflineItem item : mModel.getActiveItems()) {
+            if (DownloadStateModel.isVisibleInWindow(item, /* isIncognitoSelected= */ true)) {
+                return true;
+            }
+        }
+        for (OfflineItem item : mEndedItems.values()) {
+            if (DownloadStateModel.isVisibleInWindow(item, /* isIncognitoSelected= */ true)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

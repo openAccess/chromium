@@ -10,6 +10,7 @@
 #include <utility>
 #include <variant>
 
+#include "base/check_op.h"
 #include "base/functional/bind.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
@@ -55,23 +56,6 @@ std::string FormatAge(const std::optional<double>& t, double now) {
 
 std::string NoResponseKey(int turn_index) {
   return base::StrCat({"no_response:", base::NumberToString(turn_index)});
-}
-
-// Appends `more` to `text`, keeping `text` within `max_length` bytes. Once the
-// limit is reached, an ellipsis is added and later text is dropped.
-void AppendTruncated(std::string& text,
-                     std::string_view more,
-                     size_t max_length) {
-  const size_t limit = max_length - kEllipsis.size();
-  if (text.size() >= limit) {
-    return;
-  }
-  if (text.size() + more.size() <= limit) {
-    text.append(more);
-    return;
-  }
-  text.append(base::TruncateUTF8ToByteSize(more, limit - text.size()));
-  text.append(kEllipsis);
 }
 
 }  // namespace
@@ -123,6 +107,19 @@ void TtcDebugSession::TruncateInPlace(std::string& text, size_t max_length) {
   if (text.size() > max_length) {
     text = Truncate(text, max_length);
   }
+}
+
+bool TtcDebugSession::TextBudget::Take(size_t bytes) {
+  if (bytes > capacity_ - used_) {
+    return false;
+  }
+  used_ += bytes;
+  return true;
+}
+
+void TtcDebugSession::TextBudget::Release(size_t bytes) {
+  CHECK_LE(bytes, used_);
+  used_ -= bytes;
 }
 
 // static
@@ -242,11 +239,32 @@ void TtcDebugSession::End() {
   if (ended_) {
     return;
   }
-  AddEvent(EventKind::kSessionEnded);
   Turn* turn = OpenTurn();
   CloseOpenTurn(turn && turn->first_audio_ms ? TurnStatus::kOk
                                              : TurnStatus::kNoAudio);
+  // Tool calls cut off by the end of the session would otherwise look like
+  // they're still running.
+  for (ToolCall& tool_call : tool_calls_) {
+    const bool in_flight = tool_call.status == ToolStatus::kPending ||
+                           tool_call.status == ToolStatus::kRunning;
+    const bool checking = tool_call.effect == ToolEffect::kChecking;
+    if (in_flight) {
+      tool_call.status = ToolStatus::kInterrupted;
+    }
+    if (checking) {
+      tool_call.effect = ToolEffect::kNotChecked;
+      SetToolCallText(tool_call, tool_call.effect_detail,
+                      "The session ended before the effect was seen.");
+    }
+    if (in_flight || checking) {
+      MarkToolCallChanged(tool_call);
+    }
+  }
+  // Last, so that it stays the last event: closing the turn and the tool calls
+  // can add events, e.g. when the effect note spends a text budget.
+  AddEvent(EventKind::kSessionEnded);
   ended_ = true;
+  ended_ms_ = NowMs();
   watchdog_.Stop();
   detector_timer_.Stop();
   journal_ = nullptr;
@@ -347,6 +365,35 @@ void TtcDebugSession::CloseOpenTurn(TurnStatus status) {
                                                       turn->speech_end_ms)
                                      .c_str()
                                : "none"));
+}
+
+void TtcDebugSession::AppendTranscript(Turn& turn,
+                                       std::string& transcript,
+                                       std::string_view text) {
+  if (turn.text_dropped) {
+    return;
+  }
+  // The transcript stays within kMaxTranscriptLength, with an ellipsis once
+  // that is reached. The budget is checked before the transcript grows, so
+  // text that doesn't fit allocates nothing.
+  const size_t limit = kMaxTranscriptLength - kEllipsis.size();
+  if (transcript.size() >= limit) {
+    return;
+  }
+  const bool fits_turn = text.size() <= limit - transcript.size();
+  const std::string_view piece =
+      fits_turn ? text
+                : base::TruncateUTF8ToByteSize(text, limit - transcript.size());
+  const size_t added = piece.size() + (fits_turn ? 0 : kEllipsis.size());
+  if (!transcript_text_.Take(added)) {
+    turn.text_dropped = true;
+    DropItem("transcripts");
+    return;
+  }
+  transcript.append(piece);
+  if (!fits_turn) {
+    transcript.append(kEllipsis);
+  }
 }
 
 void TtcDebugSession::MarkTurnChanged(const Turn& turn) {
@@ -495,6 +542,15 @@ void TtcDebugSession::OnMicLevel(float rms) {
     }
     ArmWatchdog();
   }
+}
+
+void TtcDebugSession::OnOutputVolume(bool muted, std::optional<float> level) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (ended_) {
+    return;
+  }
+  output_muted_ = muted;
+  output_level_ = level;
 }
 
 void TtcDebugSession::OnClientFrame(const ClientFrame& frame) {
@@ -656,12 +712,10 @@ void TtcDebugSession::HandleFrame(const Transcript& transcript) {
     if (!turn->first_transcript_ms) {
       turn->first_transcript_ms = now;
     }
-    AppendTruncated(turn->input_transcript, transcript.text,
-                    kMaxTranscriptLength);
+    AppendTranscript(*turn, turn->input_transcript, transcript.text);
     MarkTurnChanged(*turn);
   } else if (Turn* turn = OpenTurn()) {
-    AppendTruncated(turn->output_transcript, transcript.text,
-                    kMaxTranscriptLength);
+    AppendTranscript(*turn, turn->output_transcript, transcript.text);
     MarkTurnChanged(*turn);
   }
 }
@@ -699,7 +753,7 @@ void TtcDebugSession::HandleFrame(const DebugSink::ToolCall& frame) {
   if (!tool_call) {
     return;
   }
-  tool_call->arguments_json = Truncate(frame.arguments_json);
+  SetToolCallText(*tool_call, tool_call->arguments_json, frame.arguments_json);
   AddEvent(EventKind::kToolStart, static_cast<float>(tool_call->id),
            base::StrCat({tool_call->name, " ", tool_call->arguments_json}));
   MarkToolCallChanged(*tool_call);
@@ -811,7 +865,9 @@ void TtcDebugSession::OnError(std::string_view error) {
 TtcDebugSession::Snapshot TtcDebugSession::GetSnapshot() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   Snapshot snapshot;
-  snapshot.now_ms = NowMs();
+  // An ended session's time stops at its end, so that it keeps showing how
+  // long it lasted.
+  snapshot.now_ms = ended_ms_.value_or(NowMs());
   snapshot.ended = ended_;
   snapshot.transport_connected = transport_connected_;
   snapshot.server_session_id = server_session_id_;
@@ -829,6 +885,8 @@ TtcDebugSession::Snapshot TtcDebugSession::GetSnapshot() const {
   snapshot.audio_cap_bytes = recorder_.cap_bytes();
   snapshot.audio_cap_reached = recorder_.cap_reached();
   snapshot.dropped_items = dropped_items_;
+  snapshot.frequent_events_truncated = frequent_events_truncated_;
+  snapshot.events_truncated = events_truncated_;
   for (const Issue& issue : issues_) {
     if (issue.resolved) {
       continue;
@@ -943,13 +1001,16 @@ void TtcDebugSession::ComputeStages(Snapshot& snapshot) const {
     if (Within(last_render_error_ms_, now, kErrorWindow)) {
       health = Health::kError;
       base::StrAppend(&detail, {", render error"});
-    } else if (Within(last_playback_ms_, now, kActivityWindow)) {
-      health = Health::kOk;
     } else if (live && HasUnplayedAudio() &&
                now - *last_audio_received_ms_ >
                    kPlaybackStallTimeout.InMillisecondsF()) {
       health = Health::kWarning;
       base::StrAppend(&detail, {", audio received but not played"});
+    } else if (output_muted_) {
+      health = Health::kWarning;
+      base::StrAppend(&detail, {", muted"});
+    } else if (Within(last_playback_ms_, now, kActivityWindow)) {
+      health = Health::kOk;
     }
     set(Stage::kSpeaker, health, std::move(detail));
   }
@@ -1032,6 +1093,7 @@ base::DictValue TtcDebugSession::ToValue() const {
     }
     t.Set("input_transcript", turn.input_transcript);
     t.Set("output_transcript", turn.output_transcript);
+    t.Set("text_dropped", turn.text_dropped);
     turns.Append(std::move(t));
   }
   dict.Set("turns", std::move(turns));

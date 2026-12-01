@@ -1,10 +1,10 @@
 Name: Brotli
 URL: https://github.com/google/brotli
-Version: d89c4b1c52e25ddafe047bc78bbee5c1e24b1809
-Revision: d89c4b1c52e25ddafe047bc78bbee5c1e24b1809
+Version: N/A
+Revision: 717514a67b3f8abf53365d4471a102a60fff8ef5
 Update Mechanism: Manual
 License: MIT
-License File: LICENSE
+License File: src/LICENSE
 Security Critical: yes
 Shipped: yes
 CPEPrefix: cpe:/a:google:brotli
@@ -23,7 +23,7 @@ decompresses roughly 1.6-2.0x slower than zlib.
 
 Local Modifications:
 - This only includes the contents of c/ directory, the README.md and the LICENSE
-  files.
-- Auxiliary fuzzer runners removed from fuzz/
-- common/dictionary.bin*: Removed.
+  files, under src/.
+- Auxiliary fuzzer runners removed from src/c/fuzz/
+- src/c/common/dictionary.bin*: Removed.
 - BUILD.gn: Added.

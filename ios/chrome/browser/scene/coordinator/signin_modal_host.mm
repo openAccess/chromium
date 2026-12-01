@@ -17,9 +17,11 @@
 #import "base/strings/sys_string_conversions.h"
 #import "base/time/time.h"
 #import "base/types/expected.h"
+#import "components/signin/public/base/signin_metrics.h"
 #import "ios/chrome/browser/authentication/ui_bundled/change_profile/change_profile_load_url.h"
 #import "ios/chrome/browser/authentication/ui_bundled/continuation.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_constants.h"
+#import "ios/chrome/browser/authentication/ui_bundled/signin/signin_context_style.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_coordinator.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_utils.h"
 #import "ios/chrome/browser/policy/model/policy_watcher_browser_agent.h"
@@ -34,6 +36,7 @@
 #import "ios/chrome/browser/shared/public/commands/show_signin_command.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
+#import "ios/chrome/browser/signin/model/system_identity.h"
 #import "ios/chrome/browser/url_loading/model/url_loading_browser_agent.h"
 #import "ios/chrome/browser/url_loading/model/url_loading_params.h"
 #import "url/gurl.h"
@@ -152,19 +155,25 @@ void RecordIfNeededSigninFullscreenPromoEvent(
 }
 
 - (void)showWebSigninPromoFromViewController:(UIViewController*)viewController
-                                         URL:(const GURL&)URL {
+                                         URL:(const GURL&)URL
+                              prefilledEmail:(NSString*)prefilledEmail {
   // Do not display the web sign-in promo if there is any UI on the screen.
   if (viewController.presentedViewController ||
       ![self.delegate
           isTabAvailableToPresentViewControllerForSigninModalHost:self]) {
     return;
   }
+  // TODO(crbug.com/579498250): Check whether `ShouldPresentWebSignin()`
+  // should ignore `kDefaultWebSignInDismissalCount` when `prefilledEmail` is
+  // non-empty.
   if (!signin::ShouldPresentWebSignin(_regularBrowser->GetProfile())) {
     return;
   }
   [self stopSigninCoordinatorWithCompletionAnimated:NO];
   _signinCoordinator =
-      [self webSigninCoordinatorWithBaseViewController:viewController URL:URL];
+      [self webSigninCoordinatorWithBaseViewController:viewController
+                                                   URL:URL
+                                        prefilledEmail:prefilledEmail];
   base::WeakPtr<Browser> regularBrowser = _regularBrowser->AsWeakPtr();
   // Copy the URL so it can be safely captured in the block.
   GURL copiedURL = URL;
@@ -193,6 +202,48 @@ void RecordIfNeededSigninFullscreenPromoEvent(
                                                     SigninContextStyle::kDefault
                            changeProfileContinuationProvider:
                                DoNothingContinuationProvider()];
+  [self startSigninCoordinatorWithCompletion:dismissalCompletion];
+}
+
+- (void)showAccountSwitchingPromoWithIdentity:(id<SystemIdentity>)identity
+                                   completion:
+                                       (SigninCoordinatorCompletionCallback)
+                                           dismissalCompletion {
+  CHECK(identity);
+  UIViewController* baseViewController = [self activeViewController];
+  const signin_metrics::AccessPoint accessPoint =
+      signin_metrics::AccessPoint::kAccountSwitchingPromo;
+  if (![self canPresentSigninCoordinatorOrCompletion:dismissalCompletion
+                                  baseViewController:baseViewController
+                                         accessPoint:accessPoint]) {
+    return;
+  }
+  AuthenticationService* authenticationService =
+      AuthenticationServiceFactory::GetForProfile(
+          _regularBrowser->GetProfile());
+  if (!authenticationService->SigninEnabled()) {
+    // `SigninCoordinator`'s initializer requires sign-in to be enabled.
+    if (dismissalCompletion) {
+      dismissalCompletion(nil,
+                          base::unexpected(SigninCoordinatorResultDisabled));
+    }
+    return;
+  }
+  if (_regularBrowser->GetSceneState().isUIBlocked) {
+    // `SigninCoordinator`'s initializer acquires a `ScopedUIBlocker`, which
+    // hits a `CHECK()` if another scene is already showing a blocking UI.
+    if (dismissalCompletion) {
+      dismissalCompletion(nil,
+                          base::unexpected(SigninCoordinatorResultInterrupted));
+    }
+    return;
+  }
+  [self stopSigninCoordinatorWithCompletionAnimated:NO];
+  _signinCoordinator = [SigninCoordinator
+      accountSwitchingPromoCoordinatorWithBaseViewController:baseViewController
+                                                     browser:_regularBrowser
+                                                                 .get()
+                                         preselectedIdentity:identity];
   [self startSigninCoordinatorWithCompletion:dismissalCompletion];
 }
 
@@ -254,11 +305,13 @@ void RecordIfNeededSigninFullscreenPromoEvent(
 }
 
 // Returns the consistency promo `SigninCoordinator` for the web sign-in, which
-// opens `URL` in the new profile if the user switches profile.
-- (SigninCoordinator*)webSigninCoordinatorWithBaseViewController:
-                          (UIViewController*)baseViewController
-                                                             URL:(const GURL&)
-                                                                     URL {
+// opens `URL` in the new profile if the user switches profile, and
+// pre-selects the account matching `prefilledEmail` if any.
+- (SigninCoordinator*)
+    webSigninCoordinatorWithBaseViewController:
+        (UIViewController*)baseViewController
+                                           URL:(const GURL&)URL
+                                prefilledEmail:(NSString*)prefilledEmail {
   Browser* currentBrowser =
       _regularBrowser->GetSceneState().browserProviderInterface.currentBrowser;
   id<BrowserCoordinatorCommands> browserCoordinatorHandler = HandlerForProtocol(
@@ -278,6 +331,7 @@ void RecordIfNeededSigninFullscreenPromoEvent(
                                                   accessPoint:signin_metrics::
                                                                   AccessPoint::
                                                                       kWebSignin
+                                               prefilledEmail:prefilledEmail
                                          confirmChangeProfile:nil
                                          prepareChangeProfile:
                                              prepareChangeProfile

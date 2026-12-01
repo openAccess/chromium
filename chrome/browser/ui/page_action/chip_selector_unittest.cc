@@ -165,8 +165,7 @@ TEST_F(DefaultChipSelectorTest,
   selector->RequestAnchoredMessageShow(0, AnchoredMessageConfig{});
 
   selector->RequestAnchoredMessageShow(
-      1, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kUserInteraction});
+      1, AnchoredMessageConfig(PageActionPriorityCategory::kUserInteraction));
   EXPECT_THAT(
       calls, ElementsAre(Pair("show_anchored_message", 0),
                          Pair("hide_anchored_message", 0), Pair("show_chip", 0),
@@ -176,7 +175,7 @@ TEST_F(DefaultChipSelectorTest,
 TEST_F(DefaultChipSelectorTest, UserInteractionAnchoredMessageReplacesChip) {
   selector->RequestChipShow(0, {});
   selector->RequestAnchoredMessageShow(
-      0, {.priority = PageActionPriorityCategory::kUserInteraction});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kUserInteraction));
   EXPECT_THAT(calls, ElementsAre(Pair("show_chip", 0), Pair("hide_chip", 0),
                                  Pair("show_anchored_message", 0)));
 }
@@ -188,8 +187,7 @@ TEST_F(DefaultChipSelectorTest,
   calls.clear();
 
   selector->RequestAnchoredMessageShow(
-      2, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kUserInteraction});
+      2, AnchoredMessageConfig(PageActionPriorityCategory::kUserInteraction));
   EXPECT_THAT(
       calls, ElementsAre(Pair("hide_anchored_message", 0), Pair("show_chip", 0),
                          Pair("show_anchored_message", 2)));
@@ -267,6 +265,9 @@ class PriorityChipSelectorTest : public testing::Test {
 
   void HideAnchoredMessageCallback(actions::ActionId page_action_id) {
     calls.emplace_back("hide_anchored_message", page_action_id);
+    if (!on_anchored_message_hide_.is_null()) {
+      on_anchored_message_hide_.Run(page_action_id);
+    }
   }
 
   std::set<actions::ActionId> suppressed_actions_;
@@ -274,6 +275,7 @@ class PriorityChipSelectorTest : public testing::Test {
   std::vector<std::pair<std::string, actions::ActionId>> calls;
   base::RepeatingCallback<void(actions::ActionId)> on_chip_show_;
   base::RepeatingCallback<void(actions::ActionId)> on_chip_hide_;
+  base::RepeatingCallback<void(actions::ActionId)> on_anchored_message_hide_;
 };
 
 TEST_F(PriorityChipSelectorTest, ShowSingleChip) {
@@ -412,6 +414,225 @@ TEST_F(PriorityChipSelectorTest, ReevalSuppressionReentry2) {
                                  Pair("hide_chip", 1)));
 }
 
+TEST_F(PriorityChipSelectorTest, HideAllActiveReentryErasesActiveChip) {
+  selector->RequestChipShow(
+      0, SuggestionChipConfig{.priority =
+                                  PageActionPriorityCategory::kQuietUtility});
+  calls.clear();
+
+  // Re-enter via ReevaluateAfterSuppressionChange() while HideAllActive() is
+  // iterating active chips. Previously this invalidated the `active_chips_`
+  // iterator when HideChip(0) erased chip 0.
+  on_chip_hide_ = base::BindLambdaForTesting([&](actions::ActionId id) {
+    if (id == 0) {
+      suppressed_actions_.insert(0);
+      selector->ReevaluateAfterSuppressionChange();
+      selector->RequestChipHide(0);
+    }
+  });
+
+  selector->RequestChipShow(
+      1, SuggestionChipConfig{
+             .priority = PageActionPriorityCategory::kProactiveSuggestion});
+
+  EXPECT_THAT(calls, ElementsAre(Pair("hide_chip", 0), Pair("show_chip", 1)));
+}
+
+TEST_F(PriorityChipSelectorTest, HideAllActiveReentryShowsHigherPriorityChip) {
+  selector->RequestChipShow(
+      0, SuggestionChipConfig{.priority =
+                                  PageActionPriorityCategory::kQuietUtility});
+  calls.clear();
+
+  // Re-entrantly show a higher-priority chip while HideAllActive() is running
+  // for a lower-priority preemption request.
+  on_chip_hide_ = base::BindLambdaForTesting([&](actions::ActionId id) {
+    if (id == 0) {
+      selector->RequestChipShow(
+          2, SuggestionChipConfig{
+                 .priority =
+                     PageActionPriorityCategory::kSecurityTrustAndPermissions});
+    }
+  });
+
+  selector->RequestChipShow(
+      1, SuggestionChipConfig{
+             .priority = PageActionPriorityCategory::kProactiveSuggestion});
+
+  EXPECT_THAT(calls, ElementsAre(Pair("hide_chip", 0), Pair("show_chip", 2)));
+}
+
+TEST_F(PriorityChipSelectorTest,
+       HideAllActiveReentryShowsSamePriorityNonSecurityChip) {
+  selector->RequestChipShow(
+      0, SuggestionChipConfig{.priority =
+                                  PageActionPriorityCategory::kQuietUtility});
+  calls.clear();
+
+  // Re-entrantly show a same-priority non-security chip while HideAllActive()
+  // is running. Both chips must not show at once.
+  on_chip_hide_ = base::BindLambdaForTesting([&](actions::ActionId id) {
+    if (id == 0) {
+      selector->RequestChipShow(
+          2, SuggestionChipConfig{
+                 .priority = PageActionPriorityCategory::kProactiveSuggestion});
+    }
+  });
+
+  selector->RequestChipShow(
+      1, SuggestionChipConfig{
+             .priority = PageActionPriorityCategory::kProactiveSuggestion});
+
+  EXPECT_THAT(calls, ElementsAre(Pair("hide_chip", 0), Pair("show_chip", 2)));
+}
+
+TEST_F(PriorityChipSelectorTest,
+       HideAllActiveReentryShowsLowerPriorityChipDuringSecurityRequest) {
+  selector->RequestChipShow(
+      0, SuggestionChipConfig{.priority =
+                                  PageActionPriorityCategory::kQuietUtility});
+  calls.clear();
+
+  // Re-entrantly show a lower-priority chip while HideAllActive() is running
+  // for a security chip request. The lower-priority chip must be hidden before
+  // showing the security chip, and active_priority_ must be updated to
+  // security.
+  on_chip_hide_ = base::BindLambdaForTesting([&](actions::ActionId id) {
+    if (id == 0) {
+      selector->RequestChipShow(
+          2, SuggestionChipConfig{
+                 .priority = PageActionPriorityCategory::kProactiveSuggestion});
+    }
+  });
+
+  selector->RequestChipShow(
+      1, SuggestionChipConfig{
+             .priority =
+                 PageActionPriorityCategory::kSecurityTrustAndPermissions});
+
+  EXPECT_THAT(calls, ElementsAre(Pair("hide_chip", 0), Pair("show_chip", 2),
+                                 Pair("hide_chip", 2), Pair("show_chip", 1)));
+
+  // Verify active_priority_ is kSecurityTrustAndPermissions (not stuck at
+  // kProactiveSuggestion) by checking that kStrategicPromotion is ignored.
+  calls.clear();
+  selector->RequestChipShow(
+      3, SuggestionChipConfig{
+             .priority = PageActionPriorityCategory::kStrategicPromotion});
+  EXPECT_THAT(calls, IsEmpty());
+}
+
+TEST_F(PriorityChipSelectorTest, HideAllActiveReentryCancelsRequestingChip) {
+  selector->RequestChipShow(
+      0, SuggestionChipConfig{.priority =
+                                  PageActionPriorityCategory::kQuietUtility});
+  calls.clear();
+
+  // If hiding chip 0 cancels the incoming chip 1 request re-entrantly, chip 1
+  // must not be shown after HideAllActive() returns.
+  on_chip_hide_ = base::BindLambdaForTesting([&](actions::ActionId id) {
+    if (id == 0) {
+      selector->RequestChipHide(1);
+    }
+  });
+
+  selector->RequestChipShow(
+      1, SuggestionChipConfig{
+             .priority = PageActionPriorityCategory::kProactiveSuggestion});
+
+  EXPECT_THAT(calls, ElementsAre(Pair("hide_chip", 0)));
+}
+
+TEST_F(PriorityChipSelectorTest, ShowChipReentryHidesChipResetsPriority) {
+  on_chip_show_ = base::BindLambdaForTesting([&](actions::ActionId id) {
+    if (id == 0) {
+      selector->RequestChipHide(0);
+    }
+  });
+
+  selector->RequestChipShow(
+      0, SuggestionChipConfig{
+             .priority = PageActionPriorityCategory::kProactiveSuggestion});
+  on_chip_show_.Reset();
+  calls.clear();
+
+  // Because chip 0 was hidden re-entrantly during ShowChip(), active_priority_
+  // must be cleared so a lower-priority chip can now show.
+  selector->RequestChipShow(
+      1, SuggestionChipConfig{.priority =
+                                  PageActionPriorityCategory::kQuietUtility});
+
+  EXPECT_THAT(calls, ElementsAre(Pair("show_chip", 1)));
+}
+
+TEST_F(PriorityChipSelectorTest,
+       UserInteractionDowngradeReentryHidesAnchoredMessage) {
+  selector->RequestAnchoredMessageShow(
+      0, AnchoredMessageConfig(
+             PageActionPriorityCategory::kSecurityTrustAndPermissions));
+  calls.clear();
+
+  on_anchored_message_hide_ =
+      base::BindLambdaForTesting([&](actions::ActionId id) {
+        if (id == 0) {
+          selector->RequestAnchoredMessageHide(0);
+        }
+      });
+
+  selector->RequestAnchoredMessageShow(
+      1, AnchoredMessageConfig(PageActionPriorityCategory::kUserInteraction));
+
+  EXPECT_THAT(
+      calls, ElementsAre(Pair("hide_anchored_message", 0), Pair("show_chip", 0),
+                         Pair("show_anchored_message", 1)));
+}
+
+TEST_F(PriorityChipSelectorTest,
+       UserInteractionDowngradeReentrySecurityAnchoredMessageDowngradesToChip) {
+  selector->RequestAnchoredMessageShow(
+      0, AnchoredMessageConfig(
+             PageActionPriorityCategory::kSecurityTrustAndPermissions));
+  calls.clear();
+
+  on_anchored_message_hide_ =
+      base::BindLambdaForTesting([&](actions::ActionId id) {
+        if (id == 0) {
+          selector->RequestAnchoredMessageShow(
+              2, AnchoredMessageConfig(
+                     PageActionPriorityCategory::kSecurityTrustAndPermissions));
+        }
+      });
+
+  selector->RequestAnchoredMessageShow(
+      1, AnchoredMessageConfig(PageActionPriorityCategory::kUserInteraction));
+
+  EXPECT_THAT(calls, ElementsAre(Pair("hide_anchored_message", 0),
+                                 Pair("show_chip", 2), Pair("show_chip", 0),
+                                 Pair("show_anchored_message", 1)));
+}
+
+TEST_F(PriorityChipSelectorTest,
+       UserInteractionDowngradeReentryCancelsRequestingAnchoredMessage) {
+  selector->RequestAnchoredMessageShow(
+      0, AnchoredMessageConfig(
+             PageActionPriorityCategory::kSecurityTrustAndPermissions));
+  calls.clear();
+
+  on_anchored_message_hide_ =
+      base::BindLambdaForTesting([&](actions::ActionId id) {
+        if (id == 0) {
+          selector->RequestAnchoredMessageHide(1);
+        }
+      });
+
+  selector->RequestAnchoredMessageShow(
+      1, AnchoredMessageConfig(PageActionPriorityCategory::kUserInteraction));
+
+  EXPECT_THAT(calls, ElementsAre(Pair("hide_anchored_message", 0),
+                                 Pair("hide_anchored_message", 1),
+                                 Pair("show_chip", 0)));
+}
+
 TEST_F(PriorityChipSelectorTest, PriorityChangeReevalSuppression) {
   selector->RequestChipShow(
       0, SuggestionChipConfig{
@@ -459,9 +680,7 @@ TEST_F(PriorityChipSelectorTest, AnchoredMessagePreemptsLowerPriorityChip) {
       0, SuggestionChipConfig{
              .priority = PageActionPriorityCategory::kProactiveSuggestion});
   selector->RequestAnchoredMessageShow(
-      1, AnchoredMessageConfig{
-             .priority =
-                 PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      1, AnchoredMessageConfig(PageActionPriorityCategory::kSecurityTrustAndPermissions));
 
   EXPECT_THAT(calls, ElementsAre(Pair("show_chip", 0), Pair("hide_chip", 0),
                                  Pair("show_anchored_message", 1)));
@@ -469,9 +688,7 @@ TEST_F(PriorityChipSelectorTest, AnchoredMessagePreemptsLowerPriorityChip) {
 
 TEST_F(PriorityChipSelectorTest, SecurityAllowsChipAndMessage) {
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority =
-                 PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kSecurityTrustAndPermissions));
   selector->RequestChipShow(
       1, SuggestionChipConfig{
              .priority =
@@ -484,9 +701,7 @@ TEST_F(PriorityChipSelectorTest, SecurityAllowsChipAndMessage) {
 TEST_F(PriorityChipSelectorTest,
        ChipDoesntPreemptHigherPriorityAnchoredMessage) {
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority =
-                 PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kSecurityTrustAndPermissions));
   selector->RequestChipShow(
       1, SuggestionChipConfig{
              .priority = PageActionPriorityCategory::kProactiveSuggestion});
@@ -518,9 +733,7 @@ TEST_F(PriorityChipSelectorTest, SecurityChipThenMessage) {
              .priority =
                  PageActionPriorityCategory::kSecurityTrustAndPermissions});
   selector->RequestAnchoredMessageShow(
-      1, AnchoredMessageConfig{
-             .priority =
-                 PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      1, AnchoredMessageConfig(PageActionPriorityCategory::kSecurityTrustAndPermissions));
 
   EXPECT_THAT(calls, ElementsAre(Pair("show_chip", 0),
                                  Pair("show_anchored_message", 1)));
@@ -552,8 +765,7 @@ TEST_F(PriorityChipSelectorTest, SamePriorityChipThenMessage) {
       0, SuggestionChipConfig{
              .priority = PageActionPriorityCategory::kProactiveSuggestion});
   selector->RequestAnchoredMessageShow(
-      1, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kProactiveSuggestion});
+      1, AnchoredMessageConfig(PageActionPriorityCategory::kProactiveSuggestion));
 
   // Message should be ignored as a chip of the same priority is active.
   EXPECT_THAT(calls, ElementsAre(Pair("show_chip", 0)));
@@ -561,13 +773,9 @@ TEST_F(PriorityChipSelectorTest, SamePriorityChipThenMessage) {
 
 TEST_F(PriorityChipSelectorTest, SecuritySecondAnchoredMessageDowngraded) {
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority =
-                 PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kSecurityTrustAndPermissions));
   selector->RequestAnchoredMessageShow(
-      1, AnchoredMessageConfig{
-             .priority =
-                 PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      1, AnchoredMessageConfig(PageActionPriorityCategory::kSecurityTrustAndPermissions));
 
   EXPECT_THAT(calls, ElementsAre(Pair("show_anchored_message", 0),
                                  Pair("show_chip", 1)));
@@ -575,12 +783,9 @@ TEST_F(PriorityChipSelectorTest, SecuritySecondAnchoredMessageDowngraded) {
 
 TEST_F(PriorityChipSelectorTest, UserInteractionDowngradesAnchoredMessage) {
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority =
-                 PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kSecurityTrustAndPermissions));
   selector->RequestAnchoredMessageShow(
-      1, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kUserInteraction});
+      1, AnchoredMessageConfig(PageActionPriorityCategory::kUserInteraction));
 
   EXPECT_THAT(
       calls, ElementsAre(Pair("show_anchored_message", 0),
@@ -593,8 +798,7 @@ TEST_F(PriorityChipSelectorTest, UserInteractionPreemptsLowerPriority) {
       0, SuggestionChipConfig{
              .priority = PageActionPriorityCategory::kProactiveSuggestion});
   selector->RequestAnchoredMessageShow(
-      1, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kUserInteraction});
+      1, AnchoredMessageConfig(PageActionPriorityCategory::kUserInteraction));
 
   // Lower priority (ContextualCue) should be hidden, not downgraded.
   EXPECT_THAT(calls, ElementsAre(Pair("show_chip", 0), Pair("hide_chip", 0),
@@ -607,8 +811,7 @@ TEST_F(PriorityChipSelectorTest, UserInteractionAlongsideSecurityChips) {
              .priority =
                  PageActionPriorityCategory::kSecurityTrustAndPermissions});
   selector->RequestAnchoredMessageShow(
-      1, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kUserInteraction});
+      1, AnchoredMessageConfig(PageActionPriorityCategory::kUserInteraction));
 
   // security/trust/permissions chip should remain showing alongside
   // UserInteraction message.
@@ -618,8 +821,7 @@ TEST_F(PriorityChipSelectorTest, UserInteractionAlongsideSecurityChips) {
 
 TEST_F(PriorityChipSelectorTest, SecurityChipShownWhileUserInteractionActive) {
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kUserInteraction});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kUserInteraction));
   selector->RequestChipShow(
       1, SuggestionChipConfig{
              .priority =
@@ -632,12 +834,9 @@ TEST_F(PriorityChipSelectorTest, SecurityChipShownWhileUserInteractionActive) {
 TEST_F(PriorityChipSelectorTest,
        SecurityAnchoredMessageDowngradedWhileUserInteractionActive) {
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kUserInteraction});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kUserInteraction));
   selector->RequestAnchoredMessageShow(
-      1, AnchoredMessageConfig{
-             .priority =
-                 PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      1, AnchoredMessageConfig(PageActionPriorityCategory::kSecurityTrustAndPermissions));
 
   EXPECT_THAT(calls, ElementsAre(Pair("show_anchored_message", 0),
                                  Pair("show_chip", 1)));
@@ -645,16 +844,13 @@ TEST_F(PriorityChipSelectorTest,
 
 TEST_F(PriorityChipSelectorTest, SecurityShowsAfterUserInteractionDismissed) {
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kUserInteraction});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kUserInteraction));
   selector->RequestAnchoredMessageShow(
-      1, AnchoredMessageConfig{
-             .priority =
-                 PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      1, AnchoredMessageConfig(PageActionPriorityCategory::kSecurityTrustAndPermissions));
   selector->RequestAnchoredMessageHide(0);
   selector->RequestAnchoredMessageShow(
       2,
-      {.priority = PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      AnchoredMessageConfig(PageActionPriorityCategory::kSecurityTrustAndPermissions));
   EXPECT_THAT(
       calls, ElementsAre(Pair("show_anchored_message", 0), Pair("show_chip", 1),
                          Pair("hide_anchored_message", 0),
@@ -667,9 +863,7 @@ TEST_F(PriorityChipSelectorTest, AnchoredMessageDowngradedOnTabDeactivation) {
 
   selector->OnTabActiveChanged(true);
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority =
-                 PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kSecurityTrustAndPermissions));
   EXPECT_THAT(calls, ElementsAre(Pair("show_anchored_message", 0)));
 
   selector->OnTabActiveChanged(false);
@@ -686,9 +880,7 @@ TEST_F(PriorityChipSelectorTest,
 
   selector->OnTabActiveChanged(true);
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority =
-                 PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kSecurityTrustAndPermissions));
   EXPECT_THAT(calls, ElementsAre(Pair("show_anchored_message", 0)));
 
   selector->OnTabActiveChanged(false);
@@ -702,8 +894,7 @@ TEST_F(PriorityChipSelectorTest,
 
   selector->OnTabActiveChanged(true);
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kUserInteraction});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kUserInteraction));
   EXPECT_THAT(calls, ElementsAre(Pair("show_anchored_message", 0)));
 
   selector->OnTabActiveChanged(false);
@@ -717,9 +908,7 @@ TEST_F(PriorityChipSelectorTest,
 
   selector->OnTabActiveChanged(false);
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority =
-                 PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kSecurityTrustAndPermissions));
   EXPECT_THAT(calls, ElementsAre(Pair("show_chip", 0)));
 }
 
@@ -730,8 +919,7 @@ TEST_F(PriorityChipSelectorTest,
 
   selector->OnTabActiveChanged(false);
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kUserInteraction});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kUserInteraction));
   EXPECT_THAT(calls, ElementsAre(Pair("show_anchored_message", 0)));
 }
 
@@ -744,9 +932,7 @@ TEST_F(
 
   selector->OnTabActiveChanged(false);
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority =
-                 PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kSecurityTrustAndPermissions));
   EXPECT_THAT(calls, ElementsAre(Pair("show_anchored_message", 0)));
 }
 
@@ -800,6 +986,9 @@ class PriorityChipSelectorPmcTest : public testing::Test {
 
   void HideAnchoredMessageCallback(actions::ActionId page_action_id) {
     calls.emplace_back("hide_anchored_message", page_action_id);
+    if (!on_anchored_message_hide_.is_null()) {
+      on_anchored_message_hide_.Run(page_action_id);
+    }
   }
 
   user_education::ProductMessagingHandle AcquireBlockingNotice() {
@@ -834,12 +1023,12 @@ class PriorityChipSelectorPmcTest : public testing::Test {
   user_education::ProductMessagingController pmc_;
   std::unique_ptr<internal::PriorityChipSelector> selector;
   std::vector<std::pair<std::string, actions::ActionId>> calls;
+  base::RepeatingCallback<void(actions::ActionId)> on_anchored_message_hide_;
 };
 
 TEST_F(PriorityChipSelectorPmcTest, ShowAnchoredMessage_WaitsForPmcPermission) {
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kProactiveSuggestion});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kProactiveSuggestion));
   EXPECT_THAT(calls, IsEmpty());
   EXPECT_EQ(pmc().GetMessageStatus(
                 internal::PriorityChipSelector::kAnchoredMessageId),
@@ -866,8 +1055,7 @@ TEST_F(PriorityChipSelectorPmcTest,
   ASSERT_TRUE(blocking_handle);
 
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kProactiveSuggestion});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kProactiveSuggestion));
   EXPECT_THAT(calls, IsEmpty());
 
   task_environment().FastForwardBy(base::Seconds(9));
@@ -887,8 +1075,7 @@ TEST_F(PriorityChipSelectorPmcTest,
   ASSERT_TRUE(blocking_handle);
 
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kUserInteraction});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kUserInteraction));
   EXPECT_THAT(calls, ElementsAre(Pair("show_anchored_message", 0)));
   EXPECT_EQ(pmc().GetMessageStatus(
                 internal::PriorityChipSelector::kAnchoredMessageId),
@@ -900,13 +1087,11 @@ TEST_F(PriorityChipSelectorPmcTest, UserInteraction_CancelsPendingPmcMessage) {
       AcquireBlockingNotice();
 
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kProactiveSuggestion});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kProactiveSuggestion));
   EXPECT_THAT(calls, IsEmpty());
 
   selector->RequestAnchoredMessageShow(
-      1, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kUserInteraction});
+      1, AnchoredMessageConfig(PageActionPriorityCategory::kUserInteraction));
   EXPECT_THAT(calls, ElementsAre(Pair("show_anchored_message", 1)));
 
   task_environment().FastForwardBy(base::Seconds(10));
@@ -919,12 +1104,9 @@ TEST_F(PriorityChipSelectorPmcTest,
       AcquireBlockingNotice();
 
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{.priority =
-                                   PageActionPriorityCategory::kQuietUtility});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kQuietUtility));
   selector->RequestAnchoredMessageShow(
-      1, AnchoredMessageConfig{
-             .priority =
-                 PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      1, AnchoredMessageConfig(PageActionPriorityCategory::kSecurityTrustAndPermissions));
 
   blocking_handle.reset();
   ASSERT_TRUE(base::test::RunUntil([&]() { return !calls.empty(); }));
@@ -938,8 +1120,7 @@ TEST_F(PriorityChipSelectorPmcTest,
       AcquireBlockingNotice();
 
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{.priority =
-                                   PageActionPriorityCategory::kQuietUtility});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kQuietUtility));
   selector->RequestChipShow(
       1, SuggestionChipConfig{
              .priority =
@@ -953,11 +1134,9 @@ TEST_F(PriorityChipSelectorPmcTest, LowerPriorityIgnoredWhilePendingPmc) {
       AcquireBlockingNotice();
 
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kProactiveSuggestion});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kProactiveSuggestion));
   selector->RequestAnchoredMessageShow(
-      1, AnchoredMessageConfig{.priority =
-                                   PageActionPriorityCategory::kQuietUtility});
+      1, AnchoredMessageConfig(PageActionPriorityCategory::kQuietUtility));
   selector->RequestChipShow(
       2, SuggestionChipConfig{.priority =
                                   PageActionPriorityCategory::kQuietUtility});
@@ -976,8 +1155,7 @@ TEST_F(PriorityChipSelectorPmcTest,
       AcquireBlockingNotice();
 
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kProactiveSuggestion});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kProactiveSuggestion));
   selector->RequestAnchoredMessageHide(0);
 
   EXPECT_EQ(pmc().GetMessageStatus(
@@ -995,13 +1173,9 @@ TEST_F(PriorityChipSelectorPmcTest,
       AcquireBlockingNotice();
 
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority =
-                 PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kSecurityTrustAndPermissions));
   selector->RequestAnchoredMessageShow(
-      1, AnchoredMessageConfig{
-             .priority =
-                 PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      1, AnchoredMessageConfig(PageActionPriorityCategory::kSecurityTrustAndPermissions));
 
   EXPECT_THAT(calls, ElementsAre(Pair("show_chip", 1)));
 
@@ -1020,9 +1194,7 @@ TEST_F(PriorityChipSelectorPmcTest, SecurityAlongsideChips_WithPmc) {
   EXPECT_THAT(calls, ElementsAre(Pair("show_chip", 0)));
 
   selector->RequestAnchoredMessageShow(
-      1, AnchoredMessageConfig{
-             .priority =
-                 PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      1, AnchoredMessageConfig(PageActionPriorityCategory::kSecurityTrustAndPermissions));
 
   ASSERT_TRUE(base::test::RunUntil([&]() { return calls.size() == 2; }));
   EXPECT_THAT(calls, ElementsAre(Pair("show_chip", 0),
@@ -1036,17 +1208,14 @@ TEST_F(PriorityChipSelectorPmcTest,
 
   // Request higher priority anchored message for ID 0 while PMC is blocked.
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority =
-                 PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kSecurityTrustAndPermissions));
   EXPECT_THAT(calls, IsEmpty());
 
   // Request lower priority anchored message for the same ID 0.
   // Cancelling the pending higher-priority request should reset
   // active_priority_ and queue the lower-priority anchored message.
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kProactiveSuggestion});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kProactiveSuggestion));
   EXPECT_THAT(calls, IsEmpty());
 
   // Release the blocking notice and verify the lower-priority anchored message
@@ -1062,9 +1231,7 @@ TEST_F(PriorityChipSelectorPmcTest, SameIdChipReplacesPendingAnchoredMessage) {
 
   // Request higher priority anchored message for ID 0 while PMC is blocked.
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority =
-                 PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kSecurityTrustAndPermissions));
   EXPECT_THAT(calls, IsEmpty());
 
   // Request chip show for the same ID 0 with lower priority.
@@ -1089,8 +1256,7 @@ TEST_F(PriorityChipSelectorPmcTest,
 
   selector->OnTabActiveChanged(true);
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kProactiveSuggestion});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kProactiveSuggestion));
   EXPECT_THAT(calls, IsEmpty());
   EXPECT_EQ(pmc().GetMessageStatus(
                 internal::PriorityChipSelector::kAnchoredMessageId),
@@ -1113,8 +1279,7 @@ TEST_F(PriorityChipSelectorPmcTest,
        ActivePmcMessage_DowngradedOnTabDeactivation) {
   selector->OnTabActiveChanged(true);
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kProactiveSuggestion});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kProactiveSuggestion));
   ASSERT_TRUE(base::test::RunUntil([&]() { return !calls.empty(); }));
   EXPECT_THAT(calls, ElementsAre(Pair("show_anchored_message", 0)));
   EXPECT_EQ(pmc().GetMessageStatus(
@@ -1139,8 +1304,7 @@ TEST_F(PriorityChipSelectorPmcTest,
 
   selector->OnTabActiveChanged(false);
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kProactiveSuggestion});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kProactiveSuggestion));
 
   EXPECT_THAT(calls, ElementsAre(Pair("show_chip", 0)));
   EXPECT_EQ(pmc().GetMessageStatus(
@@ -1157,8 +1321,7 @@ TEST_F(PriorityChipSelectorPmcTest, FeatureDisabled_ShowsImmediately) {
           features::kPageActionsPrioritySelectorProductMessagingController});
 
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kProactiveSuggestion});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kProactiveSuggestion));
 
   EXPECT_THAT(calls, ElementsAre(Pair("show_anchored_message", 0)));
   EXPECT_EQ(pmc().GetMessageStatus(
@@ -1176,8 +1339,7 @@ TEST_F(PriorityChipSelectorPmcTest, ActiveTabOnlyDisabled_ShowsImmediately) {
           features::kPageActionAnchoredMessageActiveTabOnly});
 
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kProactiveSuggestion});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kProactiveSuggestion));
 
   EXPECT_THAT(calls, ElementsAre(Pair("show_anchored_message", 0)));
   EXPECT_EQ(pmc().GetMessageStatus(
@@ -1201,8 +1363,7 @@ TEST_F(PriorityChipSelectorPmcTest, NullPmc_ShowsImmediately) {
       nullptr);
 
   null_pmc_selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kProactiveSuggestion});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kProactiveSuggestion));
 
   EXPECT_THAT(calls, ElementsAre(Pair("show_anchored_message", 0)));
 }
@@ -1213,8 +1374,7 @@ TEST_F(PriorityChipSelectorPmcTest,
       AcquireBlockingNotice();
 
   selector->RequestAnchoredMessageShow(
-      0, AnchoredMessageConfig{
-             .priority = PageActionPriorityCategory::kProactiveSuggestion});
+      0, AnchoredMessageConfig(PageActionPriorityCategory::kProactiveSuggestion));
   EXPECT_THAT(calls, IsEmpty());
   EXPECT_EQ(pmc().GetMessageStatus(
                 internal::PriorityChipSelector::kAnchoredMessageId),
@@ -1229,6 +1389,43 @@ TEST_F(PriorityChipSelectorPmcTest,
   blocking_handle.reset();
   task_environment().FastForwardBy(base::Seconds(10));
   EXPECT_THAT(calls, ElementsAre(Pair("show_chip", 0)));
+}
+
+TEST_F(PriorityChipSelectorPmcTest,
+       UserInteractionDowngradeReentryWithPmcDowngradesToChip) {
+  selector->RequestAnchoredMessageShow(
+      0, AnchoredMessageConfig(
+             PageActionPriorityCategory::kSecurityTrustAndPermissions));
+  ASSERT_TRUE(base::test::RunUntil([&]() { return !calls.empty(); }));
+  EXPECT_THAT(calls, ElementsAre(Pair("show_anchored_message", 0)));
+  calls.clear();
+
+  // Re-entrantly requesting a security anchored message while downgrading the
+  // active anchored message for a UserInteraction request must downgrade to a
+  // chip instead of queueing into PMC.
+  on_anchored_message_hide_ =
+      base::BindLambdaForTesting([&](actions::ActionId id) {
+        if (id == 0) {
+          selector->RequestAnchoredMessageShow(
+              2, AnchoredMessageConfig(
+                     PageActionPriorityCategory::kSecurityTrustAndPermissions));
+        }
+      });
+
+  selector->RequestAnchoredMessageShow(
+      1, AnchoredMessageConfig(PageActionPriorityCategory::kUserInteraction));
+
+  EXPECT_THAT(calls, ElementsAre(Pair("hide_anchored_message", 0),
+                                 Pair("show_chip", 2), Pair("show_chip", 0),
+                                 Pair("show_anchored_message", 1)));
+  EXPECT_EQ(pmc().GetMessageStatus(
+                internal::PriorityChipSelector::kAnchoredMessageId),
+            user_education::ProductMessageStatus::kNone);
+
+  task_environment().FastForwardBy(base::Seconds(10));
+  EXPECT_THAT(calls, ElementsAre(Pair("hide_anchored_message", 0),
+                                 Pair("show_chip", 2), Pair("show_chip", 0),
+                                 Pair("show_anchored_message", 1)));
 }
 
 }  // namespace

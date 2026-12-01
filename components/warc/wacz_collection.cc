@@ -26,7 +26,7 @@
 #include "components/warc/warc_record_parser.h"
 #include "net/http/http_response_headers.h"
 #include "net/http/http_util.h"
-#include "third_party/brotli/include/brotli/decode.h"
+#include "third_party/brotli/src/c/include/brotli/decode.h"
 #include "third_party/zlib/google/compression_utils.h"
 #include "third_party/zstd/src/lib/zstd.h"
 

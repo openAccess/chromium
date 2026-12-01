@@ -52,6 +52,7 @@ reports:
     queue immediately.
 * Include the version number and OS used to reproduce the bug and please
   consider including a bisection.
+* The bug must also reproduce on HEAD.
 
 ### Proof of Concept (PoC)
 
@@ -141,6 +142,7 @@ reports:
   * For a full reward,  please consider performing a full bisection, detailing
     the commit that introduced the issue and / or all the active release
     channels impacted by the bug.
+* Bugs must also reproduce on HEAD.
 * Focus your report: the robots which perform our initial triage work best when
   provided with a concise report that clearly describes a security bug.
 * Empty initial comments will lead to your report being closed and may lead to
@@ -248,8 +250,9 @@ This list is not exhaustive but should help reporters focus on issues in Chrome:
     message at runtime.
 * *Swiftshader* is deprecated and only supported for limited test and debug
     environments.
-* *WebNN* is not enabled and undergoing security hardening. It is not eligible
-    for the VRP at this time.
+* *WebNN* is undergoing security hardening. Issues are only eligible for the VRP
+    if they are reproducible when the compiler utility process and sandboxed
+    LiteRT runtime are enabled (`webnn::IsWebNNUnsafe()` returns `false`).
 * *Unsafe Flags*. Any flags which show a warning infobar that they present a
     risk to the user are not in scope. These flags are intended for testing and
     debugging only.

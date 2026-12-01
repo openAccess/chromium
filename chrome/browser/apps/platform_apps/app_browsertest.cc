@@ -42,6 +42,7 @@
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/pref_service.h"
+#include "components/prefs/scoped_user_pref_update.h"
 #include "components/services/app_service/public/cpp/app_launch_params.h"
 #include "components/services/app_service/public/cpp/app_launch_util.h"
 #include "components/user_manager/test_helper.h"
@@ -148,14 +149,14 @@ class TabsAddedObserver : public TabStripModelObserver {
 
   void Wait() { run_loop_.Run(); }
 
-  const std::vector<raw_ptr<content::WebContents, VectorExperimental>>& tabs() {
+  const std::vector<raw_ptr<content::WebContents>>& tabs() {
     return observed_tabs_;
   }
 
  private:
   base::RunLoop run_loop_;
   size_t observations_;
-  std::vector<raw_ptr<content::WebContents, VectorExperimental>> observed_tabs_;
+  std::vector<raw_ptr<content::WebContents>> observed_tabs_;
 };
 
 #if !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_WIN)

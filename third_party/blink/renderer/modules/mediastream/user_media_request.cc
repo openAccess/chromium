@@ -556,15 +556,6 @@ UserMediaRequest* UserMediaRequest::Create(
     return nullptr;
   }
   result->set_exclude_self_browser_surface(exclude_self_browser_surface);
-  if (media_type == UserMediaRequestType::kDisplayMedia) {
-    std::optional<V8DisplayMediaIncludeOrExclude::Enum> include_or_exclude;
-    if (options->hasSelfBrowserSurface()) {
-      include_or_exclude = options->selfBrowserSurface().AsEnum();
-    }
-    RecordGetDisplayMediaIncludeExcludeConstraintUma(
-        include_or_exclude,
-        "Media.GetDisplayMedia.Constraints.SelfBrowserSurface");
-  }
 
   mojom::blink::PreferredDisplaySurface preferred_display_surface =
       mojom::blink::PreferredDisplaySurface::NO_PREFERENCE;
@@ -582,15 +573,6 @@ UserMediaRequest* UserMediaRequest::Create(
       !options->hasSurfaceSwitching() ||
       options->surfaceSwitching().AsEnum() ==
           V8DisplayMediaIncludeOrExclude::Enum::kInclude);
-  if (media_type == UserMediaRequestType::kDisplayMedia) {
-    std::optional<V8DisplayMediaIncludeOrExclude::Enum> include_or_exclude;
-    if (options->hasSurfaceSwitching()) {
-      include_or_exclude = options->surfaceSwitching().AsEnum();
-    }
-    RecordGetDisplayMediaIncludeExcludeConstraintUma(
-        include_or_exclude,
-        "Media.GetDisplayMedia.Constraints.SurfaceSwitching");
-  }
 
   // The default is to include.
   const bool exclude_monitor_type_surfaces =
@@ -616,11 +598,6 @@ UserMediaRequest* UserMediaRequest::Create(
 
   result->set_suppress_local_audio_playback(
       suppress_local_audio_playback.value_or(false));
-  if (media_type == UserMediaRequestType::kDisplayMedia) {
-    RecordBooleanConstraintUma(
-        suppress_local_audio_playback,
-        "Media.GetDisplayMedia.Constraints.SuppressLocalAudioPlayback");
-  }
   result->set_restrict_own_audio(restrict_own_audio.value_or(false));
   if (RuntimeEnabledFeatures::RestrictOwnAudioEnabled()) {
     if (media_type == UserMediaRequestType::kDisplayMedia) {
@@ -905,7 +882,6 @@ void UserMediaRequest::Fail(Result error, const String& message) {
     case Result::PERMISSION_DENIED:
     case Result::PERMISSION_DENIED_BY_SYSTEM:
     case Result::PERMISSION_DISMISSED:
-    case Result::SAFE_BROWSING_OBSERVER:
     case Result::INVALID_DEVICE_TYPE_REQUEST:
     case Result::ANDROID_CANT_REQUEST_PERMISSION:
     case Result::PERMISSION_DENIED_BY_EMBEDDER_CONTEXT:
@@ -948,7 +924,7 @@ void UserMediaRequest::Fail(Result error, const String& message) {
     case Result::CAPTURE_NOT_ALLOWED_FOR_LONG_DOMAINS:
     case Result::STREAM_NOT_FOUND_IN_REGISTRY:
     case Result::REGISTRY_REQUEST_UNVERIFIED:
-    case Result::START_TIMEOUT:
+    case Result::START_VIDEO_SOURCE_TIMEOUT:
     case Result::INVALID_DISPLAY_CAPTURE_CONSTRAINTS:
     case Result::INVALID_GUM_TAB_CAPTURE_CONSTRAINTS:
     case Result::INVALID_GUM_SCREEN_CAPTURE_CONSTRAINTS:

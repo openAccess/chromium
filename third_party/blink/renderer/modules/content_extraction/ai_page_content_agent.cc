@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <cstdint>
 #include <optional>
 #include <ranges>
 #include <utility>
@@ -46,11 +45,13 @@
 #include "third_party/blink/renderer/core/editing/ime/input_method_controller.h"
 #include "third_party/blink/renderer/core/editing/selection_template.h"
 #include "third_party/blink/renderer/core/editing/serializers/markup_formatter.h"
+#include "third_party/blink/renderer/core/execution_context/security_context.h"
 #include "third_party/blink/renderer/core/exported/web_view_impl.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
 #include "third_party/blink/renderer/core/frame/visual_viewport.h"
+#include "third_party/blink/renderer/core/html/custom/element_internals.h"
 #include "third_party/blink/renderer/core/html/custom_password_heuristics.h"
 #include "third_party/blink/renderer/core/html/forms/html_form_control_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_form_element.h"
@@ -68,6 +69,7 @@
 #include "third_party/blink/renderer/core/html/html_meta_element.h"
 #include "third_party/blink/renderer/core/html/html_summary_element.h"
 #include "third_party/blink/renderer/core/html/media/html_video_element.h"
+#include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/input/event_handler.h"
 #include "third_party/blink/renderer/core/keywords.h"
 #include "third_party/blink/renderer/core/layout/adjust_for_absolute_zoom.h"
@@ -113,6 +115,7 @@
 #include "third_party/blink/renderer/platform/geometry/infinite_int_rect.h"
 #include "third_party/blink/renderer/platform/geometry/layout_unit.h"
 #include "third_party/blink/renderer/platform/graphics/image.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
 #include "third_party/blink/renderer/platform/image-decoders/image_decoder.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_response.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
@@ -232,6 +235,9 @@ class AutoBuildHelper final : public NativeEventListener {
 
 namespace {
 
+// If a corresponding iOS APC change needs to be done as a follow-up, please
+// add a TODO and/or file a bug to track the work.
+// LINT.IfChange(AIPageContentExtractionHelpers)
 String ReplaceUnpairedSurrogates(const StringView& node_text) {
   if (!RuntimeEnabledFeatures::AIPageContentConvertNodeTextToUtf8Enabled()) {
     return node_text.ToString();
@@ -792,7 +798,7 @@ mojom::blink::AIPageContentTextSize GetTextSize(
 bool HasEmphasis(const ComputedStyle& style) {
   return style.GetFontWeight() != kNormalWeightValue ||
          style.GetFontStyle() != kNormalSlopeValue ||
-         style.HasAppliedTextDecorations() ||
+         style.TextDecorationsInEffect() != TextDecorationLine::kNone ||
          style.VerticalAlign() == EVerticalAlign::kSub ||
          style.VerticalAlign() == EVerticalAlign::kSuper;
 }
@@ -1240,6 +1246,60 @@ String NormalizeLabelCandidate(const StringView& text) {
     return String();
   }
   return ReplaceUnpairedSurrogates(text);
+}
+
+// Computes the combined normalized text from explicit aria-label and
+// aria-labelledby / aria-labeledby attributes (including ElementInternals and
+// IDL-reflected ariaLabelledByElements), or returns an empty String if none
+// produce non-whitespace text.
+String GetExplicitAriaLabel(const Element& element) {
+  const ElementInternals* internals = element.GetElementInternals();
+  const AtomicString& raw_aria_label =
+      internals ? AXObject::AriaAttribute(element, html_names::kAriaLabelAttr)
+                : element.FastGetAttribute(html_names::kAriaLabelAttr);
+  const String aria_label = NormalizeLabelCandidate(raw_aria_label);
+
+  // Guard before ElementsFromAttributeOrInternals() because
+  // Element::GetAttrAssociatedElements() allocates a GCedHeapVector before
+  // checking attribute presence. FastHasAttribute() checks Element's inline
+  // Bloom filter before touching ElementData.
+  const bool has_internals_labelledby =
+      internals &&
+      internals->GetElementArrayAttribute(html_names::kAriaLabelledbyAttr);
+  const bool has_labelledby_source =
+      element.FastHasAttribute(html_names::kAriaLabelledbyAttr) ||
+      element.FastHasAttribute(html_names::kAriaLabeledbyAttr) ||
+      has_internals_labelledby ||
+      element.HasExplicitlySetAttrAssociatedElements(
+          html_names::kAriaLabelledbyAttr);
+  if (!has_labelledby_source) {
+    return aria_label;
+  }
+
+  // This lookup accepts both aria-labelledby and the older aria-labeledby.
+  const GCedHeapVector<Member<Element>>* aria_labelledby_elements =
+      element.ElementsFromAttributeOrInternals(html_names::kAriaLabelledbyAttr);
+  if (!aria_labelledby_elements) {
+    return aria_label;
+  }
+
+  StringBuilder accumulated_text;
+  if (!aria_label.empty()) {
+    accumulated_text.Append(aria_label);
+  }
+  for (const auto& label_element : *aria_labelledby_elements) {
+    // Use textContent because aria-labelledby can refer to hidden elements.
+    const String text_content =
+        NormalizeLabelCandidate(label_element->textContent(true));
+    if (text_content.empty()) {
+      continue;
+    }
+    if (!accumulated_text.empty()) {
+      accumulated_text.Append(' ');
+    }
+    accumulated_text.Append(text_content);
+  }
+  return accumulated_text.ReleaseString();
 }
 
 // Reads the first <title> or <desc> child of this element. Does not use titles
@@ -2273,6 +2333,7 @@ void OffsetNodeGeometry(mojom::blink::AIPageContentNode& node,
     OffsetNodeGeometry(*child, offset);
   }
 }
+// LINT.ThenChange(//ios/chrome/browser/intelligence/proto_wrappers/resources/annotated_page_content_extraction.ts:ExtractAnnotatedPageContent)
 
 // These values are persisted to logs. Entries should not be renumbered and
 // numeric values should never be reused.
@@ -2600,6 +2661,9 @@ mojom::blink::AIPageContentPtr AIPageContentAgent::GetAIPageContentInternal(
   return builder.Build(*frame);
 }
 
+// If a corresponding iOS APC change needs to be done as a follow-up, please
+// add a TODO and/or file a bug to track the work.
+// LINT.IfChange(AIPageContentBuilder)
 AIPageContentAgent::ContentBuilder::ContentBuilder(
     const mojom::blink::AIPageContentOptions& options)
     : options_(options) {
@@ -2650,8 +2714,55 @@ mojom::blink::AIPageContentPtr AIPageContentAgent::ContentBuilder::Build(
       forced_activatable_locks;
 
   // If we're doing this extraction as a part of the document lifecycle, we
-  // can't invalidate style/layout.
+  // can't invalidate style/layout or dispatch script events.
   if (!document.InvalidationDisallowed()) {
+    if (RuntimeEnabledFeatures::EditContextOnDemandEnabled()) {
+      // Snapshot extracted local frames before calling
+      // `CleanContextIfNeeded()`, since `contextrequest` listeners run
+      // synchronously and may mutate the frame tree (e.g. removing an iframe)
+      // or navigate `frame`. Walk `FirstChild()` / `NextSibling()` rather than
+      // `TraverseNext()` so we do not cross `RemoteFrame` boundaries or descend
+      // into redacted cross-site local subtrees.
+      HeapVector<Member<LocalFrame>> frames = {&frame};
+      for (wtf_size_t i = 0; i < frames.size(); ++i) {
+        for (Frame* child = frames[i]->Tree().FirstChild(); child;
+             child = child->Tree().NextSibling()) {
+          auto* local_frame = DynamicTo<LocalFrame>(child);
+          if (!local_frame) {
+            continue;
+          }
+          if (options_->include_same_site_only &&
+              !local_frame->IsOutermostMainFrame()) {
+            const SecurityOrigin* frame_origin =
+                local_frame->GetSecurityContext()->GetSecurityOrigin();
+            const SecurityOrigin* main_frame_origin =
+                local_frame->Top()->GetSecurityContext()->GetSecurityOrigin();
+            CHECK(frame_origin);
+            CHECK(main_frame_origin);
+            if (!frame_origin->IsSameSiteWith(main_frame_origin)) {
+              continue;
+            }
+          }
+          frames.push_back(local_frame);
+        }
+      }
+      for (const Member<LocalFrame>& target_frame : frames) {
+        if (Document* target_document = target_frame->GetDocument();
+            !target_document || !target_document->IsActive() ||
+            target_document->InvalidationDisallowed()) {
+          continue;
+        }
+        if (EditContext* edit_context = target_frame->GetInputMethodController()
+                                            .GetActiveEditContext()) {
+          edit_context->CleanContextIfNeeded();
+        }
+      }
+      if (frame.GetDocument() != &document || !document.IsActive() ||
+          !document.View()) {
+        return nullptr;
+      }
+    }
+
     // Force activatable locks so content which is accessible via find-in-page
     // is styled/laid out and included when walking the tree below.
     //
@@ -2861,6 +2972,23 @@ bool AIPageContentAgent::ContentBuilder::ShouldSkipSingleNode(
 
   if (attributes.label_for_dom_node_id) {
     return false;
+  }
+
+  if (RuntimeEnabledFeatures::AIPageContentEmitInterestingAriaEnabled()) {
+    // Preserve elements with an explicit ARIA label (fallback label sources are
+    // populated later only for kept nodes).
+    if (!attributes.label.empty()) {
+      return false;
+    }
+
+    // Preserve elements with an explicit ARIA role, except presentational
+    // (role="none" / role="presentation") and generic wrappers.
+    // `attributes.aria_role` is only populated in actionable mode.
+    if (attributes.aria_role &&
+        *attributes.aria_role != ax::mojom::blink::Role::kNone &&
+        *attributes.aria_role != ax::mojom::blink::Role::kGenericContainer) {
+      return false;
+    }
   }
 
   // Do not skip nodes that are needed for their dom_node_id.
@@ -3127,7 +3255,7 @@ AIPageContentAgent::ContentBuilder::MaybeGenerateContentNodeImpl(
   attributes.redaction_decision = GetRedactionDecision(object);
   // Compute state that is used to decide whether this node generates a
   // ContentNode before making the decision below.
-  const auto* element = DynamicTo<Element>(object.GetNode());
+  auto* element = DynamicTo<Element>(object.GetNode());
   // Resolve the explicit role once for all node metadata, in both modes.
   // Native or implicit roles must not supply ARIA-only semantics.
   const ax::mojom::blink::Role aria_role =
@@ -3136,9 +3264,14 @@ AIPageContentAgent::ContentBuilder::MaybeGenerateContentNodeImpl(
   AddAnnotatedRoles(object, aria_role, attributes.annotated_roles);
   PopulateLabelForDomNodeId(object, attributes);
 
-  if (actionable_mode() && aria_role != ax::mojom::blink::Role::kUnknown) {
-    // Missing, empty, and invalid roles have no role metadata to serialize.
-    attributes.aria_role = aria_role;
+  if (actionable_mode() && element) {
+    if (aria_role != ax::mojom::blink::Role::kUnknown) {
+      // Missing, empty, and invalid roles have no role metadata to serialize.
+      attributes.aria_role = aria_role;
+    }
+    if (RuntimeEnabledFeatures::AIPageContentEmitInterestingAriaEnabled()) {
+      attributes.label = GetExplicitAriaLabel(*element);
+    }
   }
   AddNodeInteractionInfo(object, aria_role, attributes);
 
@@ -3221,6 +3354,14 @@ AIPageContentAgent::ContentBuilder::MaybeGenerateContentNodeImpl(
   } else if (element &&
              ProcessAriaFormControlNode(*element, aria_role, attributes)) {
     // ProcessAriaFormControlNode sets the attribute type and data.
+  } else if (element &&
+             RuntimeEnabledFeatures::AIPageContentIncludeLabelEnabled() &&
+             (element->HasTagName(html_names::kLabelTag) ||
+              element->HasTagName(html_names::kLegendTag) ||
+              element->HasTagName(html_names::kCaptionTag) ||
+              element->HasTagName(html_names::kFigcaptionTag))) {
+    attributes.attribute_type =
+        mojom::blink::AIPageContentAttributeType::kLabel;
   } else if (element && IsHeadingTag(*element)) {
     attributes.attribute_type =
         mojom::blink::AIPageContentAttributeType::kHeading;
@@ -3241,9 +3382,9 @@ AIPageContentAgent::ContentBuilder::MaybeGenerateContentNodeImpl(
         mojom::blink::AIPageContentAttributeType::kListItem;
   } else if (!ShouldSkipSingleNode(object, attributes)) {
     // We must keep the node and there is no more specific type -> kContainer.
-    // Be sure to set annotated roles before calling ShouldSkipSingleNode(), as
-    // it uses the populated annotation and interaction state to decide whether
-    // this otherwise-unspecialized node should stay in APC.
+    // Be sure to set annotated roles, explicit `aria_role` and `label`, and
+    // interaction state before calling ShouldSkipSingleNode(), as it uses them
+    // to decide whether this otherwise-unspecialized node should stay in APC.
     attributes.attribute_type =
         mojom::blink::AIPageContentAttributeType::kContainer;
   } else {
@@ -3262,7 +3403,24 @@ AIPageContentAgent::ContentBuilder::MaybeGenerateContentNodeImpl(
                   recursion_data.accessibility_focused_node_id);
   AddInteractionDisabledReasons(object, aria_role, recursion_data, attributes);
 
-  AddLabel(object, attributes);
+  // Explicit ARIA labels are populated up front when
+  // AIPageContentEmitInterestingAria is enabled so ShouldSkipSingleNode() can
+  // inspect them; otherwise compute them here for kept nodes only. Try fallback
+  // label sources only when no explicit ARIA label is present, and keep empty
+  // labels as non-null "".
+  if (actionable_mode() && element) {
+    if (!RuntimeEnabledFeatures::AIPageContentEmitInterestingAriaEnabled()) {
+      attributes.label = GetExplicitAriaLabel(*element);
+    }
+    if (attributes.label.empty() &&
+        RuntimeEnabledFeatures::
+            AIPageContentLabelExpandFallbackSourcesEnabled()) {
+      attributes.label = GetFallbackLabel(*element);
+    }
+    if (attributes.label.empty()) {
+      attributes.label = g_empty_string;
+    }
+  }
   attributes.is_ad_related = element && element->IsAdRelated();
 
   return content_node;
@@ -3303,55 +3461,6 @@ bool AIPageContentAgent::ContentBuilder::IsNodeIdAttributeTypeAllowlisted(
     return false;
   }
   return allowlisted_attribute_types_.Has(attribute_type);
-}
-
-void AIPageContentAgent::ContentBuilder::AddLabel(
-    const LayoutObject& object,
-    mojom::blink::AIPageContentAttributes& attributes) const {
-  if (!actionable_mode()) {
-    return;
-  }
-
-  auto* element = DynamicTo<Element>(object.GetNode());
-  if (!element) {
-    return;
-  }
-
-  StringBuilder accumulated_text;
-  const String aria_label = NormalizeLabelCandidate(
-      element->FastGetAttribute(html_names::kAriaLabelAttr));
-  if (!aria_label.empty()) {
-    accumulated_text.Append(aria_label);
-  }
-
-  // This lookup accepts both aria-labelledby and the older aria-labeledby.
-  const GCedHeapVector<Member<Element>>* aria_labelledby_elements =
-      element->ElementsFromAttributeOrInternals(
-          html_names::kAriaLabelledbyAttr);
-  if (aria_labelledby_elements) {
-    for (const auto& label_element : *aria_labelledby_elements) {
-      // Use textContent because aria-labelledby can refer to hidden elements.
-      const String text_content =
-          NormalizeLabelCandidate(label_element->textContent(true));
-      if (text_content.empty()) {
-        continue;
-      }
-
-      if (!accumulated_text.empty()) {
-        accumulated_text.Append(" ");
-      }
-
-      accumulated_text.Append(text_content);
-    }
-  }
-
-  // Try other label sources only when ARIA provides no text.
-  if (accumulated_text.empty() &&
-      RuntimeEnabledFeatures::
-          AIPageContentLabelExpandFallbackSourcesEnabled()) {
-    accumulated_text.Append(GetFallbackLabel(*element));
-  }
-  attributes.label = accumulated_text.ToString();
 }
 
 void AIPageContentAgent::ContentBuilder::PopulateLabelForDomNodeId(
@@ -3635,7 +3744,11 @@ void AIPageContentAgent::ContentBuilder::AddFrameData(
       // Tools annotated with `debugging: true` are intended for developer
       // tooling only, and must not be exposed to AI consumers such as the
       // actor. Developer tooling introspects them via the WebMCP CDP domain.
-      if (tool.annotations && tool.annotations->debugging) {
+      const mojom::blink::NaturalLanguageProperties*
+          natural_language_properties = tool.natural_language_properties.get();
+      if (natural_language_properties &&
+          natural_language_properties->annotations &&
+          natural_language_properties->annotations->debugging) {
         return;
       }
       frame_data.script_tools.push_back(tool.Clone());
@@ -4002,5 +4115,6 @@ void AIPageContentAgent::ContentBuilder::AddInteractionDisabledReasons(
 AIPageContentAgent::ContentBuilder::RecursionData::RecursionData(
     const ComputedStyle& document_style)
     : document_style(document_style) {}
+// LINT.ThenChange(//ios/chrome/browser/intelligence/proto_wrappers/resources/annotated_page_content_extraction.ts:ExtractAnnotatedPageContent)
 
 }  // namespace blink

@@ -52,12 +52,6 @@ struct Alarm {
   ~Alarm();
 
   std::optional<api::alarms::Alarm> js_alarm;
-  // The granularity isn't exposed to the extension's javascript, but we poll at
-  // least as often as the shortest alarm's granularity.  It's initialized as
-  // the relative delay requested in creation, even if creation uses an absolute
-  // time.  This will always be at least as large as the min_granularity
-  // constructor argument.
-  base::TimeDelta granularity;
   // The minimum granularity is the minimum allowed polling rate. This stops
   // alarms from polling too often.
   base::TimeDelta minimum_granularity;
@@ -107,16 +101,18 @@ class AlarmManager : public BrowserContextKeyedAPI,
                 Alarm alarm,
                 AddAlarmCallback callback);
 
-  using GetAlarmCallback = base::OnceCallback<void(Alarm*)>;
-  // Passes the alarm with the given name, or NULL if none exists, to
+  using GetAlarmCallback =
+      base::OnceCallback<void(std::optional<api::alarms::Alarm>)>;
+  // Passes the alarm with the given name, or std::nullopt if none exists, to
   // `callback`.
   void GetAlarm(const ExtensionId& extension_id,
                 const std::string& name,
                 GetAlarmCallback callback);
 
-  using GetAllAlarmsCallback = base::OnceCallback<void(const AlarmList*)>;
-  // Passes the list of pending alarms for the given extension, or
-  // NULL if none exist, to `callback`.
+  using GetAllAlarmsCallback =
+      base::OnceCallback<void(std::vector<api::alarms::Alarm>)>;
+  // Passes the vector containing pending alarms for the given extension to
+  // `callback`.
   void GetAllAlarms(const ExtensionId& extension_id,
                     GetAllAlarmsCallback callback);
 
@@ -164,6 +160,7 @@ class AlarmManager : public BrowserContextKeyedAPI,
   FRIEND_TEST_ALL_PREFIXES(ExtensionAlarmsCreateStateStoreWriteEfficiency,
                            CreateAlarmStateStoreWriteEfficiency);
   FRIEND_TEST_ALL_PREFIXES(ExtensionAlarmsTest, OldPersistentAlarmFromStorage);
+  FRIEND_TEST_ALL_PREFIXES(ExtensionAlarmsTest, OldGranularityAlarmFromStorage);
   friend class BrowserContextKeyedAPIFactory<AlarmManager>;
 
   using AlarmMap = std::map<ExtensionId, AlarmList>;

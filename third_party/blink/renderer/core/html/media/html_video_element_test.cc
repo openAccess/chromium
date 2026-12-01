@@ -5,7 +5,9 @@
 #include "third_party/blink/renderer/core/html/media/html_video_element.h"
 
 #include "base/memory/raw_ptr.h"
+#include "base/token.h"
 #include "cc/layers/layer.h"
+#include "components/viz/common/surfaces/tracked_element_rects.h"
 #include "components/viz/test/test_context_provider.h"
 #include "media/base/video_frame.h"
 #include "media/gfx/paint_canvas_video_renderer.h"
@@ -14,6 +16,7 @@
 #include "third_party/blink/public/common/frame/frame_ad_evidence.h"
 #include "third_party/blink/public/platform/web_fullscreen_video_status.h"
 #include "third_party/blink/public/platform/web_media_player.h"
+#include "third_party/blink/public/platform/web_string.h"
 #include "third_party/blink/renderer/bindings/core/v8/idl_types.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
 #include "third_party/blink/renderer/core/fileapi/public_url_manager.h"
@@ -42,6 +45,7 @@
 #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/testing_platform_support.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
+#include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 
 using testing::_;
@@ -205,7 +209,9 @@ class AcceleratedCompositingTestPlatform : public TestingPlatformSupport {
   bool IsGpuCompositingDisabled() const override { return false; }
 };
 
-class ScopedFakeGpuContext {
+class [[nodiscard]] ScopedFakeGpuContext {
+  STACK_ALLOCATED();
+
  public:
   ScopedFakeGpuContext() {
     SharedGpuContext::Reset();
@@ -287,6 +293,42 @@ class HTMLVideoElementTest : public PaintTestConfigurations,
   std::unique_ptr<SaveVideoFrameLocalFrameHost> frame_host_;
 };
 INSTANTIATE_PAINT_TEST_SUITE_P(HTMLVideoElementTest);
+
+TEST_P(HTMLVideoElementTest, TracksMediaRedirectionTargetOnlyWhileRemoting) {
+  constexpr auto feature = viz::TrackedElementFeature::kMediaRedirection;
+  const base::Token first_id(1, 2);
+  video()->SetMediaRedirectionTargetId(first_id);
+  EXPECT_FALSE(video()->GetTrackedElementSubRect(feature));
+
+  video()->MediaRemotingStarted(WebString());
+  const auto* tracked = video()->GetTrackedElementSubRect(feature);
+  ASSERT_TRUE(tracked);
+  EXPECT_EQ(first_id, tracked->id.value());
+  EXPECT_FALSE(tracked->should_add_to_compositor_frame_metadata);
+
+  video()->MediaRemotingStopped(MediaPlayerClient::kMediaRemotingStopNoText);
+  EXPECT_FALSE(video()->GetTrackedElementSubRect(feature));
+
+  video()->MediaRemotingStarted(WebString());
+  EXPECT_FALSE(video()->GetTrackedElementSubRect(feature));
+  video()->MediaRemotingStopped(MediaPlayerClient::kMediaRemotingStopNoText);
+
+  const base::Token second_id(3, 4);
+  video()->SetMediaRedirectionTargetId(second_id);
+  video()->MediaRemotingStarted(WebString());
+  tracked = video()->GetTrackedElementSubRect(feature);
+  ASSERT_TRUE(tracked);
+  EXPECT_EQ(second_id, tracked->id.value());
+}
+
+TEST_P(HTMLVideoElementTest, StopDiscardsPendingMediaRedirectionTargetId) {
+  constexpr auto feature = viz::TrackedElementFeature::kMediaRedirection;
+  video()->SetMediaRedirectionTargetId(base::Token(1, 2));
+  video()->MediaRemotingStopped(MediaPlayerClient::kMediaRemotingStopNoText);
+
+  video()->MediaRemotingStarted(WebString());
+  EXPECT_FALSE(video()->GetTrackedElementSubRect(feature));
+}
 
 TEST_P(HTMLVideoElementTest, TrackChangeEventPropagationTest) {
   scoped_refptr<cc::Layer> layer = cc::Layer::Create();
@@ -548,12 +590,46 @@ TEST_P(HTMLVideoElementTest, DefaultPosterImage) {
   // the same poster image URL as what we just set.
   EXPECT_TRUE(video->IsDefaultPosterImageURL());
   EXPECT_EQ(kDefaultPosterImage, video->PosterImageURL());
+  EXPECT_EQ(KURL(kDefaultPosterImage), video->DefaultPosterImageURL());
 
   // Set the poster image of the video to something
   video->setAttribute(html_names::kPosterAttr,
                       AtomicString("http://www.example.com/bar.jpg"));
   EXPECT_FALSE(video->IsDefaultPosterImageURL());
   EXPECT_NE(kDefaultPosterImage, video->PosterImageURL());
+  EXPECT_EQ(KURL(kDefaultPosterImage), video->DefaultPosterImageURL());
+}
+
+TEST_P(HTMLVideoElementTest, DefaultPosterImageUpdatedOnMoveToNewDocument) {
+  const String kDefaultPosterImageA = "http://www.example.com/foo.jpg";
+  const String kDefaultPosterImageB = "http://www.example.com/bar.jpg";
+
+  GetDocument().GetSettings()->SetDefaultVideoPosterURL(kDefaultPosterImageA);
+
+  auto* video = MakeGarbageCollected<HTMLVideoElement>(GetDocument());
+  GetDocument().body()->appendChild(video);
+  EXPECT_TRUE(video->IsDefaultPosterImageURL());
+  EXPECT_EQ(KURL(kDefaultPosterImageA), video->PosterImageURL());
+  EXPECT_EQ(KURL(kDefaultPosterImageA), video->DefaultPosterImageURL());
+
+  // Move the video element to a second Page with a different default poster.
+  auto other_page = std::make_unique<DummyPageHolder>(gfx::Size(800, 600));
+  other_page->GetDocument().GetSettings()->SetDefaultVideoPosterURL(
+      kDefaultPosterImageB);
+  other_page->GetDocument().body()->appendChild(video);
+
+  EXPECT_TRUE(video->IsDefaultPosterImageURL());
+  EXPECT_EQ(KURL(kDefaultPosterImageB), video->PosterImageURL());
+  EXPECT_EQ(KURL(kDefaultPosterImageB), video->DefaultPosterImageURL());
+
+  // Move the video element to a third Page with no default poster configured.
+  auto empty_poster_page =
+      std::make_unique<DummyPageHolder>(gfx::Size(800, 600));
+  empty_poster_page->GetDocument().body()->appendChild(video);
+
+  EXPECT_TRUE(video->IsDefaultPosterImageURL());
+  EXPECT_TRUE(video->PosterImageURL().IsEmpty());
+  EXPECT_TRUE(video->DefaultPosterImageURL().IsEmpty());
 }
 
 TEST_P(HTMLVideoElementTest,

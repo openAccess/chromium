@@ -37,8 +37,8 @@
 #include "base/auto_reset.h"
 #include "base/feature_list.h"
 #include "base/logging.h"
+#include "base/metrics/field_trial_params.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/no_destructor.h"
 #include "base/notreached.h"
 #include "base/strings/strcat.h"
@@ -64,6 +64,7 @@
 #include "third_party/blink/public/platform/scheduler/web_scoped_virtual_time_pauser.h"
 #include "third_party/blink/public/platform/web_url.h"
 #include "third_party/blink/public/platform/web_url_request.h"
+#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
 #include "third_party/blink/renderer/platform/bindings/script_forbidden_scope.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/persistent.h"
@@ -134,6 +135,14 @@ String LinkAsAttributeToString(network::mojom::LinkAsAttribute as) {
     case network::mojom::LinkAsAttribute::kUnspecified:
       return "fetch";
   }
+}
+
+// Returns true if `initiator_world` (e.g. a request's `WorldForCsp()`) is an
+// isolated world, such as that of an extension content script. Loads and
+// network hints initiated by isolated worlds must not be exposed to the page,
+// e.g. through Resource Timing or the SpeculationMeasurement API.
+bool IsInitiatedByIsolatedWorld(const DOMWrapperWorld* initiator_world) {
+  return initiator_world && initiator_world->IsIsolatedWorld();
 }
 
 constexpr base::TimeDelta kKeepaliveLoadersTimeout = base::Seconds(30);
@@ -280,6 +289,92 @@ bool ShouldResourceBeKeptStrongReference(
          !resource->GetResponse().CacheControlContainsNoStore();
 }
 
+// Disables Blink `MemoryCache` revalidation
+// (`RevalidationPolicy::kRevalidate`), falling back to
+// `RevalidationPolicy::kReload` for all `ResourceType`s by default. Individual
+// types can be kept enabled via the per-`ResourceType` `FeatureParam`s below.
+BASE_FEATURE(kDisableMemoryCacheRevalidation,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE_PARAM(bool,
+                   kDisableMemoryCacheRevalidationImage,
+                   &kDisableMemoryCacheRevalidation,
+                   true);
+BASE_FEATURE_PARAM(bool,
+                   kDisableMemoryCacheRevalidationCSSStyleSheet,
+                   &kDisableMemoryCacheRevalidation,
+                   true);
+BASE_FEATURE_PARAM(bool,
+                   kDisableMemoryCacheRevalidationScript,
+                   &kDisableMemoryCacheRevalidation,
+                   true);
+BASE_FEATURE_PARAM(bool,
+                   kDisableMemoryCacheRevalidationFont,
+                   &kDisableMemoryCacheRevalidation,
+                   true);
+BASE_FEATURE_PARAM(bool,
+                   kDisableMemoryCacheRevalidationSVGDocument,
+                   &kDisableMemoryCacheRevalidation,
+                   true);
+BASE_FEATURE_PARAM(bool,
+                   kDisableMemoryCacheRevalidationXSLStyleSheet,
+                   &kDisableMemoryCacheRevalidation,
+                   true);
+BASE_FEATURE_PARAM(bool,
+                   kDisableMemoryCacheRevalidationLinkPrefetch,
+                   &kDisableMemoryCacheRevalidation,
+                   true);
+BASE_FEATURE_PARAM(bool,
+                   kDisableMemoryCacheRevalidationSpeculationRules,
+                   &kDisableMemoryCacheRevalidation,
+                   true);
+BASE_FEATURE_PARAM(bool,
+                   kDisableMemoryCacheRevalidationMock,
+                   &kDisableMemoryCacheRevalidation,
+                   true);
+BASE_FEATURE_PARAM(bool,
+                   kDisableMemoryCacheRevalidationDictionary,
+                   &kDisableMemoryCacheRevalidation,
+                   true);
+
+bool ShouldDisableMemoryCacheRevalidation(ResourceType type) {
+  if (!base::FeatureList::IsEnabled(kDisableMemoryCacheRevalidation)) {
+    return false;
+  }
+  switch (type) {
+    case ResourceType::kImage:
+      return kDisableMemoryCacheRevalidationImage.Get();
+    case ResourceType::kCSSStyleSheet:
+      return kDisableMemoryCacheRevalidationCSSStyleSheet.Get();
+    case ResourceType::kScript:
+      return kDisableMemoryCacheRevalidationScript.Get();
+    case ResourceType::kFont:
+      return kDisableMemoryCacheRevalidationFont.Get();
+    case ResourceType::kSVGDocument:
+      return kDisableMemoryCacheRevalidationSVGDocument.Get();
+    case ResourceType::kXSLStyleSheet:
+      return kDisableMemoryCacheRevalidationXSLStyleSheet.Get();
+    case ResourceType::kLinkPrefetch:
+      return kDisableMemoryCacheRevalidationLinkPrefetch.Get();
+    case ResourceType::kSpeculationRules:
+      return kDisableMemoryCacheRevalidationSpeculationRules.Get();
+    case ResourceType::kMock:
+      return kDisableMemoryCacheRevalidationMock.Get();
+    case ResourceType::kDictionary:
+      return kDisableMemoryCacheRevalidationDictionary.Get();
+    case ResourceType::kRaw:
+    case ResourceType::kTextTrack:
+    case ResourceType::kAudio:
+    case ResourceType::kVideo:
+    case ResourceType::kManifest:
+      // `RawResource` is never added to `MemoryCache` and does not support
+      // revalidation (see `ShouldResourceBeAddedToMemoryCache()` and
+      // `InitializeRevalidation()`).
+      // Returning `true` for consistency with the default `true` value of the
+      // other types.
+      return true;
+  }
+}
+
 static ResourceFetcher::ResourceFetcherSet& MainThreadFetchersSet() {
   static base::NoDestructor<Persistent<ResourceFetcher::ResourceFetcherSet>>
       fetchers(MakeGarbageCollected<ResourceFetcher::ResourceFetcherSet>());
@@ -367,6 +462,20 @@ void MaybeRecordBoostImagePriorityReason(const bool is_first_n,
 
 std::string_view LinkPreloadStrForHistogram(bool link_preload) {
   return link_preload ? "LinkPreload" : "NoLinkPreload";
+}
+
+// Returns whether a fetch made with `request` and `options` must not be
+// reported to Resource Timing, regardless of whether it was served from the
+// network or from the MemoryCache.
+bool IsExcludedFromResourceTiming(const ResourceRequestHead& request,
+                                  const ResourceLoaderOptions& options) {
+  // Resources fetched by origin-dirty style sheets are not exposed.
+  if (request.IsFromOriginDirtyStyleSheet()) {
+    return true;
+  }
+  // Resource timing entries that correspond to resources fetched by extensions
+  // are precluded.
+  return IsInitiatedByIsolatedWorld(options.WorldForCsp());
 }
 
 }  // namespace
@@ -894,13 +1003,15 @@ bool ResourceFetcher::ResourceNeedsLoad(Resource* resource,
 
 void ResourceFetcher::DidLoadResourceFromMemoryCache(
     Resource* resource,
-    const ResourceRequest& request,
-    bool is_static_data,
-    RenderBlockingBehavior render_blocking_behavior) {
+    const FetchParameters& params,
+    bool is_static_data) {
   if (IsDetached() || !resource_load_observer_) {
     return;
   }
   base::ElapsedTimer timer;
+  const ResourceRequest& request = params.GetResourceRequest();
+  const RenderBlockingBehavior render_blocking_behavior =
+      params.GetRenderBlockingBehavior();
 
   if (!is_static_data) {
     MarkEarlyHintConsumedIfNeeded(request.InspectorId(), resource,
@@ -931,20 +1042,6 @@ void ResourceFetcher::DidLoadResourceFromMemoryCache(
 
   if (!is_static_data) {
     base::TimeTicks now = base::TimeTicks::Now();
-    ResourceResponse final_response = resource->GetResponse();
-    final_response.SetResourceLoadTiming(nullptr);
-    final_response.SetEncodedDataLength(0);
-    // Resources loaded from memory cache should be reported the first time
-    // they're used.
-    KURL initial_url =
-        resource->GetResourceRequest().GetRedirectInfo().has_value()
-            ? resource->GetResourceRequest().GetRedirectInfo()->original_url
-            : resource->GetResourceRequest().Url();
-    mojom::blink::ResourceTimingInfoPtr info =
-        CreateResourceTimingInfo(now, initial_url, &final_response);
-    info->response_end = now;
-    info->render_blocking_status =
-        render_blocking_behavior == RenderBlockingBehavior::kBlocking;
 
     // Create a ResourceLoadTiming object and store LCP breakdown timings for
     // images.
@@ -952,9 +1049,9 @@ void ResourceFetcher::DidLoadResourceFromMemoryCache(
       // The resource_load_timing may be null in tests.
       if (ResourceLoadTiming* resource_load_timing =
               resource->GetResponse().GetResourceLoadTiming()) {
-        resource_load_timing->SetDiscoveryTime(info->start_time);
-        resource_load_timing->SetSendStart(info->start_time);
-        resource_load_timing->SetResponseEnd(info->start_time);
+        resource_load_timing->SetDiscoveryTime(now);
+        resource_load_timing->SetSendStart(now);
+        resource_load_timing->SetResponseEnd(now);
       }
     }
 
@@ -962,8 +1059,29 @@ void ResourceFetcher::DidLoadResourceFromMemoryCache(
                                       ? AtomicString(kEarlyHintsInitiatorType)
                                       : resource->Options().initiator_info.name;
     // If the fetch originated from user agent CSS we do not emit a resource
-    // timing entry.
-    if (initiator_type != fetch_initiator_type_names::kUacss) {
+    // timing entry. Otherwise, apply the same restrictions as for network
+    // loads (see HandleLoaderFinish() and PopulateAndAddResourceTimingInfo()),
+    // so that the MemoryCache doesn't expose entries that a network load
+    // wouldn't, e.g. for chrome-extension:// URLs or for fetches initiated by
+    // isolated worlds. Check the current request rather than `resource`, as
+    // the latter may have been fetched by another ResourceFetcher.
+    if (initiator_type != fetch_initiator_type_names::kUacss &&
+        resource->GetResponse().ShouldPopulateResourceTiming() &&
+        !IsExcludedFromResourceTiming(request, params.Options())) {
+      ResourceResponse final_response = resource->GetResponse();
+      final_response.SetResourceLoadTiming(nullptr);
+      final_response.SetEncodedDataLength(0);
+      // Resources loaded from memory cache should be reported the first time
+      // they're used.
+      KURL initial_url =
+          resource->GetResourceRequest().GetRedirectInfo().has_value()
+              ? resource->GetResourceRequest().GetRedirectInfo()->original_url
+              : resource->GetResourceRequest().Url();
+      mojom::blink::ResourceTimingInfoPtr info =
+          CreateResourceTimingInfo(now, initial_url, &final_response);
+      info->response_end = now;
+      info->render_blocking_status =
+          render_blocking_behavior == RenderBlockingBehavior::kBlocking;
       scheduled_resource_timing_reports_.push_back(
           ScheduledResourceTimingInfo{std::move(info), initiator_type});
 
@@ -1186,7 +1304,6 @@ ResourceFetcher::MapToPolicyForMetrics(RevalidationPolicy policy,
 }
 
 void ResourceFetcher::UpdateMemoryCacheStats(
-    Resource* resource,
     RevalidationPolicyForMetrics policy,
     const FetchParameters& params,
     const ResourceFactory& factory,
@@ -1201,24 +1318,9 @@ void ResourceFetcher::UpdateMemoryCacheStats(
   } else {
     RecordResourceHistogram("", factory.GetType(), policy);
   }
-
-  // Aims to count Resource only referenced from MemoryCache (i.e. what would be
-  // dead if MemoryCache holds weak references to Resource). Currently we check
-  // references to Resource from ResourceClient and `preloads_` only, because
-  // they are major sources of references.
-  if (resource && !resource->IsAlive() && !ContainsAsPreload(resource)) {
-    RecordResourceHistogram("Dead.", factory.GetType(), policy);
-  }
-
-  // Async (and defer) scripts may have more cache misses, track them
-  // separately. See https://crbug.com/1043679 for context.
-  if (params.Defer() != FetchParameters::DeferOption::kNoDefer &&
-      factory.GetType() == ResourceType::kScript) {
-    UMA_HISTOGRAM_ENUMERATION(RESOURCE_HISTOGRAM_PREFIX "AsyncScript", policy);
-  }
 }
 
-bool ResourceFetcher::ContainsAsPreload(Resource* resource) const {
+bool ResourceFetcher::ContainsAsPreloadForTesting(Resource* resource) const {
   auto it = preloads_.find(PreloadKey(resource->Url(), resource->GetType()));
   return it != preloads_.end() && it->value == resource;
 }
@@ -1484,8 +1586,7 @@ Resource* ResourceFetcher::RequestResource(FetchParameters& params,
     prepare_helper.UpgradeForLoaderIfNecessary(pauser);
   }
 
-  UpdateMemoryCacheStats(resource,
-                         MapToPolicyForMetrics(policy, resource, defer_policy),
+  UpdateMemoryCacheStats(MapToPolicyForMetrics(policy, resource, defer_policy),
                          params, factory, is_static_data);
 
   switch (policy) {
@@ -1546,8 +1647,7 @@ Resource* ResourceFetcher::RequestResource(FetchParameters& params,
       resource->GetStatus() == ResourceStatus::kCached &&
       !in_cached_resources_map) {
     // Loaded from MemoryCache.
-    DidLoadResourceFromMemoryCache(resource, resource_request, is_static_data,
-                                   params.GetRenderBlockingBehavior());
+    DidLoadResourceFromMemoryCache(resource, params, is_static_data);
   }
   if (!is_stale_revalidation) {
     String resource_url =
@@ -1655,38 +1755,18 @@ void ResourceFetcher::InitializeRevalidation(
   // RawResource doesn't support revalidation.
   CHECK(!IsRawResource(*resource));
 
-  revalidating_request.SetIsRevalidating(true);
-
   const AtomicString& last_modified =
       resource->GetResponse().HttpHeaderField(http_names::kLastModified);
   const AtomicString& e_tag =
       resource->GetResponse().HttpHeaderField(http_names::kETag);
-  if (!last_modified.empty() || !e_tag.empty()) {
-    DCHECK_NE(mojom::blink::FetchCacheMode::kBypassCache,
-              revalidating_request.GetCacheMode());
-    if (revalidating_request.GetCacheMode() ==
-        mojom::blink::FetchCacheMode::kValidateCache) {
-      if (!base::FeatureList::IsEnabled(network::features::kSafeRevalidation)) {
-        revalidating_request.SetHttpHeaderField(http_names::kCacheControl,
-                                                AtomicString("max-age=0"));
-      }
-    }
+  DCHECK((last_modified.empty() && e_tag.empty()) ||
+         revalidating_request.GetCacheMode() !=
+             mojom::blink::FetchCacheMode::kBypassCache);
+  if (!last_modified.empty()) {
+    revalidating_request.SetRevalidationLastModified(last_modified);
   }
-  if (base::FeatureList::IsEnabled(network::features::kSafeRevalidation)) {
-    if (!last_modified.empty()) {
-      revalidating_request.SetRevalidationLastModified(last_modified);
-    }
-    if (!e_tag.empty()) {
-      revalidating_request.SetRevalidationEtag(e_tag);
-    }
-  } else {
-    if (!last_modified.empty()) {
-      revalidating_request.SetHttpHeaderField(http_names::kIfModifiedSince,
-                                              last_modified);
-    }
-    if (!e_tag.empty()) {
-      revalidating_request.SetHttpHeaderField(http_names::kIfNoneMatch, e_tag);
-    }
+  if (!e_tag.empty()) {
+    revalidating_request.SetRevalidationEtag(e_tag);
   }
 
   resource->SetRevalidatingRequest(revalidating_request);
@@ -1866,6 +1946,18 @@ Resource* ResourceFetcher::MatchPreload(
     return nullptr;
   }
 
+  // As preloads aren't partitioned by world (see the TODO above), a main world
+  // <link rel=preload> request (`params`) may be merged below into an existing
+  // preload (`resource`) that was initiated by an isolated world, and hence
+  // wasn't recorded for the SpeculationMeasurement API. Record the main world's
+  // preload on its own behalf in that case, under its own URL, so as not to
+  // expose the isolated world's (e.g. if it has a different fragment).
+  if (params.IsLinkPreload() &&
+      !IsInitiatedByIsolatedWorld(params.Options().WorldForCsp()) &&
+      IsInitiatedByIsolatedWorld(resource->Options().WorldForCsp())) {
+    RecordLinkPreload(params.Url(), type, params);
+  }
+
   if (params.IsSpeculativePreload()) {
     return resource;
   }
@@ -1896,8 +1988,12 @@ Resource* ResourceFetcher::MatchPreload(
   resource->MatchPreload(params);
   preloads_.erase(it);
 
+  // Don't let isolated world consumers mark preloads as used. Note that
+  // `preload_records_` is keyed by URL alone, so the record may belong to a
+  // main world preload of the same URL with a different resource type.
   if (RuntimeEnabledFeatures::SpeculationMeasurementEnabled(
-          context_->GetFeatureContext())) {
+          context_->GetFeatureContext()) &&
+      !IsInitiatedByIsolatedWorld(params.Options().WorldForCsp())) {
     auto record_it = preload_records_.find(resource->Url());
     if (record_it != preload_records_.end()) {
       record_it->value.used_time = base::TimeTicks::Now();
@@ -1976,6 +2072,9 @@ void ResourceFetcher::PrintPreloadMismatch(Resource* resource,
     case Resource::MatchStatus::kPreventAllCrossTargetWorldReuse:
       builder.Append("because it is a cross-target-world resource mismatch.");
       break;
+    case Resource::MatchStatus::kSiteForCookiesDoesNotMatch:
+      builder.Append("because the site for cookies does not match.");
+      break;
   }
   console_logger_->AddConsoleMessage(mojom::ConsoleMessageSource::kOther,
                                      mojom::ConsoleMessageLevel::kWarning,
@@ -2017,14 +2116,24 @@ void ResourceFetcher::InsertAsPreloadIfNecessary(Resource* resource,
   // SpeculationMeasurement API. Speculative preloads from the HTML parser
   // are not developer-initiated and should not be reported.
   if (params.IsLinkPreload()) {
-    const KURL& url = resource->Url();
-    if (!preload_records_.Contains(url)) {
-      PreloadInfo info;
-      info.as = GetAsAttributeFromResourceType(resource->GetType());
-      info.crossorigin = params.GetCrossOriginAttributeValue();
-      preload_records_.insert(url, std::move(info));
-    }
+    RecordLinkPreload(resource->Url(), resource->GetType(), params);
   }
+}
+
+void ResourceFetcher::RecordLinkPreload(const KURL& url,
+                                        ResourceType type,
+                                        const FetchParameters& params) {
+  DCHECK(params.IsLinkPreload());
+  // Preloads initiated by isolated worlds (e.g. <link rel=preload> elements
+  // inserted by extension content scripts) must not be exposed to the page.
+  if (IsInitiatedByIsolatedWorld(params.Options().WorldForCsp()) ||
+      preload_records_.Contains(url)) {
+    return;
+  }
+  PreloadInfo info;
+  info.as = GetAsAttributeFromResourceType(type);
+  info.crossorigin = params.GetCrossOriginAttributeValue();
+  preload_records_.insert(url, std::move(info));
 }
 
 bool ResourceFetcher::IsImageResourceDisallowedToBeReused(
@@ -2271,6 +2380,10 @@ ResourceFetcher::DetermineRevalidationPolicyInternal(
         return {RevalidationPolicy::kUse,
                 "Merged to the revalidate request which has not yet started."};
       }
+      if (ShouldDisableMemoryCacheRevalidation(type)) {
+        return {RevalidationPolicy::kReload,
+                "Reload due to disabled MemoryCache revalidation."};
+      }
       return {RevalidationPolicy::kRevalidate, ""};
     }
 
@@ -2448,9 +2561,13 @@ void ResourceFetcher::SetEarlyHintsPreloadedResources(
 
 void ResourceFetcher::RecordPreconnect(const KURL& url,
                                        CrossOriginAttributeValue crossorigin,
-                                       bool early_hints) {
+                                       bool early_hints,
+                                       const DOMWrapperWorld* initiator_world) {
   if (!RuntimeEnabledFeatures::SpeculationMeasurementEnabled(
           context_->GetFeatureContext())) {
+    return;
+  }
+  if (IsInitiatedByIsolatedWorld(initiator_world)) {
     return;
   }
   if (!url.IsValid()) {
@@ -3108,9 +3225,7 @@ void ResourceFetcher::EmulateLoadStartedForInspector(
     return;
   }
   DCHECK_EQ(resource->GetStatus(), ResourceStatus::kCached);
-  DidLoadResourceFromMemoryCache(resource, params.GetResourceRequest(),
-                                 false /* is_static_data */,
-                                 params.GetRenderBlockingBehavior());
+  DidLoadResourceFromMemoryCache(resource, params, /*is_static_data=*/false);
 }
 
 void ResourceFetcher::PrepareForLeakDetection() {
@@ -3203,14 +3318,8 @@ void ResourceFetcher::PopulateAndAddResourceTimingInfo(
     Resource* resource,
     const PendingResourceTimingInfo& pending_info,
     base::TimeTicks response_end) {
-  if (resource->GetResourceRequest().IsFromOriginDirtyStyleSheet()) {
-    return;
-  }
-
-  // Resource timing entries that correspond to resources fetched by extensions
-  // are precluded.
-  if (resource->Options().WorldForCsp() &&
-      resource->Options().WorldForCsp()->IsIsolatedWorld()) {
+  if (IsExcludedFromResourceTiming(resource->GetResourceRequest(),
+                                   resource->Options())) {
     return;
   }
 
@@ -3348,11 +3457,23 @@ void ResourceFetcher::MarkEarlyHintConsumedIfNeeded(
           : resource->GetResourceRequest().Url();
   auto iter = unused_early_hints_preloaded_resources_.find(initial_url);
   if (iter != unused_early_hints_preloaded_resources_.end()) {
-    unused_early_hints_preloaded_resources_.erase(iter);
-    // Mark as used in preload_records_ for the SpeculationMeasurement API.
-    auto record_it = preload_records_.find(initial_url);
-    if (record_it != preload_records_.end()) {
-      record_it->value.used_time = base::TimeTicks::Now();
+    // Early Hints preloads are made on behalf of the document, so loads
+    // initiated by isolated worlds (e.g. extension content scripts) don't
+    // consume them. Otherwise, the page could observe such loads, as its own
+    // later load wouldn't be attributed to Early Hints (e.g. in Resource
+    // Timing's `initiatorType`), nor mark the preload as used for the
+    // SpeculationMeasurement API.
+    if (!IsInitiatedByIsolatedWorld(resource->Options().WorldForCsp())) {
+      unused_early_hints_preloaded_resources_.erase(iter);
+      // Mark as used in preload_records_ for the SpeculationMeasurement API,
+      // unless it was already used. That happens when a <link rel=preload> of
+      // the same URL was matched by a consumer in MatchPreload() before its
+      // response consumed the Early Hints preload here.
+      auto record_it = preload_records_.find(initial_url);
+      if (record_it != preload_records_.end() &&
+          !record_it->value.used_time.has_value()) {
+        record_it->value.used_time = base::TimeTicks::Now();
+      }
     }
     // The network service may not reuse the response fetched by the early hints
     // due to cache control policies.

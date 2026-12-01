@@ -4,10 +4,12 @@
 
 #include "third_party/blink/renderer/core/html/media/html_media_element.h"
 
+#include "base/functional/function_ref.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/test/gtest_util.h"
 #include "base/time/time_override.h"
+#include "base/unguessable_token.h"
 #include "media/base/media_content_type.h"
 #include "media/base/media_switches.h"
 #include "media/base/media_track.h"
@@ -21,6 +23,8 @@
 #include "third_party/blink/public/platform/web_audio_source_provider_impl.h"
 #include "third_party/blink/public/platform/web_media_player.h"
 #include "third_party/blink/public/platform/web_media_player_source.h"
+#include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
 #include "third_party/blink/renderer/core/css/css_default_style_sheets.h"
 #include "third_party/blink/renderer/core/dom/dom_implementation.h"
 #include "third_party/blink/renderer/core/dom/element.h"
@@ -43,7 +47,9 @@
 #include "third_party/blink/renderer/core/html/track/text_track.h"
 #include "third_party/blink/renderer/core/html/track/text_track_list.h"
 #include "third_party/blink/renderer/core/html/track/video_track_list.h"
+#include "third_party/blink/renderer/core/intersection_observer/intersection_observer_entry.h"
 #include "third_party/blink/renderer/core/loader/empty_clients.h"
+#include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/testing/dummy_page_holder.h"
 #include "third_party/blink/renderer/platform/audio/audio_bus.h"
 #include "third_party/blink/renderer/platform/audio/audio_source_provider_client.h"
@@ -62,6 +68,8 @@
 #include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 #include "ui/gfx/geometry/size.h"
+#include "v8/include/v8-isolate.h"
+#include "v8/include/v8-promise.h"
 
 using ::testing::_;
 using ::testing::AnyNumber;
@@ -100,6 +108,15 @@ void SimulateRequestSeekTo(HTMLMediaElement* element,
   static_cast<media::mojom::blink::MediaPlayer*>(element)->RequestSeekTo(
       seek_time);
 }
+
+class EventCountingListener final : public NativeEventListener {
+ public:
+  void Invoke(ExecutionContext*, Event*) override { ++count_; }
+  int count() const { return count_; }
+
+ private:
+  int count_ = 0;
+};
 
 enum class TestURLScheme {
   kHttp,
@@ -161,6 +178,7 @@ class MockWebMediaPlayer : public EmptyWebMediaPlayer {
   MOCK_METHOD0(UnlockBackgroundPlayback, void());
   MOCK_METHOD1(Pause, void(PauseReason));
   MOCK_METHOD1(Seek, void(double));
+  MOCK_METHOD1(SetVolumeMultiplier, void(double));
   MOCK_METHOD0(OnTimeUpdate, void());
   MOCK_CONST_METHOD0(Paused, bool());
   MOCK_CONST_METHOD0(Seekable, WebTimeRanges());
@@ -426,8 +444,10 @@ enum class MediaTestParam { kAudio, kVideo };
 
 }  // namespace
 
-class HTMLMediaElementTest : public testing::TestWithParam<MediaTestParam> {
+class HTMLMediaElementTestBase : public testing::Test {
  protected:
+  virtual MediaTestParam GetMediaTestParam() const = 0;
+
   void SetUp() override {
     // Sniff the media player pointer to facilitate mocking.
     auto mock_media_player =
@@ -459,7 +479,7 @@ class HTMLMediaElementTest : public testing::TestWithParam<MediaTestParam> {
         MakeGarbageCollected<WebMediaStubLocalFrameClient>(
             std::move(mock_media_player)));
 
-    if (GetParam() == MediaTestParam::kAudio) {
+    if (GetMediaTestParam() == MediaTestParam::kAudio) {
       media_ = MakeGarbageCollected<HTMLAudioElement>(
           dummy_page_holder_->GetDocument());
     } else {
@@ -493,6 +513,39 @@ class HTMLMediaElementTest : public testing::TestWithParam<MediaTestParam> {
   MockWebMediaPlayer* MockMediaPlayer() { return media_player_; }
 
   bool WasAutoplayInitiated() { return Media()->WasAutoplayInitiated(); }
+
+  bool HasAutoplayIntersectionObserver() const {
+    return !!Media()->autoplay_policy_->autoplay_intersection_observer_;
+  }
+
+  void UpdateAutoplayVisibility(bool visible) {
+    Media()->autoplay_policy_->UpdateAutoplayMutedWhenVisible(visible);
+  }
+
+  void QueueInvisibleAutoplayIntersection() {
+    std::optional<IntersectionGeometry::RootGeometry> root_geometry;
+    IntersectionGeometry geometry(nullptr, *Media(), {}, {0}, {}, {}, {},
+                                  root_geometry);
+    auto* entry =
+        MakeGarbageCollected<IntersectionObserverEntry>(geometry, 0, Media());
+    ASSERT_EQ(0, entry->intersectionRatio());
+    Media()->autoplay_policy_->OnIntersectionChangedForAutoplay({entry});
+  }
+
+  void PrepareMutedAttributeAutoplay(AutoplayPolicy::Type policy) {
+    Media()->GetDocument().GetSettings()->SetAutoplayPolicy(policy);
+    Media()->GetDocument().GetPage()->SetInitialAutoplayRestrictionForTesting(
+        true);
+    Media()->setMuted(true);
+    Media()->SetBooleanAttribute(html_names::kPlaysinlineAttr, true);
+    Media()->SetBooleanAttribute(html_names::kAutoplayAttr, true);
+    Media()->SetSrc(SrcSchemeToURL(TestURLScheme::kHttp));
+    test::RunPendingTasks();
+    SetReadyState(HTMLMediaElement::kHaveEnoughData);
+    test::RunPendingTasks();
+    ASSERT_TRUE(HasAutoplayIntersectionObserver());
+    ASSERT_TRUE(Media()->paused());
+  }
 
   bool CouldPlayIfEnoughData() { return Media()->CouldPlayIfEnoughData(); }
 
@@ -901,12 +954,138 @@ class HTMLMediaElementTest : public testing::TestWithParam<MediaTestParam> {
       media_player_host_receiver_{&media_player_host_};
 };
 
+class HTMLMediaElementTest
+    : public HTMLMediaElementTestBase,
+      public testing::WithParamInterface<MediaTestParam> {
+ protected:
+  MediaTestParam GetMediaTestParam() const override { return GetParam(); }
+};
+
+class HTMLVideoElementAutoplayTest : public HTMLMediaElementTestBase {
+ protected:
+  MediaTestParam GetMediaTestParam() const override {
+    return MediaTestParam::kVideo;
+  }
+};
+
 INSTANTIATE_TEST_SUITE_P(Audio,
                          HTMLMediaElementTest,
                          testing::Values(MediaTestParam::kAudio));
 INSTANTIATE_TEST_SUITE_P(Video,
                          HTMLMediaElementTest,
                          testing::Values(MediaTestParam::kVideo));
+
+TEST_P(HTMLMediaElementTest, ContentVisibilityMediaPlaybackDisabled) {
+  ScopedContentVisibilityMediaPlaybackForTest scoped_feature(false);
+  Media()->GetDocument().body()->AppendChild(Media());
+  WaitForPlayer();
+  UpdateLifecyclePhases();
+  testing::Mock::VerifyAndClearExpectations(MockMediaPlayer());
+
+  EXPECT_CALL(*MockMediaPlayer(), SetVolumeMultiplier(_)).Times(0);
+  Media()->GetDocument().body()->setAttribute(
+      html_names::kStyleAttr, AtomicString("content-visibility: hidden"));
+  UpdateLifecyclePhases();
+  testing::Mock::VerifyAndClearExpectations(MockMediaPlayer());
+
+  auto* listener = MakeGarbageCollected<EventCountingListener>();
+  Media()->addEventListener(event_type_names::kVolumechange, listener);
+  Media()->setVolume(0.5);
+  test::RunPendingTasks();
+  EXPECT_EQ(1, listener->count());
+}
+
+TEST_P(HTMLMediaElementTest,
+       MutedWithoutPausingWhileSkippedByContentVisibility) {
+  ScopedContentVisibilityMediaPlaybackForTest scoped_feature(true);
+  Media()->GetDocument().body()->AppendChild(Media());
+  WaitForPlayer();
+  UpdateLifecyclePhases();
+  testing::Mock::VerifyAndClearExpectations(MockMediaPlayer());
+
+  EXPECT_CALL(*MockMediaPlayer(), SetVolumeMultiplier(0));
+  EXPECT_CALL(*MockMediaPlayer(), Pause(_)).Times(0);
+  Media()->GetDocument().body()->setAttribute(
+      html_names::kStyleAttr, AtomicString("content-visibility: hidden"));
+  UpdateLifecyclePhases();
+  EXPECT_FALSE(Media()->muted());
+  EXPECT_FALSE(Media()->paused());
+
+  testing::Mock::VerifyAndClearExpectations(MockMediaPlayer());
+  EXPECT_CALL(*MockMediaPlayer(), SetVolumeMultiplier(1));
+  Media()->GetDocument().body()->setAttribute(
+      html_names::kStyleAttr, AtomicString("content-visibility: visible"));
+  UpdateLifecyclePhases();
+  EXPECT_FALSE(Media()->muted());
+}
+
+TEST_P(HTMLMediaElementTest, MutedWhenSelfSkippedByContentVisibility) {
+  if (GetParam() != MediaTestParam::kVideo) {
+    return;
+  }
+
+  ScopedContentVisibilityMediaPlaybackForTest scoped_feature(true);
+  Media()->GetDocument().body()->AppendChild(Media());
+  WaitForPlayer();
+  UpdateLifecyclePhases();
+  testing::Mock::VerifyAndClearExpectations(MockMediaPlayer());
+
+  EXPECT_CALL(*MockMediaPlayer(), SetVolumeMultiplier(0));
+  Media()->setAttribute(html_names::kStyleAttr,
+                        AtomicString("content-visibility: hidden"));
+  UpdateLifecyclePhases();
+  testing::Mock::VerifyAndClearExpectations(MockMediaPlayer());
+}
+
+TEST_P(HTMLMediaElementTest, DefersEventsWhileSkippedByContentVisibility) {
+  ScopedContentVisibilityMediaPlaybackForTest scoped_feature(true);
+  Media()->GetDocument().body()->AppendChild(Media());
+  WaitForPlayer();
+  UpdateLifecyclePhases();
+
+  Media()->GetDocument().body()->setAttribute(
+      html_names::kStyleAttr, AtomicString("content-visibility: hidden"));
+  UpdateLifecyclePhases();
+  test::RunPendingTasks();
+
+  auto* listener = MakeGarbageCollected<EventCountingListener>();
+  Media()->addEventListener(event_type_names::kVolumechange, listener);
+  Media()->setVolume(0.5);
+  Media()->setVolume(0.75);
+  test::RunPendingTasks();
+  EXPECT_EQ(listener->count(), 0);
+
+  Media()->GetDocument().body()->setAttribute(
+      html_names::kStyleAttr, AtomicString("content-visibility: visible"));
+  UpdateLifecyclePhases();
+  test::RunPendingTasks();
+  EXPECT_EQ(listener->count(), 2);
+}
+
+TEST_P(HTMLMediaElementTest, PictureInPictureStaysAudibleWhenSkipped) {
+  if (GetParam() != MediaTestParam::kVideo) {
+    return;
+  }
+
+  ScopedContentVisibilityMediaPlaybackForTest scoped_feature(true);
+  auto* video = To<HTMLVideoElement>(Media());
+  video->GetDocument().body()->AppendChild(video);
+  WaitForPlayer();
+  UpdateLifecyclePhases();
+  video->GetDocument().body()->setAttribute(
+      html_names::kStyleAttr, AtomicString("content-visibility: hidden"));
+  UpdateLifecyclePhases();
+  testing::Mock::VerifyAndClearExpectations(MockMediaPlayer());
+
+  EXPECT_CALL(*MockMediaPlayer(), SetVolumeMultiplier(1));
+  video->SetPersistentState(true);
+  EXPECT_FALSE(video->paused());
+
+  testing::Mock::VerifyAndClearExpectations(MockMediaPlayer());
+  EXPECT_CALL(*MockMediaPlayer(), SetVolumeMultiplier(0));
+  video->SetPersistentState(false);
+  testing::Mock::VerifyAndClearExpectations(MockMediaPlayer());
+}
 
 TEST_P(HTMLMediaElementTest, VideoFrameAvailability) {
   if (GetParam() != MediaTestParam::kVideo) {
@@ -1163,6 +1342,234 @@ TEST_P(HTMLMediaElementTest,
   Media()->Play();
 
   EXPECT_TRUE(WasAutoplayInitiated());
+}
+
+TEST_P(HTMLMediaElementTest,
+       InitialAutoplayRestrictionChangesAffectExistingElement) {
+  Media()->GetDocument().GetSettings()->SetAutoplayPolicy(
+      AutoplayPolicy::Type::kNoUserGestureRequired);
+  Media()->GetDocument().GetPage()->SetInitialAutoplayRestrictionForTesting(
+      true);
+
+  EXPECT_EQ(DOMExceptionCode::kNotAllowedError, Media()->Play());
+
+  Media()->GetDocument().GetPage()->SetInitialAutoplayRestrictionForTesting(
+      false);
+  EXPECT_EQ(std::nullopt, Media()->Play());
+
+  Media()->pause();
+  Media()->GetDocument().GetPage()->SetInitialAutoplayRestrictionForTesting(
+      true);
+  EXPECT_EQ(DOMExceptionCode::kNotAllowedError, Media()->Play());
+}
+
+TEST_P(HTMLMediaElementTest,
+       ActivatedPlaybackReleasesRestrictionAndGestureLock) {
+  Document& document = Media()->GetDocument();
+  document.GetSettings()->SetAutoplayPolicy(
+      AutoplayPolicy::Type::kUserGestureRequired);
+  HTMLMediaElement* media;
+  if (GetParam() == MediaTestParam::kAudio) {
+    media = MakeGarbageCollected<HTMLAudioElement>(document);
+  } else {
+    media = MakeGarbageCollected<HTMLVideoElement>(document);
+  }
+  EXPECT_EQ(DOMExceptionCode::kNotAllowedError, media->Play());
+  document.GetPage()->SetInitialAutoplayRestrictionForTesting(true);
+  LocalFrame::NotifyUserActivation(
+      document.GetFrame(), mojom::UserActivationNotificationType::kTest);
+
+  EXPECT_EQ(std::nullopt, media->Play());
+  EXPECT_FALSE(document.GetPage()->HasInitialAutoplayRestriction());
+  media->pause();
+  EXPECT_TRUE(LocalFrame::ConsumeTransientUserActivation(document.GetFrame()));
+  ASSERT_FALSE(LocalFrame::HasTransientUserActivation(document.GetFrame()));
+  EXPECT_EQ(std::nullopt, media->Play());
+}
+
+TEST_P(HTMLMediaElementTest,
+       InitialAutoplayRestrictionReleaseIgnoresStaleSnapshot) {
+  Document& document = Media()->GetDocument();
+  const auto id = base::UnguessableToken::Create();
+  document.GetSettings()->SetAutoplayPolicy(
+      AutoplayPolicy::Type::kNoUserGestureRequired);
+  document.GetPage()->SetInitialAutoplayRestriction(id, true);
+  EXPECT_EQ(DOMExceptionCode::kNotAllowedError, Media()->Play());
+
+  LocalFrame::NotifyUserActivation(
+      document.GetFrame(), mojom::UserActivationNotificationType::kTest);
+  ASSERT_FALSE(document.GetPage()->HasInitialAutoplayRestriction());
+  ASSERT_TRUE(LocalFrame::ConsumeTransientUserActivation(document.GetFrame()));
+  ASSERT_FALSE(LocalFrame::HasTransientUserActivation(document.GetFrame()));
+
+  document.GetPage()->SetInitialAutoplayRestriction(id, true);
+  EXPECT_FALSE(document.GetPage()->HasInitialAutoplayRestriction());
+  EXPECT_EQ(std::nullopt, Media()->Play());
+}
+
+TEST_F(HTMLVideoElementAutoplayTest,
+       InitialAutoplayRestrictionReleaseCancelsQueuedVisibilityPause) {
+  PrepareMutedAttributeAutoplay(AutoplayPolicy::Type::kNoUserGestureRequired);
+  UpdateAutoplayVisibility(true);
+  ASSERT_FALSE(Media()->paused());
+
+  QueueInvisibleAutoplayIntersection();
+  Media()->GetDocument().GetPage()->SetInitialAutoplayRestrictionForTesting(
+      false);
+  test::RunPendingTasks();
+  EXPECT_FALSE(HasAutoplayIntersectionObserver());
+  EXPECT_FALSE(Media()->paused());
+}
+
+TEST_F(HTMLVideoElementAutoplayTest,
+       InitialAutoplayRestrictionReleaseStopsVisibilityObservation) {
+  PrepareMutedAttributeAutoplay(AutoplayPolicy::Type::kNoUserGestureRequired);
+  UpdateAutoplayVisibility(true);
+  ASSERT_FALSE(Media()->paused());
+
+  Media()->GetDocument().GetPage()->SetInitialAutoplayRestrictionForTesting(
+      false);
+  QueueInvisibleAutoplayIntersection();
+  test::RunPendingTasks();
+  EXPECT_FALSE(HasAutoplayIntersectionObserver());
+  EXPECT_FALSE(Media()->paused());
+}
+
+TEST_F(HTMLVideoElementAutoplayTest,
+       InitialAutoplayRestrictionReleaseAllowsHiddenMutedAttributeAutoplay) {
+  PrepareMutedAttributeAutoplay(AutoplayPolicy::Type::kNoUserGestureRequired);
+  QueueInvisibleAutoplayIntersection();
+  Media()->GetDocument().GetPage()->SetInitialAutoplayRestrictionForTesting(
+      false);
+  test::RunPendingTasks();
+  EXPECT_FALSE(HasAutoplayIntersectionObserver());
+  EXPECT_FALSE(Media()->paused());
+}
+
+TEST_F(HTMLVideoElementAutoplayTest,
+       InitialAutoplayRestrictionReleasePreservesMutedVisibilityPolicy) {
+  PrepareMutedAttributeAutoplay(
+      AutoplayPolicy::Type::kDocumentUserActivationRequired);
+  UpdateAutoplayVisibility(true);
+  ASSERT_FALSE(Media()->paused());
+
+  QueueInvisibleAutoplayIntersection();
+  Media()->GetDocument().GetPage()->SetInitialAutoplayRestrictionForTesting(
+      false);
+  test::RunPendingTasks();
+  EXPECT_TRUE(HasAutoplayIntersectionObserver());
+  EXPECT_TRUE(Media()->paused());
+  UpdateAutoplayVisibility(true);
+  EXPECT_FALSE(Media()->paused());
+
+  Media()->GetDocument().GetSettings()->SetAutoplayPolicy(
+      AutoplayPolicy::Type::kUserGestureRequired);
+  QueueInvisibleAutoplayIntersection();
+  test::RunPendingTasks();
+  EXPECT_TRUE(HasAutoplayIntersectionObserver());
+  EXPECT_TRUE(Media()->paused());
+  UpdateAutoplayVisibility(true);
+  EXPECT_FALSE(Media()->paused());
+}
+
+TEST_P(HTMLMediaElementTest,
+       InitialAutoplayRestrictionReleaseDoesNotStartAttributeAutoplay) {
+  Media()->GetDocument().GetSettings()->SetAutoplayPolicy(
+      AutoplayPolicy::Type::kNoUserGestureRequired);
+  Media()->GetDocument().GetPage()->SetInitialAutoplayRestrictionForTesting(
+      true);
+  Media()->SetSrc(SrcSchemeToURL(TestURLScheme::kHttp));
+  Media()->SetBooleanAttribute(html_names::kAutoplayAttr, true);
+  test::RunPendingTasks();
+
+  SetReadyState(HTMLMediaElement::kHaveEnoughData);
+  test::RunPendingTasks();
+
+  EXPECT_TRUE(Media()->paused());
+  EXPECT_FALSE(WasAutoplayInitiated());
+
+  LocalFrame::NotifyUserActivation(
+      Media()->GetDocument().GetFrame(),
+      mojom::UserActivationNotificationType::kTest);
+  EXPECT_FALSE(
+      Media()->GetDocument().GetPage()->HasInitialAutoplayRestriction());
+  EXPECT_TRUE(LocalFrame::ConsumeTransientUserActivation(
+      Media()->GetDocument().GetFrame()));
+  test::RunPendingTasks();
+  EXPECT_TRUE(Media()->paused());
+  EXPECT_EQ(std::nullopt, Media()->Play());
+}
+
+TEST_P(HTMLMediaElementTest,
+       InitialAutoplayRestrictionReleasePreservesDocumentPolicy) {
+  Media()->GetDocument().GetSettings()->SetAutoplayPolicy(
+      AutoplayPolicy::Type::kDocumentUserActivationRequired);
+  Media()->GetDocument().GetPage()->SetInitialAutoplayRestrictionForTesting(
+      true);
+  EXPECT_EQ(DOMExceptionCode::kNotAllowedError, Media()->Play());
+
+  Media()->GetDocument().GetPage()->SetInitialAutoplayRestrictionForTesting(
+      false);
+  EXPECT_EQ(DOMExceptionCode::kNotAllowedError, Media()->Play());
+
+  LocalFrame::NotifyUserActivation(
+      Media()->GetDocument().GetFrame(),
+      mojom::UserActivationNotificationType::kTest);
+  EXPECT_EQ(std::nullopt, Media()->Play());
+}
+
+TEST_F(HTMLVideoElementAutoplayTest,
+       InitialAutoplayRestrictionAllowsMutedVideoButNotUnmuting) {
+  Media()->GetDocument().GetSettings()->SetAutoplayPolicy(
+      AutoplayPolicy::Type::kNoUserGestureRequired);
+  Media()->GetDocument().GetPage()->SetInitialAutoplayRestrictionForTesting(
+      true);
+  EXPECT_EQ(DOMExceptionCode::kNotAllowedError, Media()->Play());
+  Media()->setMuted(true);
+  EXPECT_EQ(std::nullopt, Media()->Play());
+  ASSERT_FALSE(Media()->paused());
+  Media()->setMuted(false);
+  EXPECT_TRUE(Media()->paused());
+}
+
+TEST_F(HTMLVideoElementAutoplayTest,
+       InitialAutoplayRestrictionReleaseAllowsUnmuting) {
+  Media()->GetDocument().GetSettings()->SetAutoplayPolicy(
+      AutoplayPolicy::Type::kNoUserGestureRequired);
+  Media()->GetDocument().GetPage()->SetInitialAutoplayRestrictionForTesting(
+      true);
+  Media()->setMuted(true);
+  EXPECT_EQ(std::nullopt, Media()->Play());
+  ASSERT_FALSE(Media()->paused());
+
+  Media()->GetDocument().GetPage()->SetInitialAutoplayRestrictionForTesting(
+      false);
+  test::RunPendingTasks();
+  ASSERT_FALSE(Media()->paused());
+  EXPECT_FALSE(LocalFrame::HasTransientUserActivation(
+      Media()->GetDocument().GetFrame()));
+  Media()->setMuted(false);
+  EXPECT_FALSE(Media()->paused());
+}
+
+TEST_F(HTMLVideoElementAutoplayTest,
+       InitialAutoplayRestrictionReleasePreservesUnmutePolicy) {
+  Media()->GetDocument().GetSettings()->SetAutoplayPolicy(
+      AutoplayPolicy::Type::kDocumentUserActivationRequired);
+  Media()->GetDocument().GetPage()->SetInitialAutoplayRestrictionForTesting(
+      true);
+  Media()->setMuted(true);
+  EXPECT_EQ(std::nullopt, Media()->Play());
+  ASSERT_FALSE(Media()->paused());
+
+  Media()->GetDocument().GetPage()->SetInitialAutoplayRestrictionForTesting(
+      false);
+  test::RunPendingTasks();
+  ASSERT_FALSE(Media()->paused());
+  EXPECT_FALSE(LocalFrame::HasTransientUserActivation(
+      Media()->GetDocument().GetFrame()));
+  Media()->setMuted(false);
+  EXPECT_TRUE(Media()->paused());
 }
 
 TEST_P(HTMLMediaElementTest, AutoplayInitiated_GestureRequired_Gesture) {
@@ -2231,17 +2638,6 @@ TEST_P(HTMLMediaElementTest,
   // The element should no longer use the original frame.
   EXPECT_NE(old_frame, Media()->LocalFrameForPlayer());
 }
-
-// Listener that counts how many times an event of the given type fires, used
-// by the document-move tests below to assert presence/absence of play/pause.
-class EventCountingListener final : public NativeEventListener {
- public:
-  void Invoke(ExecutionContext*, Event*) override { ++count_; }
-  int count() const { return count_; }
-
- private:
-  int count_ = 0;
-};
 
 // A document move that doesn't keep the player (same-origin without
 // kDocumentPictureInPictureAPI) re-runs the load algorithm. The HTML spec
@@ -3824,6 +4220,128 @@ TEST_P(HTMLMediaElementTest, MutedAttributeWouldMuteNotCounted) {
   PerformMicrotaskCheckpoint();
   EXPECT_FALSE(document.IsUseCounted(
       WebFeature::kHTMLMediaElementMutedAttributeWouldMute));
+}
+
+namespace {
+
+class ScopedPromiseHookForTest {
+  STACK_ALLOCATED();
+
+ public:
+  using Callback =
+      base::FunctionRef<void(v8::PromiseHookType, v8::Local<v8::Promise>)>;
+
+  ScopedPromiseHookForTest(v8::Isolate* isolate, Callback callback)
+      : isolate_(isolate), callback_(callback) {
+    DCHECK(!current_callback_);
+    current_callback_ = &callback_;
+    isolate_->SetPromiseHook(&OnPromiseHook);
+  }
+
+  ~ScopedPromiseHookForTest() {
+    isolate_->SetPromiseHook(nullptr);
+    current_callback_ = nullptr;
+  }
+
+ private:
+  static void OnPromiseHook(v8::PromiseHookType type,
+                            v8::Local<v8::Promise> promise,
+                            v8::Local<v8::Value>) {
+    if (current_callback_) {
+      (*current_callback_)(type, promise);
+    }
+  }
+
+  v8::Isolate* isolate_;
+  Callback callback_;
+  static Callback* current_callback_;
+};
+
+ScopedPromiseHookForTest::Callback*
+    ScopedPromiseHookForTest::current_callback_ = nullptr;
+
+}  // namespace
+
+TEST_P(HTMLMediaElementTest, RejectPlayPromisesSafeUnderReentrantLoad) {
+  ScriptState* script_state =
+      ToScriptStateForMainWorld(GetDomWindow()->GetFrame());
+  ASSERT_TRUE(script_state);
+  ScriptState::Scope scope(script_state);
+  v8::Isolate* isolate = script_state->GetIsolate();
+
+  Media()->setMuted(true);
+  auto play_silent = [&]() {
+    ScriptPromise<IDLUndefined> promise =
+        Media()->playForBindings(script_state);
+    promise.MarkAsSilent();
+    return promise.V8Promise();
+  };
+
+  v8::Local<v8::Promise> p0 = play_silent();
+  v8::Local<v8::Promise> p1 = play_silent();
+  v8::Local<v8::Promise> p2 = play_silent();
+  v8::Global<v8::Promise> p3;
+
+  bool reentered = false;
+  auto hook = [&](v8::PromiseHookType type, v8::Local<v8::Promise> promise) {
+    if (type == v8::PromiseHookType::kResolve && !reentered && promise == p1) {
+      reentered = true;
+      p3.Reset(isolate, play_silent());
+      Media()->load();
+    }
+  };
+  {
+    ScopedPromiseHookForTest promise_hook(isolate, hook);
+    Media()->load();
+  }
+
+  EXPECT_TRUE(reentered);
+  ASSERT_FALSE(p3.IsEmpty());
+  EXPECT_EQ(p0->State(), v8::Promise::kRejected);
+  EXPECT_EQ(p1->State(), v8::Promise::kRejected);
+  EXPECT_EQ(p2->State(), v8::Promise::kRejected);
+  EXPECT_EQ(p3.Get(isolate)->State(), v8::Promise::kRejected);
+}
+
+TEST_P(HTMLMediaElementTest,
+       ResolveScheduledPlayPromisesSafeUnderReentrantPlay) {
+  ScriptState* script_state =
+      ToScriptStateForMainWorld(GetDomWindow()->GetFrame());
+  ASSERT_TRUE(script_state);
+  ScriptState::Scope scope(script_state);
+  v8::Isolate* isolate = script_state->GetIsolate();
+
+  WaitForPlayer();
+  ASSERT_TRUE(Media()->GetWebMediaPlayer());
+  SetReadyState(HTMLMediaElement::kHaveEnoughData);
+  test::RunPendingTasks();
+
+  v8::Local<v8::Promise> p0 =
+      Media()->playForBindings(script_state).V8Promise();
+  v8::Local<v8::Promise> p1 =
+      Media()->playForBindings(script_state).V8Promise();
+  v8::Local<v8::Promise> p2 =
+      Media()->playForBindings(script_state).V8Promise();
+  v8::Global<v8::Promise> p3;
+
+  bool reentered = false;
+  auto hook = [&](v8::PromiseHookType type, v8::Local<v8::Promise> promise) {
+    if (type == v8::PromiseHookType::kResolve && !reentered && promise == p1) {
+      reentered = true;
+      p3.Reset(isolate, Media()->playForBindings(script_state).V8Promise());
+    }
+  };
+  {
+    ScopedPromiseHookForTest promise_hook(isolate, hook);
+    test::RunPendingTasks();
+  }
+
+  EXPECT_TRUE(reentered);
+  ASSERT_FALSE(p3.IsEmpty());
+  EXPECT_EQ(p0->State(), v8::Promise::kFulfilled);
+  EXPECT_EQ(p1->State(), v8::Promise::kFulfilled);
+  EXPECT_EQ(p2->State(), v8::Promise::kFulfilled);
+  EXPECT_EQ(p3.Get(isolate)->State(), v8::Promise::kFulfilled);
 }
 
 }  // namespace blink

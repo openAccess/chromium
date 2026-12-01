@@ -16,6 +16,7 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Drawable.ConstantState;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.util.LongSparseArray;
 import android.util.SparseArray;
 import android.util.TypedValue;
 
@@ -28,6 +29,8 @@ import androidx.annotation.IntDef;
 import androidx.annotation.Px;
 import androidx.annotation.StringRes;
 import androidx.annotation.StyleRes;
+import androidx.annotation.VisibleForTesting;
+import androidx.core.graphics.drawable.DrawableCompat;
 
 import com.google.android.material.color.MaterialColors;
 
@@ -49,6 +52,8 @@ import org.chromium.components.browser_ui.util.DrawableUtils;
 import org.chromium.components.omnibox.FormattedStringProtoIntDef.ColorType;
 import org.chromium.components.omnibox.OmniboxCapabilities;
 import org.chromium.components.omnibox.OmniboxFeatures;
+import org.chromium.components.omnibox.OmniboxIconBridge;
+import org.chromium.components.omnibox.OmniboxIconBridge.RenderedIcon;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.util.ColorUtils;
 
@@ -91,6 +96,7 @@ public class OmniboxResourceProvider implements ComponentCallbacks2 {
     private static final String TAG = "OmniboxResourceProvider";
 
     private static final Pattern GRIT_PLACEHOLDER = Pattern.compile("\\$(\\d+)");
+
     private static @ColorInt @Nullable Integer sUrlBarPrimaryTextColorForTesting;
     private static @ColorInt @Nullable Integer sUrlBarHintTextColorForTesting;
 
@@ -106,6 +112,9 @@ public class OmniboxResourceProvider implements ComponentCallbacks2 {
 
     private @BrandedColorScheme int mBrandedColorScheme = BrandedColorScheme.APP_DEFAULT;
     private final @Nullable Function<Tab, @Nullable Bitmap> mTabFaviconFactory;
+
+    private @Nullable OmniboxIconBridge mIconBridge;
+    private final LongSparseArray<RenderedIcon> mIconCache = new LongSparseArray<>();
 
     public OmniboxResourceProvider(Context context, @BrandedColorScheme int brandedColorScheme) {
         this(context, brandedColorScheme, /* tabFaviconFactory= */ null);
@@ -127,9 +136,19 @@ public class OmniboxResourceProvider implements ComponentCallbacks2 {
         updateStateAndCache(context.getResources().getConfiguration());
     }
 
-    /** Unregisters context callbacks. */
+    /** Sets up the native-backed icon bridge. Must be called once native is initialized. */
+    public void onNativeInitialized() {
+        mIconBridge = new OmniboxIconBridge(this::clearCachedIcons);
+    }
+
+    /** Unregisters context callbacks and releases the icon bridge and cached icons. */
     public void destroy() {
         mContext.unregisterComponentCallbacks(this);
+        if (mIconBridge != null) {
+            mIconBridge.destroy();
+            mIconBridge = null;
+        }
+        mIconCache.clear();
     }
 
     @Override
@@ -191,6 +210,10 @@ public class OmniboxResourceProvider implements ComponentCallbacks2 {
             return;
         }
 
+        // Bridge icons are rendered in px for the current density and tinted by callers, so only
+        // a density change invalidates them.
+        if (densityDpi != mDensityDpiState) mIconCache.clear();
+
         mLayoutSizeState = newLayoutSize;
         mLocaleState = newLocale;
         mDarkModeState = darkModeState;
@@ -223,6 +246,33 @@ public class OmniboxResourceProvider implements ComponentCallbacks2 {
     @SuppressWarnings("unchecked")
     public <T extends Drawable> T getDrawable(@DrawableRes int res) {
         return (T) mCache.getDrawable(res);
+    }
+
+    /**
+     * Resolves a {@link ColorStateList} resource using the instance context and cache.
+     *
+     * @param res Color resource ID to retrieve.
+     * @return Resolved {@link ColorStateList}.
+     */
+    public ColorStateList getColorStateList(@ColorRes int res) {
+        return mCache.getColorStateList(res);
+    }
+
+    /**
+     * Resolves a drawable resource and applies the specified tint using cached resources.
+     *
+     * @param res Drawable resource ID to retrieve.
+     * @param tintRes Color resource ID for the tint, or {@code 0} for no tint.
+     * @return Resolved (and optionally tinted) {@link Drawable}.
+     */
+    public Drawable getTintedDrawable(@DrawableRes int res, @ColorRes int tintRes) {
+        Drawable drawable = getDrawable(res);
+        if (tintRes == 0) {
+            return drawable;
+        }
+        drawable = DrawableCompat.wrap(drawable).mutate();
+        DrawableCompat.setTintList(drawable, getColorStateList(tintRes));
+        return drawable;
     }
 
     /** Resolves a string resource and expands positional arguments. */
@@ -669,11 +719,28 @@ public class OmniboxResourceProvider implements ComponentCallbacks2 {
     }
 
     /**
+     * Resolves the on-primary color, for content drawn on the vivid primary color: the navigate
+     * (send) button's icon, and the activation chip's text and icon in AI Mode.
+     */
+    public @ColorInt int getColorOnPrimary() {
+        return IncognitoColors.getColorOnPrimary(mContext, isIncognito());
+    }
+
+    /**
      * Resolves the vivid color used for the border of the tool chip when used as a hint to enter AI
-     * Mode, as well as the background of the send button.
+     * Mode, as well as the background of the send button and of the activation chip in AI Mode.
      */
     public @ColorInt int getColorPrimary() {
         return IncognitoColors.getColorPrimary(mContext, isIncognito());
+    }
+
+    /**
+     * Resolves the primary color with an on-primary hover layer blended in. Used for the activation
+     * chip while hovered in AI Mode.
+     */
+    public @ColorInt int getColorPrimaryHovered() {
+        float alpha = mCache.getFloat(R.dimen.activation_chip_activated_hover_alpha);
+        return ColorUtils.overlayColor(getColorPrimary(), getColorOnPrimary(), alpha);
     }
 
     /** Resolves the icon tint to be used for secondary image gen icons, not the banana. */
@@ -763,11 +830,6 @@ public class OmniboxResourceProvider implements ComponentCallbacks2 {
         return IncognitoColors.getDividerLineBgColor(mContext, isIncognito());
     }
 
-    /** Resolves the icon tint for the plus button on top of the vivid send button. */
-    public @ColorInt int getSendIconContrastColor() {
-        return IncognitoColors.getColorOnPrimary(mContext, isIncognito());
-    }
-
     /** Resolves the text appearance for the active tool button. */
     public @StyleRes int getRequestTypeButtonTextRes() {
         return IncognitoColors.getTextMediumThickPrimary(isIncognito());
@@ -843,6 +905,43 @@ public class OmniboxResourceProvider implements ComponentCallbacks2 {
                                 ? R.drawable.menu_bg_tinted_on_dark_bg
                                 : R.drawable.menu_bg_tinted;
         return getDrawable(resId);
+    }
+
+    /**
+     * Returns icon {@code iconId} served by {@link OmniboxIconBridge}, e.g. an AIM tool icon,
+     * rendered at {@code sizePx} together with its color mode, or {@code null} if the icon is
+     * unavailable, including before {@link #onNativeInitialized}. Rendered icons are cached by
+     * {@code (iconId, sizePx)} until the icon set or the display density changes, so repeated
+     * requests are served without a native round trip.
+     *
+     * @param iconId The icon's IconResourceIds value.
+     * @param sizePx Requested edge length of the (square) icon, in px.
+     */
+    public @Nullable RenderedIcon getIconById(int iconId, @Px int sizePx) {
+        if (mIconBridge == null || sizePx <= 0) return null;
+
+        long cacheKey = getIconCacheKey(iconId, sizePx);
+        RenderedIcon icon = mIconCache.get(cacheKey);
+        if (icon == null) {
+            icon = mIconBridge.getIcon(iconId, sizePx);
+            if (icon == null) return null;
+
+            // The bitmap is rendered at the display density; mark it as such so drawables report
+            // an intrinsic size of sizePx.
+            icon.bitmap.setDensity(mContext.getResources().getDisplayMetrics().densityDpi);
+            mIconCache.put(cacheKey, icon);
+        }
+        return icon;
+    }
+
+    private static long getIconCacheKey(int iconId, @Px int sizePx) {
+        return (((long) iconId) << 32) | (sizePx & 0xFFFFFFFFL);
+    }
+
+    /** Drops the cached icons, as the new icon set may redraw them. */
+    @VisibleForTesting
+    void clearCachedIcons() {
+        mIconCache.clear();
     }
 
     // ============================================================================================
@@ -1059,7 +1158,7 @@ public class OmniboxResourceProvider implements ComponentCallbacks2 {
         return mCache;
     }
 
-    SparseArray<ConstantState> getDrawableCacheForTesting() {
+    public SparseArray<ConstantState> getDrawableCacheForTesting() {
         return mCache.getDrawableCacheForTesting();
     }
 }

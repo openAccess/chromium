@@ -411,23 +411,15 @@ void MemoryDumpPartitionStatsDumper::PartitionDumpTotals(
   }
   total_committed_bytes_ += total_committed_bytes;
   total_wasted_bytes_ += wasted;
-  uint64_t fragmentation = total_committed_bytes == 0
-                               ? 0
-                               : uint64_t{100} * wasted / total_committed_bytes;
 
-  allocator_dump->AddScalar(MemoryAllocatorDump::kNameSize,
-                            MemoryAllocatorDump::kUnitsBytes,
-                            memory_stats->total_resident_bytes);
-  allocator_dump->AddScalar("allocated_objects_size",
-                            MemoryAllocatorDump::kUnitsBytes,
-                            memory_stats->total_active_bytes);
+  internal::AddBackendScalars(
+      allocator_dump, {.resident_size = memory_stats->total_resident_bytes,
+                       .virtual_size = memory_stats->total_mmapped_bytes,
+                       .committed_size = total_committed_bytes,
+                       .allocated_objects_size = total_active_bytes,
+                       .wasted = wasted});
   allocator_dump->AddScalar("allocated_objects_count", "count",
                             memory_stats->total_active_count);
-  allocator_dump->AddScalar("virtual_size", MemoryAllocatorDump::kUnitsBytes,
-                            memory_stats->total_mmapped_bytes);
-  allocator_dump->AddScalar("virtual_committed_size",
-                            MemoryAllocatorDump::kUnitsBytes,
-                            memory_stats->total_committed_bytes);
   allocator_dump->AddScalar("max_committed_size",
                             MemoryAllocatorDump::kUnitsBytes,
                             memory_stats->max_committed_bytes);
@@ -453,8 +445,6 @@ void MemoryDumpPartitionStatsDumper::PartitionDumpTotals(
                             memory_stats->syscall_count);
   allocator_dump->AddScalar("syscall_total_time_ms", "ms",
                             memory_stats->syscall_total_time_ns / 1e6);
-  allocator_dump->AddScalar("fragmentation", "percent", fragmentation);
-  allocator_dump->AddScalar("wasted", MemoryAllocatorDump::kUnitsBytes, wasted);
 
   if (memory_stats->has_thread_cache) {
     const auto& thread_cache_stats = memory_stats->current_thread_cache_stats;
@@ -470,6 +460,13 @@ void MemoryDumpPartitionStatsDumper::PartitionDumpTotals(
     ReportPartitionAllocThreadCacheStats(memory_dump_, all_thread_caches_dump,
                                          all_thread_caches_stats, "",
                                          detailed_);
+    // The cached slots are already in the partition's buckets, so own them to
+    // not count them twice. Without bucket dumps there is no double count.
+    if (MemoryAllocatorDump* buckets_dump =
+            memory_dump_->GetAllocatorDump(dump_name + "/buckets")) {
+      memory_dump_->AddOwnershipEdge(all_thread_caches_dump->guid(),
+                                     buckets_dump->guid());
+    }
   }
 
   if (memory_stats->has_scheduler_loop_quarantine) {
@@ -491,6 +488,8 @@ void MemoryDumpPartitionStatsDumper::PartitionsDumpBucketStats(
     const partition_alloc::PartitionBucketMemoryStats* memory_stats) {
   DCHECK(memory_stats->is_valid);
   std::string dump_name = GetPartitionDumpName(root_name_, partition_name);
+  // Explicit, so that the thread cache dump can own it.
+  memory_dump_->GetOrCreateAllocatorDump(dump_name + "/buckets");
   if (memory_stats->is_direct_map) {
     dump_name.append(base::StringPrintf("/buckets/directMap_%" PRIu64, ++uid_));
   } else {

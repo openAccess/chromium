@@ -598,7 +598,7 @@ bool BrowserAccessibilityAndroid::IsInterestingOnAndroid() const {
       return true;
     }
 
-    if (ui::IsMath(GetRole())) {
+    if (ui::IsMath(GetRole()) && GetRole() != ax::mojom::Role::kMath) {
       return false;
     }
   }
@@ -1722,8 +1722,11 @@ std::u16string BrowserAccessibilityAndroid::GetAndroidRoleDescription() const {
       // Default is IDS_AX_ROLE_FIGURE.
       return GetLocalizedString(IDS_AX_ROLE_GRAPHIC);
     case ax::mojom::Role::kHeader:
-      // Default is IDS_AX_ROLE_HEADER.
-      return GetLocalizedString(IDS_AX_ROLE_BANNER);
+      // Default is IDS_AX_ROLE_HEADER. When new classNames are enabled, the
+      // role is conveyed by the Banner className instead.
+      return features::IsAccessibilityMapToNewClassNamesEnabled()
+                 ? std::u16string()
+                 : GetLocalizedString(IDS_AX_ROLE_BANNER);
     case ax::mojom::Role::kMenuItemCheckBox:
       // Default is no special role description.
       return GetLocalizedString(IDS_AX_ROLE_CHECK_BOX);
@@ -1737,7 +1740,11 @@ std::u16string BrowserAccessibilityAndroid::GetAndroidRoleDescription() const {
     // TODO(b/581440709): All roles with a new className mapping should be added
     // below (to fallthrough). This ensures that ATs will not rely on
     // roleDescription to populate role.
+    case ax::mojom::Role::kBanner:
+    case ax::mojom::Role::kContentInfo:
+    case ax::mojom::Role::kFooter:
     case ax::mojom::Role::kNote:
+    case ax::mojom::Role::kTerm:
       return features::IsAccessibilityMapToNewClassNamesEnabled()
                  ? std::u16string()
                  : GetLocalizedStringForRoleDescription();

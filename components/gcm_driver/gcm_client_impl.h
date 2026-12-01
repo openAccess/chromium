@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "base/compiler_specific.h"
+#include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
@@ -31,8 +32,6 @@
 #include "google_apis/gcm/engine/gcm_store.h"
 #include "google_apis/gcm/engine/gservices_settings.h"
 #include "google_apis/gcm/engine/mcs_client.h"
-#include "google_apis/gcm/engine/registration_request.h"
-#include "google_apis/gcm/engine/unregistration_request.h"
 #include "google_apis/gcm/protocol/android_checkin.pb.h"
 #include "google_apis/gcm/protocol/checkin.pb.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
@@ -68,7 +67,8 @@ class GCMRegistrationManagerImpl;
 // applications that send and receive messages.
 class GCMClientImpl : public GCMClient,
                       public GCMStatsRecorder::Delegate,
-                      public ConnectionFactory::ConnectionListener {
+                      public ConnectionFactory::ConnectionListener,
+                      public MCSClient::Delegate {
  public:
   // State representation of the GCMClient.
   // Any change made to this enum should have corresponding change in the
@@ -112,10 +112,10 @@ class GCMClientImpl : public GCMClient,
   void RemoveObserver(Observer* observer) override;
   void Start(StartMode start_mode) override;
   void Stop() override;
-  void Register(scoped_refptr<RegistrationInfo> registration_info) override;
-  bool ValidateRegistration(scoped_refptr<RegistrationInfo> registration_info,
-                            const std::string& registration_id) override;
-  void Unregister(scoped_refptr<RegistrationInfo> registration_info) override;
+  void Register(
+      scoped_refptr<GCMRegistrationInfo> gcm_registration_info) override;
+  void Unregister(
+      scoped_refptr<GCMRegistrationInfo> gcm_registration_info) override;
   void Send(const std::string& app_id,
             const std::string& receiver_id,
             const OutgoingMessage& message) override;
@@ -124,13 +124,8 @@ class GCMClientImpl : public GCMClient,
   void SetRecording(bool recording) override;
   void ClearActivityLogs() override;
   GCMStatistics GetStatistics() const override;
-  void AddInstanceIDData(const std::string& app_id,
-                         const std::string& instance_id,
-                         const std::string& extra_data) override;
-  void RemoveInstanceIDData(const std::string& app_id) override;
-  void GetInstanceIDData(const std::string& app_id,
-                         std::string* instance_id,
-                         std::string* extra_data) override;
+  void WaitForInitialConnectionReady(base::OnceClosure callback) override;
+  GCMRegistrationManager* GetRegistrationManager() override;
 
   // GCMStatsRecorder::Delegate implemenation.
   void OnActivityRecorded() override;
@@ -140,43 +135,21 @@ class GCMClientImpl : public GCMClient,
                    const net::IPEndPoint& ip_endpoint) override;
   void OnDisconnected() override;
 
+  // MCSClient::Delegate implementation.
+  void OnMessageReceivedFromMCS(const MCSMessage& message) override;
+  void OnMessageSentToMCS(const std::string& app_id,
+                          const std::string& message_id,
+                          MCSClient::MessageSendStatus status) override;
+
  private:
-  // Collection of pending registration requests. Keys are RegistrationInfo
-  // instance, while values are pending registration requests to obtain a
-  // registration ID for requesting application.
-  using PendingRegistrationRequests =
-      std::map<scoped_refptr<RegistrationInfo>,
-               std::unique_ptr<RegistrationRequest>,
-               RegistrationInfoComparer>;
-
-  // Collection of pending unregistration requests. Keys are RegistrationInfo
-  // instance, while values are pending unregistration requests to disable the
-  // registration ID currently assigned to the application.
-  using PendingUnregistrationRequests =
-      std::map<scoped_refptr<RegistrationInfo>,
-               std::unique_ptr<UnregistrationRequest>,
-               RegistrationInfoComparer>;
-
   friend class GCMClientImplTest;
-  friend class GCMClientInstanceIDTest;
 
   // Returns text representation of the enum State.
   std::string GetStateString() const;
 
-  // Callbacks for the MCSClient.
-  // Receives messages and dispatches them to relevant user delegates.
-  void OnMessageReceivedFromMCS(const gcm::MCSMessage& message);
-  // Receives status updates and errors for sent messages.
-  void OnMessageSentToMCS(const std::string& app_id,
-                          const std::string& message_id,
-                          MCSClient::MessageSendStatus status);
-
   // Runs after GCM Store load is done to trigger continuation of the
   // initialization.
   void OnLoadCompleted(std::unique_ptr<GCMStore::LoadResult> result);
-  // Removes deprecated data (such as obsolete registrations) from `result` and
-  // the persistent store.
-  void RemoveDeprecatedData(GCMStore::LoadResult& result);
   // Starts the GCM.
   void StartGCM();
   // Initializes mcs_client_, which handles the connection to MCS.
@@ -214,23 +187,22 @@ class GCMClientImpl : public GCMClient,
   // Callback for persisting device credentials in the |gcm_store_|.
   void SetDeviceCredentialsCallback(bool success);
 
-  // Callback for persisting registration info in the |gcm_store_|.
-  void UpdateRegistrationCallback(bool success);
-
   // Callback for destroying the GCM store.
   void DestroyStoreCallback(bool success);
 
   // Callback for resetting the GCM store. The store will be reloaded.
   void ResetStoreCallback(bool success);
 
-  // Completes the registration request.
-  void OnRegisterCompleted(scoped_refptr<RegistrationInfo> registration_info,
-                           RegistrationRequest::Status status,
-                           const std::string& registration_id);
+  // Notifies observers that a legacy GCM registration request has finished.
+  void OnRegisterFinished(
+      scoped_refptr<GCMRegistrationInfo> gcm_registration_info,
+      const std::string& registration_id,
+      Result result);
 
-  // Completes the unregistration request.
-  void OnUnregisterCompleted(scoped_refptr<RegistrationInfo> registration_info,
-                             UnregistrationRequest::Status status);
+  // Notifies observers that an `Unregister()` call has finished.
+  void NotifyUnregisterFinished(
+      scoped_refptr<GCMRegistrationInfo> gcm_registration_info,
+      Result result);
 
   // Handles incoming data message and dispatches it to observers of this class.
   void HandleIncomingMessage(const gcm::MCSMessage& message);
@@ -296,7 +268,7 @@ class GCMClientImpl : public GCMClient,
   std::unique_ptr<GCMStore> gcm_store_;
 
   // Manages registrations and Instance ID data. Must be declared after
-  // `gcm_store_` so `gcm_store_` outlives it.
+  // `gcm_store_`, `clock_`, and `recorder_` so they outlive it.
   // TODO(b/545115204): Move ownership to `GCMDriverDesktop::IOWorker`.
   std::unique_ptr<GCMRegistrationManagerImpl> registration_manager_;
 
@@ -323,17 +295,6 @@ class GCMClientImpl : public GCMClient,
   std::unique_ptr<MCSClient> mcs_client_;
 
   std::unique_ptr<CheckinRequest> checkin_request_;
-
-  // Cached registration info.
-  RegistrationInfoMap registrations_;
-
-  // Currently pending registration requests. GCMClientImpl owns the
-  // RegistrationRequests.
-  PendingRegistrationRequests pending_registration_requests_;
-
-  // Currently pending unregistration requests. GCMClientImpl owns the
-  // UnregistrationRequests.
-  PendingUnregistrationRequests pending_unregistration_requests_;
 
   // G-services settings that were provided by MCS.
   GServicesSettings gservices_settings_;

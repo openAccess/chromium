@@ -13,6 +13,7 @@
 
 #include "base/bits.h"
 #include "base/check_is_test.h"
+#include "base/containers/span.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/no_destructor.h"
@@ -39,6 +40,7 @@
 #include "media/gpu/command_buffer_helper.h"
 #include "media/gpu/gpu_video_encode_accelerator_helpers.h"
 #include "media/gpu/macros.h"
+#include "media/gpu/windows/d3d12_helpers.h"
 #include "media/gpu/windows/d3d12_video_encode_av1_delegate.h"
 #include "media/gpu/windows/d3d12_video_encode_delegate.h"
 #include "media/gpu/windows/d3d12_video_encode_h264_delegate.h"
@@ -297,6 +299,29 @@ void GenerateResourceOnSynTokenReleased(
            fence_and_value.second, S_OK);
 }
 
+// Whether the encoder takes the frame's texture from the GPU process instead of
+// reading its memory. That is the case for every SharedImage frame without a
+// mappable buffer.
+//
+// A shared memory mappable SharedImage normally takes the memory path, which
+// wraps the frame as planar YUV or converts an RGB frame. What decides is
+// whether that path can consume the pixel format, and packed YUV is not among
+// the formats it can, so those frames have to use the texture. The two formats
+// are listed explicitly only because Y210 and Y410 are the only packed YUV
+// formats with a SharedImageFormat so far. Check the capability of the memory
+// path instead once another one is added.
+bool ShouldResolveSharedImage(const VideoFrame& frame) {
+  if (!frame.HasSharedImage()) {
+    return false;
+  }
+  if (!frame.HasMappableSharedImage()) {
+    return true;
+  }
+  return !frame.HasNativeMappableSharedImage() &&
+         (frame.format() == PIXEL_FORMAT_Y210 ||
+          frame.format() == PIXEL_FORMAT_Y410);
+}
+
 void D3D12GenerateResourceFromSharedImageVideoFrame(
     scoped_refptr<VideoFrame> frame,
     D3D11FenceAndValue fence_and_value,
@@ -467,6 +492,8 @@ D3D12VideoEncodeAccelerator::D3D12VideoEncodeAccelerator(
           {base::MayBlock(), base::TaskPriority::USER_VISIBLE})),
       encoder_factory_(
           std::make_unique<VideoEncodeDelegateFactory>(gpu_workarounds)),
+      use_persistent_upload_buffer_map_(
+          gpu_workarounds.d3d12_persistent_upload_buffer_map),
       // VCM on Windows allocates 10 slots for MappableSI frames. Typically 3 of
       // them are being actively used. Set cache size to 5 to leave some room
       // for frames in the rendering and encoding pipelines.
@@ -508,7 +535,10 @@ D3D12VideoEncodeAccelerator::~D3D12VideoEncodeAccelerator() {
   // `input_texture_`) are not released while the GPU may still be reading from
   // or writing to them.
   if (copy_command_queue_) {
-    copy_command_queue_->WaitSync();
+    if (auto status = copy_command_queue_->WaitSync(); !status.is_ok()) {
+      DLOG(ERROR) << "Waiting for in-flight copies during teardown failed: "
+                  << static_cast<int>(status.code());
+    }
   }
 
   if (!error_occurred_ && encoded_at_least_one_frame_) {
@@ -884,6 +914,16 @@ bool D3D12VideoEncodeAccelerator::EnsureUploadBuffer(uint64_t size) {
       upload_buffer_->GetDesc().Width >= upload_buffer_desc.Width) {
     return true;
   }
+  // Wait for the GPU to finish copying from the buffer being replaced before
+  // unmapping it.
+  if (upload_buffer_map_) {
+    if (auto status = copy_command_queue_->WaitSync(); !status.is_ok()) {
+      DLOG(ERROR) << "Waiting for in-flight copies before replacing the "
+                     "upload buffer failed: "
+                  << static_cast<int>(status.code());
+    }
+    upload_buffer_map_.reset();
+  }
   HRESULT hr = device_->CreateCommittedResource(
       &D3D12HeapProperties::kUpload, D3D12_HEAP_FLAG_NONE, &upload_buffer_desc,
       D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
@@ -896,6 +936,17 @@ bool D3D12VideoEncodeAccelerator::EnsureUploadBuffer(uint64_t size) {
       "D3D12VEA upload_buffer_ %dx%d", config_.input_visible_size.width(),
       config_.input_visible_size.height()));
   CHECK_EQ(upload_buffer_->SetName(debug_name.c_str()), S_OK);
+  // Map once and keep the buffer mapped for its lifetime if the persistent
+  // mapping is required.
+  if (use_persistent_upload_buffer_map_) {
+    auto map = std::make_unique<ScopedD3D12PersistentResourceMap>();
+    if (!map->Map(upload_buffer_.Get())) {
+      LOG(ERROR) << "Failed to map upload_buffer";
+      upload_buffer_.Reset();
+      return false;
+    }
+    upload_buffer_map_ = std::move(map);
+  }
   return true;
 }
 
@@ -917,27 +968,31 @@ D3D12VideoEncodeAccelerator::UploadBiPlanarVideoFrame(
   }
 
   gfx::ColorSpace uploaded_color_space;
-  {
-    ScopedD3D12ResourceMap map;
-    if (!map.Map(upload_buffer_.Get())) {
+  base::span<uint8_t> upload_data;
+  ScopedD3D12ResourceMap per_frame_map;
+  if (use_persistent_upload_buffer_map_) {
+    CHECK(upload_buffer_map_);
+    upload_data = upload_buffer_map_->data();
+  } else {
+    if (!per_frame_map.Map(upload_buffer_.Get())) {
       LOG(ERROR) << "Failed to map upload_buffer";
       return std::nullopt;
     }
-    scoped_refptr<VideoFrame> upload_frame = VideoFrame::WrapExternalYuvData(
-        pixel_format, config_.input_visible_size,
-        gfx::Rect(config_.input_visible_size), config_.input_visible_size,
-        base::checked_cast<int>(layout.y_pitch),
-        base::checked_cast<int>(layout.uv_pitch),
-        map.data().first(layout.uv_offset),
-        map.data().subspan(layout.uv_offset), frame.timestamp());
-    EncoderStatus result =
-        frame_converter_.ConvertAndScale(frame, *upload_frame);
-    if (!result.is_ok()) {
-      LOG(ERROR) << "Failed to ConvertAndScale frame: " << result.message();
-      return std::nullopt;
-    }
-    uploaded_color_space = upload_frame->ColorSpace();
+    upload_data = per_frame_map.data();
   }
+  scoped_refptr<VideoFrame> upload_frame = VideoFrame::WrapExternalYuvData(
+      pixel_format, config_.input_visible_size,
+      gfx::Rect(config_.input_visible_size), config_.input_visible_size,
+      base::checked_cast<int>(layout.y_pitch),
+      base::checked_cast<int>(layout.uv_pitch),
+      upload_data.first(layout.uv_offset),
+      upload_data.subspan(layout.uv_offset), frame.timestamp());
+  EncoderStatus result = frame_converter_.ConvertAndScale(frame, *upload_frame);
+  if (!result.is_ok()) {
+    LOG(ERROR) << "Failed to ConvertAndScale frame: " << result.message();
+    return std::nullopt;
+  }
+  uploaded_color_space = upload_frame->ColorSpace();
 
   if (!copy_command_queue_->CopyBufferToBiPlanarTexture(
           input_texture_.Get(), upload_buffer_.Get(),
@@ -1017,17 +1072,22 @@ D3D12VideoEncodeAccelerator::UploadPackedVideoFrame(
   }
   const gfx::ColorSpace uploaded_color_space = pack_source_frame->ColorSpace();
 
-  {
-    ScopedD3D12ResourceMap map;
-    if (!map.Map(upload_buffer_.Get())) {
+  base::span<uint8_t> upload_data;
+  ScopedD3D12ResourceMap per_frame_map;
+  if (use_persistent_upload_buffer_map_) {
+    CHECK(upload_buffer_map_);
+    upload_data = upload_buffer_map_->data();
+  } else {
+    if (!per_frame_map.Map(upload_buffer_.Get())) {
       LOG(ERROR) << "Failed to map upload_buffer";
       return std::nullopt;
     }
-    if (!packed_dxgi_packer_.Pack(*pack_source_frame, dxgi_format, map.data(),
-                                  row_pitch)) {
-      LOG(ERROR) << "Failed to pack frame into the encoder input format";
-      return std::nullopt;
-    }
+    upload_data = per_frame_map.data();
+  }
+  if (!packed_dxgi_packer_.Pack(*pack_source_frame, dxgi_format, upload_data,
+                                row_pitch)) {
+    LOG(ERROR) << "Failed to pack frame into the encoder input format";
+    return std::nullopt;
   }
 
   if (!copy_command_queue_->CopyTextureRegion(
@@ -1105,7 +1165,7 @@ void D3D12VideoEncodeAccelerator::EncodeTask(
     scoped_refptr<VideoFrame> frame,
     const VideoEncoder::EncodeOptions& options) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(encoder_sequence_checker_);
-  if (!frame->HasMappableSharedImage() && frame->HasSharedImage()) {
+  if (ShouldResolveSharedImage(*frame)) {
     InputFrameRef input_frame(frame, options,
                               /*resolving_shared_image=*/true);
     input_frame.shared_image_token = frame->shared_image()->mailbox();
@@ -1147,8 +1207,7 @@ void D3D12VideoEncodeAccelerator::TryEncodeFrames() {
   while (!input_frames_queue_.empty() && !bitstream_buffers_.empty()) {
     auto& next_input = input_frames_queue_.front();
     if (next_input.resolving_shared_image ||
-        (!next_input.frame->HasMappableSharedImage() &&
-         next_input.frame->HasSharedImage() &&
+        (ShouldResolveSharedImage(*next_input.frame) &&
          !next_input.resolved_picture.resource)) {
       // D3D12 VEA encodes frames one-by-one, so we will not try following
       // frames.
@@ -1189,7 +1248,10 @@ bool D3D12VideoEncodeAccelerator::DoEncodeTask(
   // converts the frame into the encoder's YUV input format and reports the
   // color space it ended up in, which for an RGB frame is not the frame's.
   gfx::ColorSpace input_color_space = frame->ColorSpace();
-  if (frame->HasMappableSharedImage()) {
+  if (ShouldResolveSharedImage(*frame)) {
+    picture_buffer = input_frame.resolved_picture;
+    input_visible_rect = frame->visible_rect();
+  } else if (frame->HasMappableSharedImage()) {
     if (frame->HasNativeMappableSharedImage()) {
       picture_buffer = CreateResourceForDXGIHandleBackedVideoFrame(*frame);
       input_visible_rect = frame->visible_rect();
@@ -1209,9 +1271,6 @@ bool D3D12VideoEncodeAccelerator::DoEncodeTask(
     std::tie(picture_buffer, input_color_space) =
         CreateResourceForSharedMemoryVideoFrame(*frame);
     input_visible_rect = gfx::Rect(config_.input_visible_size);
-  } else if (frame->HasSharedImage()) {
-    picture_buffer = input_frame.resolved_picture;
-    input_visible_rect = frame->visible_rect();
   } else {
     NotifyError({EncoderStatus::Codes::kInvalidInputFrame,
                  "Unsupported frame storage type for encoding"});
@@ -1428,8 +1487,7 @@ void D3D12VideoEncodeAccelerator::ResolveQueuedSharedImages() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(encoder_sequence_checker_);
 
   for (auto& input_frame : input_frames_queue_) {
-    if (!input_frame.frame->HasMappableSharedImage() &&
-        input_frame.frame->HasSharedImage() &&
+    if (ShouldResolveSharedImage(*input_frame.frame) &&
         !input_frame.resolve_shared_image_requested) {
       input_frame.resolve_shared_image_requested = true;
       gpu_task_runner_->PostTask(

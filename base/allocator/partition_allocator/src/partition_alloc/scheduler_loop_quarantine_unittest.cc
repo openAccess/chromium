@@ -2,7 +2,9 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include "partition_alloc/scheduler_loop_quarantine.h"
+// clang-format off
+#include "partition_alloc/scheduler_loop_quarantine_impl.h"
+// clang-format on
 
 #include <array>
 #include <limits>
@@ -31,7 +33,8 @@ namespace {
 template <bool thread_bound>
 internal::SchedulerLoopQuarantineBranch<
     thread_bound,
-    internal::QuarantineTarget::kMiracleObjects>*
+    internal::QuarantineTarget::kMiracleObjects,
+    internal::PartitionAllocQuarantineTraits>*
 GetBranchFromAllocatorRoot(PartitionRoot* root);
 
 template <>
@@ -51,7 +54,9 @@ GetBranchFromAllocatorRoot<true>(PartitionRoot* root) {
 }
 
 using QuarantineConfig = internal::SchedulerLoopQuarantineConfig;
-using QuarantineRoot = internal::SchedulerLoopQuarantineRoot;
+using QuarantineRoot = internal::SchedulerLoopQuarantineRoot<
+    internal::PartitionAllocQuarantineTraits>;
+using QuarantineUnit = internal::PartitionAllocQuarantineTraits::QuarantineUnit;
 
 template <typename Param>
 class SchedulerLoopQuarantineTest : public testing::Test {
@@ -63,7 +68,7 @@ class SchedulerLoopQuarantineTest : public testing::Test {
   void SetUp() override {
     allocator_ =
         std::make_unique<PartitionAllocatorForTesting>(PartitionOptions{});
-    root_.emplace(*allocator_->root());
+    root_.emplace(allocator_->root());
     if constexpr (QuarantineBranch::kThreadBound) {
       scoped_tcache_swap_.emplace(allocator_->root());
     }
@@ -97,7 +102,8 @@ class SchedulerLoopQuarantineTest : public testing::Test {
         slot_start.Untag(), GetPartitionRoot());
     auto size_details =
         GetPartitionRoot()->SlotSpanToBucketSizeDetails(slot_span);
-    GetQuarantineBranch()->Quarantine(slot_start, slot_span, size_details);
+    GetQuarantineBranch()->Quarantine(
+        QuarantineUnit(slot_start, slot_span, size_details));
   }
 
   size_t GetObjectSize(void* object) {
@@ -509,6 +515,67 @@ TYPED_TEST(ThreadBoundSchedulerLoopQuarantineTest,
   branch->OnTaskFinish();
   // Should become paused (1) after task.
   EXPECT_EQ(1, branch->PausedCountForTesting());
+}
+
+TYPED_TEST(ThreadBoundSchedulerLoopQuarantineTest, Usage) {
+  auto* branch = this->GetQuarantineBranch();
+  auto* allocator_root = this->GetPartitionRoot();
+
+  EXPECT_EQ(0u, branch->GetUsage().count);
+  EXPECT_EQ(0u, branch->GetUsage().size_in_bytes);
+
+  void* object1 = allocator_root->Alloc(1);
+  void* object2 = allocator_root->Alloc(1);
+  const size_t size = this->GetObjectSize(object1);
+  this->Quarantine(object1);
+  this->Quarantine(object2);
+
+  EXPECT_EQ(2u, branch->GetUsage().count);
+  EXPECT_EQ(2 * size, branch->GetUsage().size_in_bytes);
+
+  branch->Purge();
+
+  EXPECT_EQ(0u, branch->GetUsage().count);
+  EXPECT_EQ(0u, branch->GetUsage().size_in_bytes);
+}
+
+TYPED_TEST(ThreadBoundSchedulerLoopQuarantineTest, WillPurgeOnTaskFinish) {
+  auto* branch = this->GetQuarantineBranch();
+  auto* root = this->GetQuarantineRoot();
+
+  // Without task-controlled purge enabled, `OnTaskFinish()` never purges.
+  QuarantineConfig config = this->GetConfig();
+  config.enable_quarantine = true;
+  config.enable_task_controlled_purge = false;
+  config.pause_in_between_tasks = false;
+  config.exclude_non_ipc_tasks = false;
+  branch->Configure(*root, config);
+
+  EXPECT_FALSE(branch->WillPurgeOnTaskFinish());
+  branch->OnTaskStart();
+  EXPECT_FALSE(branch->WillPurgeOnTaskFinish());
+  branch->OnTaskFinish();
+
+  // With task-controlled purge enabled, only the outermost task purges.
+  config.enable_task_controlled_purge = true;
+  branch->Configure(*root, config);
+
+  EXPECT_FALSE(branch->WillPurgeOnTaskFinish());
+  branch->OnTaskStart();
+  EXPECT_TRUE(branch->WillPurgeOnTaskFinish());
+  branch->OnTaskStart();
+  EXPECT_FALSE(branch->WillPurgeOnTaskFinish());
+  branch->OnTaskFinish();
+  EXPECT_TRUE(branch->WillPurgeOnTaskFinish());
+
+  // An external `DisallowScanlessPurge()` holder also prevents purging.
+  branch->DisallowScanlessPurge();
+  EXPECT_FALSE(branch->WillPurgeOnTaskFinish());
+  branch->AllowScanlessPurge();
+  EXPECT_TRUE(branch->WillPurgeOnTaskFinish());
+
+  branch->OnTaskFinish();
+  EXPECT_FALSE(branch->WillPurgeOnTaskFinish());
 }
 
 TYPED_TEST(ThreadBoundSchedulerLoopQuarantineTest,

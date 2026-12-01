@@ -25,6 +25,7 @@ chromium-metrics-reviews@google.com.
 </variants>
 
 <variants name="JourneyNames">
+  <variant name="ChroMenuSearchJourney" summary="ChroMenu Search"/>
   <variant name="ClearBrowsingHistoryJourney"/>
   <variant name="CustomizeChromeJourney"
       summary="Customize Chrome Themes &amp; Colors"/>
@@ -42,12 +43,23 @@ chromium-metrics-reviews@google.com.
       summary="Settings Sites Dashboard &amp; Permissions"/>
   <variant name="SettingsSuperchargedSearchJourney"
       summary="Settings Supercharged Search"/>
+  <variant name="SplitViewJourney" summary="Split View"/>
   <variant name="TabSearchJourney" summary="Tab Search &amp; Switch Tab"/>
   <variant name="ViewDownloadedFileFromAppMenuJourney"/>
   <variant name="ViewDownloadedFileJourney"/>
 <!-- Add new journeys here! -->
 
 </variants>
+
+<histogram name="CriticalUserJourney.ChroMenuSearchJourney.{StepAction}"
+    enum="ChroMenuSearchJourneySteps" expires_after="2027-05-09">
+  <owner>dljames@chromium.org</owner>
+  <owner>top-chrome-desktop-ui@google.com</owner>
+  <summary>
+    Recorded when a step is {StepAction} in the ChroMenuSearchJourney.
+  </summary>
+  <token key="StepAction" variants="CriticalUserJourneyStepAction"/>
+</histogram>
 
 <histogram name="CriticalUserJourney.ClearBrowsingHistoryJourney.{StepAction}"
     enum="ClearBrowsingHistoryJourneySteps" expires_after="2027-05-09">
@@ -60,7 +72,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="CriticalUserJourney.CustomizeChromeJourney.{StepAction}"
-    enum="CustomizeChromeJourneySteps" expires_after="2027-01-01">
+    enum="CustomizeChromeJourneySteps" expires_after="2027-11-23">
   <owner>dljames@chromium.org</owner>
   <owner>yrian@chromium.org</owner>
   <owner>top-chrome-desktop-ui@google.com</owner>
@@ -81,7 +93,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="CriticalUserJourney.ReadAnythingJourney.{StepAction}"
-    enum="ReadAnythingJourneySteps" expires_after="2027-01-01">
+    enum="ReadAnythingJourneySteps" expires_after="2027-11-23">
   <owner>dljames@chromium.org</owner>
   <owner>yrian@chromium.org</owner>
   <owner>top-chrome-desktop-ui@google.com</owner>
@@ -93,7 +105,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="CriticalUserJourney.SettingsAppearanceThemesJourney.{StepAction}"
-    enum="SettingsAppearanceThemesJourneySteps" expires_after="2027-01-01">
+    enum="SettingsAppearanceThemesJourneySteps" expires_after="2027-11-23">
   <owner>yrian@chromium.org</owner>
   <owner>top-chrome-desktop-ui@google.com</owner>
   <summary>
@@ -104,7 +116,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="CriticalUserJourney.SettingsClearBrowsingDataJourney.{StepAction}"
-    enum="SettingsClearBrowsingDataJourneySteps" expires_after="2027-01-01">
+    enum="SettingsClearBrowsingDataJourneySteps" expires_after="2027-11-23">
   <owner>yrian@chromium.org</owner>
   <owner>top-chrome-desktop-ui@google.com</owner>
   <summary>
@@ -115,7 +127,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="CriticalUserJourney.SettingsNavIAJourney.{StepAction}"
-    enum="SettingsNavIAJourneySteps" expires_after="2027-01-01">
+    enum="SettingsNavIAJourneySteps" expires_after="2027-11-23">
   <owner>yrian@chromium.org</owner>
   <owner>top-chrome-desktop-ui@google.com</owner>
   <summary>
@@ -125,7 +137,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="CriticalUserJourney.SettingsSearchEngineJourney.{StepAction}"
-    enum="SettingsSearchEngineJourneySteps" expires_after="2027-01-01">
+    enum="SettingsSearchEngineJourneySteps" expires_after="2027-11-23">
   <owner>yrian@chromium.org</owner>
   <owner>top-chrome-desktop-ui@google.com</owner>
   <summary>
@@ -136,7 +148,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="CriticalUserJourney.SettingsSitesDashboardJourney.{StepAction}"
-    enum="SettingsSitesDashboardJourneySteps" expires_after="2027-01-01">
+    enum="SettingsSitesDashboardJourneySteps" expires_after="2027-11-23">
   <owner>yrian@chromium.org</owner>
   <owner>top-chrome-desktop-ui@google.com</owner>
   <summary>
@@ -147,7 +159,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="CriticalUserJourney.SettingsSuperchargedSearchJourney.{StepAction}"
-    enum="SettingsSuperchargedSearchJourneySteps" expires_after="2027-01-01">
+    enum="SettingsSuperchargedSearchJourneySteps" expires_after="2027-11-23">
   <owner>yrian@chromium.org</owner>
   <owner>top-chrome-desktop-ui@google.com</owner>
   <summary>
@@ -157,8 +169,18 @@ chromium-metrics-reviews@google.com.
   <token key="StepAction" variants="CriticalUserJourneyStepAction"/>
 </histogram>
 
+<histogram name="CriticalUserJourney.SplitViewJourney.{StepAction}"
+    enum="SplitViewJourneySteps" expires_after="2027-05-17">
+  <owner>kunaldaftari@google.com</owner>
+  <owner>top-chrome-desktop-ui@google.com</owner>
+  <summary>
+    Recorded when a step is {StepAction} in the SplitViewJourney.
+  </summary>
+  <token key="StepAction" variants="CriticalUserJourneyStepAction"/>
+</histogram>
+
 <histogram name="CriticalUserJourney.TabSearchJourney.{StepAction}"
-    enum="TabSearchJourneySteps" expires_after="2027-01-01">
+    enum="TabSearchJourneySteps" expires_after="2027-11-23">
   <owner>dljames@chromium.org</owner>
   <owner>yrian@chromium.org</owner>
   <owner>top-chrome-desktop-ui@google.com</owner>
@@ -231,7 +253,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="CriticalUserJourney.{JourneyName}.Step{FromStep}ToStep{ToStep}Duration"
-    units="ms" expires_after="2027-01-01">
+    units="ms" expires_after="2027-11-23">
   <owner>dljames@chromium.org</owner>
   <owner>top-chrome-desktop-ui@google.com</owner>
   <summary>
@@ -244,12 +266,16 @@ chromium-metrics-reviews@google.com.
     <variant name="2"/>
     <variant name="3"/>
     <variant name="4"/>
+    <variant name="5"/>
   </token>
   <token key="ToStep">
     <variant name="2"/>
     <variant name="3"/>
     <variant name="4"/>
     <variant name="5"/>
+    <variant name="6"/>
+    <variant name="7"/>
+    <variant name="8"/>
   </token>
 </histogram>
 

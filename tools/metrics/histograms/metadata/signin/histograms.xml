@@ -107,8 +107,11 @@ chromium-metrics-reviews@google.com.
 <!-- LINT.IfChange(CrossDeviceSigninPromoEntryPointVariant) -->
 
 <variants name="CrossDeviceSigninPromoEntryPoint">
+  <variant name="BookmarkSave"
+      summary="Bookmark save (star bubble) entry point"/>
   <variant name="ForeignTabs" summary="Foreign tabs entry point"/>
   <variant name="HistoryPage" summary="History Page entry point"/>
+  <variant name="PasswordSave" summary="Password save bubble entry point"/>
   <variant name="ProfileMenu" summary="Profile Menu entry point"/>
   <variant name="SendTabToSelf" summary="Send Tab to Self entry point"/>
   <variant name="WhatsNewPage"
@@ -184,12 +187,39 @@ chromium-metrics-reviews@google.com.
 <!-- LINT.IfChange(SigninFunnelAccessPoints) -->
 
 <variants name="SigninFunnelAccessPoints">
+  <variant name="AccountMenuSignedOutState"
+      summary="Account menu signed out state"/>
+  <variant name="BookmarkManager" summary="Bookmark manager"/>
+  <variant name="CctAccountMismatchNotification"
+      summary="CCT account mismatch notification"/>
   <variant name="CollaborationJoinTabGroup"
       summary="Collaboration join tab group"/>
+  <variant name="CollaborationLeaveOrDeleteTabGroup"
+      summary="Collaboration leave or delete tab group"/>
+  <variant name="CollaborationShareTabGroup"
+      summary="Collaboration share tab group"/>
   <variant name="DeepLinkDefault" summary="Deep link"/>
+  <variant name="Extensions" summary="Extensions"/>
   <variant name="ForcedSignin" summary="Forced sign-in"/>
   <variant name="FullscreenSigninPromo" summary="Fullscreen sign-in promo"/>
+  <variant name="GlicLaunchButton" summary="Glic launch button"/>
+  <variant name="HistoryPage" summary="History page"/>
+  <variant name="HistorySyncEducationalTip"
+      summary="History sync educational tip"/>
+  <variant name="NtpFeedBottomPromo" summary="NTP feed bottom promo"/>
+  <variant name="NtpFeedCardMenuPromo" summary="NTP feed card menu promo"/>
+  <variant name="NtpFeedTopPromo" summary="NTP feed top promo"/>
+  <variant name="NtpSignedOutIcon" summary="NTP signed-out icon"/>
+  <variant name="RecentTabs" summary="Recent tabs"/>
+  <variant name="SafetyCheck" summary="Safety check"/>
+  <variant name="SendTabToSelfPromo" summary="Send tab to self promo"/>
+  <variant name="Settings" summary="Settings"/>
+  <variant name="SettingsAutofillAndPasswords"
+      summary="Autofill and passwords settings"/>
+  <variant name="SetUpList" summary="Set up list"/>
   <variant name="StartPage" summary="Start page (FRE)"/>
+  <variant name="TipsNotification" summary="Tips notification"/>
+  <variant name="WebSignin" summary="Web sign-in"/>
 </variants>
 
 <!-- LINT.ThenChange(//components/signin/public/base/signin_metrics.cc:GetSigninFunnelAccessPointName) -->
@@ -240,26 +270,62 @@ to monitor/debug fetching OAuth2 Token issues. -->
 <histogram name="Signin.AccessTokenFetch.Latency.{Stage}.{Result}" units="ms"
     expires_after="2027-10-01">
   <owner>samarchehade@google.com</owner>
+  <owner>oussamajb@google.com</owner>
   <owner>chrome-signin-team@google.com</owner>
   <summary>
     Records the duration of an OAuth2 access token fetch, or of one of its
     stages, that finished with {Result}. {Stage} Fetches cancelled by the token
-    service are recorded as failures in the EndToEnd and Request stages, like in
-    the Signin.AccessTokenFetch.Failure.* histograms: with REQUEST_CANCELED when
-    the refresh token is updated (on Android, every time the device accounts are
-    reloaded) or on shutdown, and with ACCOUNT_NOT_FOUND when the refresh token
-    is revoked (e.g. on sign-out). The TokenService stage is not recorded for
-    these cancellations. The EndToEnd and Request stages are not recorded if the
-    fetcher is destroyed before the fetch completes, nor for device tokens on
-    iOS.
+    service are recorded as failures in the EndToEnd, Request, and
+    RefreshTokenWait stages, like in the Signin.AccessTokenFetch.Failure.*
+    histograms: with REQUEST_CANCELED when the refresh token is updated (on
+    Android, every time the device accounts are reloaded) or on shutdown, and
+    with ACCOUNT_NOT_FOUND when the refresh token is revoked (e.g. on sign-out).
+    Other stages are not recorded for these cancellations. The EndToEnd,
+    Request, and RefreshTokenWait stages are not recorded if the fetcher is
+    destroyed before the fetch completes, nor for device tokens on iOS.
   </summary>
   <token key="Stage">
+    <variant name="Backoff"
+        summary="The cumulative time spent waiting on exponential backoff
+                 timers after transient failures across all retry attempts of
+                 a token service fetch. Immediate retries (such as on a DBSC
+                 challenge) do not enter backoff. Only recorded if at least
+                 one backoff wait completed during the fetch. Recorded once
+                 when the token service fetch completes."/>
+    <variant name="ChallengeSigning"
+        summary="The cumulative latency of loading the binding key and
+                 signing DBSC token binding challenges across all retry
+                 attempts of a token service fetch on Windows/Mac/Linux. Only
+                 recorded if at least one challenge signing attempt completed
+                 during the fetch. Recorded once when the token service fetch
+                 completes."/>
     <variant name="EndToEnd"
-        summary="From the creation of the access token fetcher until the
-                 result is returned to the client, including any wait for a
-                 refresh token to become available. Includes requests served
+        summary="From the creation of the AccessTokenFetcher until the result
+                 is returned to the client, including any wait for a token in
+                 AccessTokenFetcher::Mode::kWaitUntilRefreshTokenAvailable
+                 (excludes waiting inside PrimaryAccountAccessTokenFetcher,
+                 which creates AccessTokenFetcher in kImmediate mode only
+                 once credentials are available). Includes requests served
                  from the cache. Recorded when the fetcher returns its
                  result."/>
+    <variant name="Network"
+        summary="The cumulative latency of all HTTP token requests to Gaia
+                 (IssueToken or GetToken) across all retry attempts of a
+                 token service fetch on Windows/Mac/Linux/ChromeOS, excluding
+                 any DBSC challenge signing or retry backoff delays. Only
+                 recorded if at least one HTTP request completed during the
+                 fetch (cache hits and immediate non-network rejections are
+                 excluded). Recorded once when the token service fetch
+                 completes."/>
+    <variant name="RefreshTokenWait"
+        summary="From the creation of the AccessTokenFetcher until the access
+                 token request is started (0ms if the refresh token was
+                 available or in kImmediate mode). Only captures waits in
+                 AccessTokenFetcher::Mode::kWaitUntilRefreshTokenAvailable.
+                 PrimaryAccountAccessTokenFetcher waits for credentials
+                 before creating AccessTokenFetcher in kImmediate mode, so
+                 its wait time is not included. Recorded when the fetcher
+                 returns its result."/>
     <variant name="Request"
         summary="From the start of the access token request until the result
                  is returned to the client, excluding any wait for a refresh
@@ -333,7 +399,7 @@ to monitor/debug fetching OAuth2 Token issues. -->
 
 <histogram
     name="Signin.AccountCapabilities.ExternalPrivacyContextBuildErrorCode"
-    units="ErrorCode" expires_after="2027-03-07">
+    units="ErrorCode" expires_after="2027-05-23">
   <owner>ddac@google.com</owner>
   <owner>chrome-signin-team@google.com</owner>
   <summary>
@@ -394,7 +460,7 @@ to monitor/debug fetching OAuth2 Token issues. -->
 
 <histogram name="Signin.AccountCapabilities.GetFromSystemLibraryResult"
     enum="AccountCapabilitiesGetFromSystemLibraryResult"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>fernandex@google.com</owner>
   <owner>msarda@chromium.org</owner>
   <owner>triploblastic@chromium.org</owner>
@@ -655,7 +721,7 @@ to monitor/debug fetching OAuth2 Token issues. -->
 </histogram>
 
 <histogram name="Signin.AccountInPref.State" enum="AccountInPrefState"
-    expires_after="2027-03-28">
+    expires_after="2027-05-30">
   <owner>rsult@google.com</owner>
   <owner>droger@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
@@ -902,10 +968,12 @@ to monitor/debug fetching OAuth2 Token issues. -->
   <owner>arthurmilchior@chromium.org</owner>
   <owner>chrome-signin-mobile-team@google.com</owner>
   <summary>
-    Records lifecycle events for the iOS smart account switching full-screen
-    startup promo. Emitted at startup when eligible for display (reflecting
-    account and pair eligibility when registering with PromosManager, prior to
-    Feature Engagement throttling).
+    Records lifecycle events and user outcomes for the smart account switching
+    full-screen startup promo. Emitted at startup when eligible for display
+    (reflecting account and pair eligibility prior to Feature Engagement
+    throttling; on iOS, when registering with PromosManager), when the promo
+    display is triggered, and upon user outcome (accepted, explicitly dismissed
+    via 'Not now' or swipe-to-dismiss, or ignored).
   </summary>
 </histogram>
 
@@ -915,19 +983,19 @@ to monitor/debug fetching OAuth2 Token issues. -->
   <owner>chrome-signin-mobile-team@google.com</owner>
   <summary>
     Recorded at most once per account switch accepted via the smart account
-    switching startup promo. Evaluated on app startup, scene activation, and
-    changes to the personal profile's primary account. True is recorded when an
-    evaluation within 24 hours of the switch observes that the personal
-    profile's primary account changed away from the switched target account
-    (back to the previous account, to another personal account, or to signed
-    out). Because there is no background timer, False is recorded on the first
-    evaluation after 24 hours have elapsed without a switch being recorded
-    during the window (which may occur much later, once Chrome runs again). On
-    iOS, switching to a managed account switches profiles without changing the
-    personal profile's primary account, so it does not count as switching away.
-    Usually not recorded if the target account is removed from the device before
-    the outcome is evaluated, or if the system clock moves backwards before the
-    acceptance timestamp. iOS only.
+    switching startup promo. Evaluated on app startup, foregrounding (e.g. scene
+    activation on iOS), and changes to the primary account (on iOS, the personal
+    profile's primary account). True is recorded when an evaluation within 24
+    hours of the switch observes that the primary account changed away from the
+    switched target account (back to the previous account, to another personal
+    account, or to signed out). Because there is no background timer, False is
+    recorded on the first evaluation after 24 hours have elapsed without a
+    switch being recorded during the window (which may occur much later, once
+    Chrome runs again). On iOS, switching to a managed account switches profiles
+    without changing the personal profile's primary account, so it does not
+    count as switching away. Usually not recorded if the target account is
+    removed from the device before the outcome is evaluated, or if the system
+    clock moves backwards before the acceptance timestamp.
   </summary>
 </histogram>
 
@@ -1153,7 +1221,7 @@ prefs when the profile is loaded.  -->
 </histogram>
 
 <histogram name="Signin.Android.AccountManagementAcceptedBeforeUserPolicyFetch"
-    enum="Boolean" expires_after="2027-03-14">
+    enum="Boolean" expires_after="2027-05-23">
   <owner>shadmehr@google.com</owner>
   <owner>chrome-signin-mobile-team@google.com</owner>
   <summary>
@@ -1240,7 +1308,7 @@ prefs when the profile is loaded.  -->
 </histogram>
 
 <histogram name="Signin.AndroidGetAccountIdsTime" units="ms"
-    expires_after="2027-03-28">
+    expires_after="2027-05-30">
   <owner>bsazonov@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
   <summary>
@@ -1265,7 +1333,7 @@ prefs when the profile is loaded.  -->
 </histogram>
 
 <histogram name="Signin.AndroidNumberOfDeviceAccounts" units="accounts"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>triploblastic@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
   <summary>
@@ -1274,7 +1342,7 @@ prefs when the profile is loaded.  -->
 </histogram>
 
 <histogram name="Signin.APIKeyMatchesFeatureOnStartup" enum="Boolean"
-    expires_after="2027-03-31">
+    expires_after="2027-05-30">
   <owner>alexilin@chromium.org</owner>
   <owner>msarda@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
@@ -1289,7 +1357,7 @@ prefs when the profile is loaded.  -->
 </histogram>
 
 <histogram name="Signin.AuthError" enum="GoogleServiceAuthError"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>msarda@chromium.org</owner>
   <owner>droger@chromium.org</owner>
   <summary>
@@ -1652,7 +1720,7 @@ prefs when the profile is loaded.  -->
 </histogram>
 
 <histogram name="Signin.BoundSessionCredentials.SessionCountOnInit"
-    units="DBSC sessions" expires_after="2027-03-21">
+    units="DBSC sessions" expires_after="2027-05-23">
   <owner>alexilin@chromium.org</owner>
   <owner>msalama@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
@@ -1932,7 +2000,7 @@ prefs when the profile is loaded.  -->
 
 <histogram
     name="Signin.CookieJar.SignedInCountWithPrimary{UnconsentedPrimaryAccountType}"
-    units="accounts" expires_after="2027-03-21">
+    units="accounts" expires_after="2027-05-23">
   <owner>msarda@chromium.org</owner>
   <owner>droger@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
@@ -2326,7 +2394,7 @@ prefs when the profile is loaded.  -->
 </histogram>
 
 <histogram name="Signin.DiceTokenBindingOutcome" enum="DiceTokenBindingOutcome"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>alexilin@chromium.org</owner>
   <owner>ahijazi@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
@@ -2541,7 +2609,7 @@ prefs when the profile is loaded.  -->
 </histogram>
 
 <histogram name="Signin.GetAccounts.Android.Result"
-    enum="GetAccountsAndroidResult" expires_after="2027-03-14">
+    enum="GetAccountsAndroidResult" expires_after="2027-05-23">
   <owner>mlbipin@google.com</owner>
   <owner>chrome-signin-mobile-team@google.com</owner>
   <summary>
@@ -2552,7 +2620,7 @@ prefs when the profile is loaded.  -->
 </histogram>
 
 <histogram name="Signin.GetAccounts.AndroidApiAvailability" enum="Boolean"
-    expires_after="2027-03-14">
+    expires_after="2027-05-23">
   <owner>mlbipin@google.com</owner>
   <owner>chrome-signin-mobile-team@google.com</owner>
   <summary>
@@ -2563,7 +2631,7 @@ prefs when the profile is loaded.  -->
 
 <histogram
     name="Signin.GetAccounts.AndroidApiAvailabilityLatency.{Availability}"
-    units="ms" expires_after="2027-03-14">
+    units="ms" expires_after="2027-05-16">
   <owner>mlbipin@google.com</owner>
   <owner>chrome-signin-mobile-team@google.com</owner>
   <summary>
@@ -2762,7 +2830,7 @@ prefs when the profile is loaded.  -->
 </histogram>
 
 <histogram name="Signin.IdentityConfirmationSnackbarDecision"
-    enum="IdentityConfirmationSnackbarDecision" expires_after="2027-03-28">
+    enum="IdentityConfirmationSnackbarDecision" expires_after="2027-05-30">
   <owner>jlebel@chromium.org</owner>
   <owner>jood@google.com</owner>
   <owner>treib@chromium.org</owner>
@@ -2888,6 +2956,17 @@ prefs when the profile is loaded.  -->
   </summary>
 </histogram>
 
+<histogram name="Signin.Intercept.DestinationUrlResolution"
+    enum="SigninInterceptDestinationUrlResolution" expires_after="2027-09-30">
+  <owner>ydago@chromium.org</owner>
+  <owner>chrome-signin-desktop-team@google.com</owner>
+  <summary>
+    Records the destination URL resolution outcome each time an intercepted tab
+    is moved to the destination profile (new or existing) while the tab is still
+    open. Not recorded when there is no tab to move.
+  </summary>
+</histogram>
+
 <histogram name="Signin.Intercept.EnterprisePolicyDecisionSource"
     enum="SigninInterceptEnterprisePolicyDecisionSource"
     expires_after="2027-09-30">
@@ -2905,7 +2984,7 @@ prefs when the profile is loaded.  -->
 </histogram>
 
 <histogram name="Signin.Intercept.FRE.Event"
-    enum="SigninInterceptFREDialogEvent" expires_after="2027-03-14">
+    enum="SigninInterceptFREDialogEvent" expires_after="2027-05-23">
   <owner>alexilin@chromium.org</owner>
   <owner>chrome-signin-desktop-team@google.com</owner>
   <summary>
@@ -3199,7 +3278,7 @@ prefs when the profile is loaded.  -->
 </histogram>
 
 <histogram name="Signin.IOSAccountSwitchType" enum="IOSAccountSwitchType"
-    expires_after="2027-03-28">
+    expires_after="2027-05-30">
   <owner>jlebel@chromium.org</owner>
   <owner>treib@chromium.org</owner>
   <owner>chrome-signin-mobile-team@google.com</owner>
@@ -3211,7 +3290,7 @@ prefs when the profile is loaded.  -->
 </histogram>
 
 <histogram name="Signin.IOSAuthenticationServiceInitializationOutcome"
-    enum="IOSProfileInitializationOutcome" expires_after="2027-03-21">
+    enum="IOSProfileInitializationOutcome" expires_after="2027-05-23">
   <owner>jlebel@chromium.org</owner>
   <owner>treib@chromium.org</owner>
   <owner>chrome-signin-mobile-team@google.com</owner>
@@ -3269,7 +3348,7 @@ prefs when the profile is loaded.  -->
 </histogram>
 
 <histogram name="Signin.IOSDeviceRestoreSentinelError"
-    enum="SigninIOSDeviceRestoreSentinelError" expires_after="2027-01-01">
+    enum="SigninIOSDeviceRestoreSentinelError" expires_after="2027-04-01">
   <owner>jlebel@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
   <summary>
@@ -3279,7 +3358,7 @@ prefs when the profile is loaded.  -->
 </histogram>
 
 <histogram name="Signin.IOSDeviceRestoreSentinelPathGenerated"
-    enum="BooleanSuccess" expires_after="2027-01-01">
+    enum="BooleanSuccess" expires_after="2027-04-01">
   <owner>jlebel@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
   <summary>
@@ -3299,7 +3378,7 @@ prefs when the profile is loaded.  -->
 </histogram>
 
 <histogram name="Signin.IOSGaiaCookieStateOnSignedInNavigation"
-    enum="GaiaCookieStateOnSignedInNavigation" expires_after="2027-03-21">
+    enum="GaiaCookieStateOnSignedInNavigation" expires_after="2027-05-23">
   <owner>jlebel@chromium.org</owner>
   <owner>msarda@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
@@ -3314,7 +3393,7 @@ prefs when the profile is loaded.  -->
 </histogram>
 
 <histogram name="Signin.IOSHostedDomainFetchEvent"
-    enum="IOSHostedDomainFetchEvent" expires_after="2027-03-28">
+    enum="IOSHostedDomainFetchEvent" expires_after="2027-05-30">
   <owner>arthurmilchior@chromium.org</owner>
   <owner>treib@chromium.org</owner>
   <owner>chrome-signin-mobile-team@google.com</owner>
@@ -3357,7 +3436,7 @@ prefs when the profile is loaded.  -->
 </histogram>
 
 <histogram name="Signin.IOSNumberOfDeviceAccounts" units="accounts"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>jlebel@chromium.org</owner>
   <owner>msarda@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
@@ -3530,7 +3609,7 @@ the browser and content area. -->
 </histogram>
 
 <histogram name="Signin.ManageAccountsResponse.ServiceType"
-    enum="GaiaServiceType" expires_after="2027-03-28">
+    enum="GaiaServiceType" expires_after="2027-05-30">
   <owner>treib@chromium.org</owner>
   <owner>chrome-signin-team@chromium.org</owner>
   <summary>
@@ -3639,7 +3718,7 @@ the browser and content area. -->
 </histogram>
 
 <histogram name="Signin.OAuth2MintToken.ApiCallResult"
-    enum="OAuth2MintTokenApiCallResult" expires_after="2027-03-14">
+    enum="OAuth2MintTokenApiCallResult" expires_after="2027-05-23">
   <owner>alexilin@chromium.org</owner>
   <owner>droger@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
@@ -3653,7 +3732,7 @@ the browser and content area. -->
 </histogram>
 
 <histogram name="Signin.OAuth2MintToken.Response" enum="OAuth2Response"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>alexilin@chromium.org</owner>
   <owner>droger@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
@@ -3737,7 +3816,7 @@ tokens and is needed for as long as Chrome is fetching access tokens. -->
 </histogram>
 
 <histogram name="Signin.OAuthMultiloginResponseEncryptionError"
-    enum="TokenBindingResponseEncryptionError" expires_after="2027-03-21">
+    enum="TokenBindingResponseEncryptionError" expires_after="2027-05-23">
   <owner>alexilin@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
   <summary>
@@ -3792,7 +3871,7 @@ Signin.OAuthMultiloginResponseStatus2{PartitionSuffix} one for a long enough tim
 </histogram>
 
 <histogram name="Signin.PAMInitialize.PrimaryAccountInfoState"
-    enum="PAMInitializePrimaryAccountInfoState" expires_after="2027-03-28">
+    enum="PAMInitializePrimaryAccountInfoState" expires_after="2027-05-30">
   <owner>msarda@chromium.org</owner>
   <owner>droger@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
@@ -3804,7 +3883,7 @@ Signin.OAuthMultiloginResponseStatus2{PartitionSuffix} one for a long enough tim
 </histogram>
 
 <histogram name="Signin.PAMInitialize.PrimaryAccountPrefs"
-    enum="PAMInitializePrimaryAccountPrefs" expires_after="2027-03-21">
+    enum="PAMInitializePrimaryAccountPrefs" expires_after="2027-05-23">
   <owner>msarda@chromium.org</owner>
   <owner>droger@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
@@ -3925,7 +4004,7 @@ Signin.OAuthMultiloginResponseStatus2{PartitionSuffix} one for a long enough tim
 </histogram>
 
 <histogram name="Signin.Reauth.ProceedToChallengeResult2"
-    enum="ReauthProceedToChallengeResult" expires_after="2027-03-28">
+    enum="ReauthProceedToChallengeResult" expires_after="2027-05-30">
   <owner>ddac@google.com</owner>
   <owner>chrome-signin-desktop-team@google.com</owner>
   <summary>
@@ -4614,7 +4693,7 @@ OAuth Multilogin call. -->
 </histogram>
 
 <histogram name="Signin.SigninPending.Offered" enum="SigninAccessPoint"
-    expires_after="2027-03-15">
+    expires_after="2027-05-23">
   <owner>rsult@google.com</owner>
   <owner>droger@chromium.org</owner>
   <owner>chrome-signin-desktop-team@google.com</owner>
@@ -5070,7 +5149,7 @@ kept as long as profile signout is possible -->
 </histogram>
 
 <histogram name="Signin.TokenBinding.BoundTokenPrevalence"
-    enum="TokenBindingBoundTokenPrevalence" expires_after="2027-03-14">
+    enum="TokenBindingBoundTokenPrevalence" expires_after="2027-05-16">
   <owner>alexilin@chromium.org</owner>
   <owner>ahijazi@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
@@ -5083,7 +5162,7 @@ kept as long as profile signout is possible -->
 </histogram>
 
 <histogram name="Signin.TokenBinding.BoundToTheSameKey"
-    enum="BooleanBoundToTheSameKey" expires_after="2027-03-21">
+    enum="BooleanBoundToTheSameKey" expires_after="2027-05-23">
   <owner>alexilin@chromium.org</owner>
   <owner>ahijazi@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
@@ -5097,7 +5176,7 @@ kept as long as profile signout is possible -->
 </histogram>
 
 <histogram name="Signin.TokenBinding.GenerateAssertionResult"
-    enum="TokenBindingGenerateAssertionResult" expires_after="2027-03-21">
+    enum="TokenBindingGenerateAssertionResult" expires_after="2027-05-23">
   <owner>alexilin@chromium.org</owner>
   <owner>ahijazi@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
@@ -5123,7 +5202,7 @@ kept as long as profile signout is possible -->
 </histogram>
 
 <histogram name="Signin.TokenBinding.UpgradeDuration" units="ms"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>alexilin@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -5139,7 +5218,7 @@ kept as long as profile signout is possible -->
 </histogram>
 
 <histogram name="Signin.TokenBinding.UpgradeEligibility" enum="Boolean"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>alexilin@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
   <summary>
@@ -5150,7 +5229,7 @@ kept as long as profile signout is possible -->
 </histogram>
 
 <histogram name="Signin.TokenBinding.UpgradeHttpResult"
-    enum="CombinedHttpResponseAndNetErrorCode" expires_after="2027-03-21">
+    enum="CombinedHttpResponseAndNetErrorCode" expires_after="2027-05-23">
   <owner>alexilin@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
   <summary>
@@ -5163,7 +5242,7 @@ kept as long as profile signout is possible -->
 </histogram>
 
 <histogram name="Signin.TokenBinding.UpgradeRequested" enum="Boolean"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>alexilin@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
   <summary>
@@ -5174,7 +5253,7 @@ kept as long as profile signout is possible -->
 </histogram>
 
 <histogram name="Signin.TokenBinding.UpgradeResult"
-    enum="OAuth2UpgradeTokenFlowResult" expires_after="2027-03-21">
+    enum="OAuth2UpgradeTokenFlowResult" expires_after="2027-05-23">
   <owner>alexilin@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
   <summary>
@@ -5188,7 +5267,7 @@ kept as long as profile signout is possible -->
 </histogram>
 
 <histogram name="Signin.TokenBinding.UpgradeSaveBindingKeyResult"
-    enum="TokenBindingUpgradeSaveBindingKeyResult" expires_after="2027-03-21">
+    enum="TokenBindingUpgradeSaveBindingKeyResult" expires_after="2027-05-23">
   <owner>alexilin@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
   <summary>

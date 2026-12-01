@@ -1716,7 +1716,8 @@ int HttpNetworkTransaction::DoReadHeadersComplete(int result) {
   if (result < 0)
     return HandleIOError(result);
 
-  DCHECK(response_.headers.get());
+  // A stream must not report success without providing response headers.
+  CHECK(response_.headers);
 
   // Check for a 103 Early Hints response.
   if (response_.headers->response_code() == HTTP_EARLY_HINTS) {
@@ -1935,8 +1936,6 @@ int HttpNetworkTransaction::DoReadBodyComplete(int result) {
     // error with an alternative service, mark that alternative service broken.
     if (!enable_alternative_services_ &&
         retried_alternative_service_.protocol != NextProto::kProtoUnknown) {
-      HistogramBrokenAlternateProtocolLocation(
-          BROKEN_ALTERNATE_PROTOCOL_LOCATION_HTTP_NETWORK_TRANSACTION);
       session_->http_server_properties()->MarkAlternativeServiceBroken(
           retried_alternative_service_, network_anonymization_key_);
     }

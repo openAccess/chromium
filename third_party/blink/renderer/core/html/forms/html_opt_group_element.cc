@@ -38,7 +38,6 @@
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/keywords.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
-#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/character_names.h"
 
 namespace blink {
@@ -239,7 +238,7 @@ void HTMLOptGroupElement::ManuallyAssignSlots() {
       continue;
     opt_group_nodes.push_back(child);
   }
-  opt_group_slot_->Assign(opt_group_nodes);
+  opt_group_slot_->SetManuallyAssignedNodesForRecalc(opt_group_nodes);
 }
 
 void HTMLOptGroupElement::UpdateGroupLabel() {

@@ -5,6 +5,7 @@
 #include "chrome/browser/contextual_tasks/contextual_tasks_permission_controller.h"
 
 #include <memory>
+#include <optional>
 #include <utility>
 
 #include "base/functional/bind.h"
@@ -26,6 +27,7 @@
 #include "chrome/browser/ui/location_bar/location_bar_override_data.h"
 #include "chrome/browser/ui/views/permissions/chip/webui_permission_chip.h"
 #include "chrome/browser/ui/views/permissions/chip/webui_permission_dashboard.h"
+#include "components/contextual_tasks/public/features.h"
 #endif
 
 namespace contextual_tasks {
@@ -33,17 +35,32 @@ namespace contextual_tasks {
 #if !BUILDFLAG(IS_ANDROID)
 namespace {
 
-// Maps a toolbar chip identifier and theme to its UMA permission chip type.
-ContextualTasksPermissionChipType GetChipType(
+// Maps a toolbar chip identifier and state to its UMA permission chip type, or
+// `std::nullopt` for post-decision confirmation chips (which are neither active
+// permission request prompts nor activity indicators).
+std::optional<ContextualTasksPermissionChipType> GetChipType(
     toolbar_ui_api::mojom::LhsChipIdentifier chip_identifier,
-    toolbar_ui_api::mojom::PermissionChipTheme theme) {
+    const toolbar_ui_api::mojom::PermissionChipState& chip_state) {
   switch (chip_identifier) {
     case toolbar_ui_api::mojom::LhsChipIdentifier::kPermissionRequest:
-      return theme == toolbar_ui_api::mojom::PermissionChipTheme::kLowVisibility
-                 ? ContextualTasksPermissionChipType::kQuietPermissionRequest
-                 : ContextualTasksPermissionChipType::kPermissionRequest;
+      if (chip_state.user_decision !=
+          toolbar_ui_api::mojom::PermissionAction::kUnspecified) {
+        return std::nullopt;
+      }
+      switch (chip_state.prompt_style) {
+        case toolbar_ui_api::mojom::PermissionPromptStyle::kQuietChip:
+          return ContextualTasksPermissionChipType::kQuietPermissionRequest;
+        case toolbar_ui_api::mojom::PermissionPromptStyle::kChip:
+          return ContextualTasksPermissionChipType::kPermissionRequest;
+        case toolbar_ui_api::mojom::PermissionPromptStyle::kUnspecified:
+        case toolbar_ui_api::mojom::PermissionPromptStyle::kBubbleOnly:
+        case toolbar_ui_api::mojom::PermissionPromptStyle::
+            kLocationBarRightIcon:
+          // `PermissionPromptChipModel` only produces `kChip` or `kQuietChip`.
+          NOTREACHED();
+      }
     case toolbar_ui_api::mojom::LhsChipIdentifier::kPermissionIndicator:
-      switch (theme) {
+      switch (chip_state.theme) {
         case toolbar_ui_api::mojom::PermissionChipTheme::
             kBlockedActivityIndicator:
           return ContextualTasksPermissionChipType::kBlockedActivityIndicator;
@@ -65,7 +82,7 @@ ContextualTasksPermissionChipType GetChipType(
 ContextualTasksPermissionController::ContextualTasksPermissionController(
     BrowserWindowInterface* browser_window) {
 #if !BUILDFLAG(IS_ANDROID)
-  if (browser_window) {
+  if (browser_window && IsContextualTasksSidePanelRearchitectureEnabled()) {
     // Connect dashboard and single location bar for contextual tasks side
     // panel.
     location_bar_ = std::make_unique<ContextualTasksLocationBar>(
@@ -133,6 +150,22 @@ void ContextualTasksPermissionController::Update(
   }
 #endif
   PushStateToWebUI();
+}
+
+void ContextualTasksPermissionController::InvalidateChipTokens() {
+#if !BUILDFLAG(IS_ANDROID)
+  if (location_bar_) {
+    location_bar_->InvalidateChipTokens();
+  }
+#endif
+}
+
+void ContextualTasksPermissionController::RefreshContentSettingsIcons() {
+#if !BUILDFLAG(IS_ANDROID)
+  if (location_bar_) {
+    location_bar_->UpdateContentSettingsIcons();
+  }
+#endif
 }
 
 toolbar_ui_api::mojom::PermissionDashboardStatePtr
@@ -245,31 +278,31 @@ void ContextualTasksPermissionController::RecordChipImpressions() {
     return;
   }
 
-  if (state->request_chip && state->request_chip->is_visible) {
-    const ContextualTasksPermissionChipType chip_type = GetChipType(
-        toolbar_ui_api::mojom::LhsChipIdentifier::kPermissionRequest,
-        state->request_chip->theme);
-    if (last_visible_request_chip_type_ != chip_type) {
-      last_visible_request_chip_type_ = chip_type;
-      base::UmaHistogramEnumeration("ContextualTasks.PermissionChip.Impression",
-                                    chip_type);
-    }
-  } else {
-    last_visible_request_chip_type_.reset();
-  }
+  auto maybe_record_impression =
+      [](toolbar_ui_api::mojom::LhsChipIdentifier chip_identifier,
+         const toolbar_ui_api::mojom::PermissionChipStatePtr& chip_state,
+         std::optional<ContextualTasksPermissionChipType>& last_visible_type) {
+        if (!chip_state || !chip_state->is_visible) {
+          last_visible_type.reset();
+          return;
+        }
+        const std::optional<ContextualTasksPermissionChipType> chip_type =
+            GetChipType(chip_identifier, *chip_state);
+        if (!chip_type.has_value()) {
+          last_visible_type.reset();
+        } else if (last_visible_type != *chip_type) {
+          last_visible_type = *chip_type;
+          base::UmaHistogramEnumeration(
+              "ContextualTasks.PermissionChip.Impression", *chip_type);
+        }
+      };
 
-  if (state->indicator_chip && state->indicator_chip->is_visible) {
-    const ContextualTasksPermissionChipType chip_type = GetChipType(
-        toolbar_ui_api::mojom::LhsChipIdentifier::kPermissionIndicator,
-        state->indicator_chip->theme);
-    if (last_visible_indicator_chip_type_ != chip_type) {
-      last_visible_indicator_chip_type_ = chip_type;
-      base::UmaHistogramEnumeration("ContextualTasks.PermissionChip.Impression",
-                                    chip_type);
-    }
-  } else {
-    last_visible_indicator_chip_type_.reset();
-  }
+  maybe_record_impression(
+      toolbar_ui_api::mojom::LhsChipIdentifier::kPermissionRequest,
+      state->request_chip, last_visible_request_chip_type_);
+  maybe_record_impression(
+      toolbar_ui_api::mojom::LhsChipIdentifier::kPermissionIndicator,
+      state->indicator_chip, last_visible_indicator_chip_type_);
 }
 #endif
 
@@ -279,16 +312,34 @@ void ContextualTasksPermissionController::OnChipClicked(
     uint32_t state_token) {
 #if !BUILDFLAG(IS_ANDROID)
   if (WebUIPermissionChip* chip = GetChip(chip_identifier)) {
-    const ContextualTasksPermissionChipType chip_type =
-        GetChipType(chip_identifier, chip->GetState()->theme);
-    if (chip->OnClickedIfCurrent(is_mouse_interaction, state_token)) {
+    std::optional<ContextualTasksPermissionChipType> chip_type;
+    if (chip->has_pressed_callback()) {
+      chip_type = GetChipType(chip_identifier, *chip->GetState());
+    }
+    // Always run `OnClickedIfCurrent()` even when `chip_type` is `std::nullopt`
+    // (e.g. confirmation chips are excluded from click UMA, but clicking them
+    // still opens Page Info). `chip_type` is captured beforehand in case the
+    // pressed callback hides or mutates the chip.
+    const bool click_handled =
+        chip->OnClickedIfCurrent(is_mouse_interaction, state_token);
+    if (click_handled && chip_type.has_value()) {
       base::UmaHistogramEnumeration("ContextualTasks.PermissionChip.Click",
-                                    chip_type);
+                                    *chip_type);
     }
   }
 
   // Ignore the event if the chip does not exist (if dashboard is torn down
   // and mojo event arrives afterwards).
+#endif
+}
+
+void ContextualTasksPermissionController::OnChipMousePressed(
+    toolbar_ui_api::mojom::LhsChipIdentifier chip_identifier) {
+#if !BUILDFLAG(IS_ANDROID)
+  if (WebUIPermissionChip* chip = GetChip(chip_identifier)) {
+    chip->OnMousePressed();
+  }
+  // No state to push to webUI, so do not push state to webUI here.
 #endif
 }
 

@@ -1382,6 +1382,38 @@ TEST_P(PDFiumEngineTest, OnFirstContentPaintedNotFiredForPrintPreview) {
   ASSERT_TRUE(PaintUntilReady(*engine, kPaintRect));
 }
 
+TEST_P(PDFiumEngineTest, GetImageBitmap) {
+  TestClient client(/*use_skia_renderer=*/GetParam());
+  std::unique_ptr<PDFiumEngine> engine =
+      InitializeEngine(&client, FILE_PATH_LITERAL("text_with_image.pdf"));
+  ASSERT_TRUE(engine);
+  ASSERT_EQ(1, engine->GetNumberOfPages());
+
+  constexpr uint32_t kMaxImageDimension = 4096;
+
+  // Out-of-bounds page index returns an empty bitmap.
+  EXPECT_TRUE(engine->GetImageBitmap(1, 1, kMaxImageDimension).drawsNothing());
+
+  // Non-image object (index 0) and out-of-bounds object index return an empty
+  // bitmap.
+  EXPECT_TRUE(engine->GetImageBitmap(0, 0, kMaxImageDimension).drawsNothing());
+  EXPECT_TRUE(
+      engine->GetImageBitmap(0, 1000, kMaxImageDimension).drawsNothing());
+
+  // Valid image object (index 1) returns a 50x50 bitmap.
+  SkBitmap bitmap = engine->GetImageBitmap(0, 1, kMaxImageDimension);
+  EXPECT_FALSE(bitmap.drawsNothing());
+  EXPECT_EQ(50, bitmap.width());
+  EXPECT_EQ(50, bitmap.height());
+
+  // Smaller `max_image_dimension` downscales the returned bitmap.
+  SkBitmap downscaled_bitmap =
+      engine->GetImageBitmap(0, 1, /*max_image_dimension=*/25);
+  EXPECT_FALSE(downscaled_bitmap.drawsNothing());
+  EXPECT_EQ(25, downscaled_bitmap.width());
+  EXPECT_EQ(25, downscaled_bitmap.height());
+}
+
 INSTANTIATE_TEST_SUITE_P(All, PDFiumEngineTest, testing::Bool());
 
 class PDFiumEngineSelectionTest : public PDFiumEngineTest {
@@ -1511,7 +1543,8 @@ TEST_P(PDFiumEngineSelectionTest, SelectCroppedText) {
   ASSERT_TRUE(engine);
 
   engine->SelectAll();
-  constexpr char kExpectedText[] = "world!\n";
+  // 'y' is included because its descender overlaps /CropBox [55 7 190 97].
+  constexpr char kExpectedText[] = "world!\ny";
   EXPECT_EQ(GetPlatformTextExpectation(kExpectedText),
             engine->GetSelectedText());
 }
@@ -3852,8 +3885,11 @@ class PDFiumEngineInkDrawTextTest : public PDFiumTestBase {
         .alignment = TextAlignment::kLeft,
         .orientation = 0,
         .viewport_orientation = PageOrientation::kOriginal,
-        .is_bold = false,
-        .is_italic = false,
+        .styles =
+            {
+                .is_bold = false,
+                .is_italic = false,
+            },
         .text = "Hello!",
     };
   }
@@ -4056,8 +4092,11 @@ TEST_P(PDFiumEngineInkDrawTextTest, StrokeTextStrokeOverlap) {
       .alignment = TextAlignment::kLeft,
       .orientation = 0,
       .viewport_orientation = PageOrientation::kOriginal,
-      .is_bold = false,
-      .is_italic = false,
+      .styles =
+          {
+              .is_bold = false,
+              .is_italic = false,
+          },
       .text = kTextToDraw,
   };
   engine->DrawText(kPageIndex, InkTextId(0),
@@ -4694,7 +4733,7 @@ TEST_P(PDFiumEngineInkDrawTextTest, DrawTextSavesMetadata) {
 
   // Draw some text with two runs to force multiple text objects.
   InkTextBoxAttributes attribute = SampleInkTextBoxAttributes();
-  attribute.is_bold = true;
+  attribute.styles.is_bold = true;
   attribute.text = kExpectedText;
   engine->set_next_textbox_id_for_testing(1);
   engine->DrawText(
@@ -5326,9 +5365,9 @@ class PDFiumEngineInkDrawTextLineDecorationTest
     attributes.css_font_size = font_size;
     attributes.orientation = orientation;
     if (is_strikethrough) {
-      attributes.is_strikethrough = true;
+      attributes.styles.is_strikethrough = true;
     } else {
-      attributes.is_underline = true;
+      attributes.styles.is_underline = true;
     }
 
     DrawSingleTextLine(engine.get(), kPageIndex, attributes);
@@ -5487,7 +5526,7 @@ TEST_P(PDFiumEngineInkDrawTextLineDecorationTest,
   DrawTextData text_data = GetGlyphsForText("Hello!", /*font_size=*/10.0f);
 
   InkTextBoxAttributes attributes = SampleInkTextBoxAttributes();
-  attributes.is_strikethrough = true;
+  attributes.styles.is_strikethrough = true;
 
   // 1 line with text, 1 line without text.
   std::vector<InkTextLine> lines;
@@ -5522,7 +5561,7 @@ TEST_P(PDFiumEngineInkDrawTextLineDecorationTest,
 
   DrawTextData text_data = GetGlyphsForText("?", /*font_size=*/10.0f);
   InkTextBoxAttributes attributes = SampleInkTextBoxAttributes();
-  attributes.is_strikethrough = true;
+  attributes.styles.is_strikethrough = true;
 
   int initial_obj_count = FPDFPage_CountObjects(page.GetPage());
   engine->DrawText(
@@ -5575,7 +5614,7 @@ TEST_P(PDFiumEngineInkDrawTextLineDecorationTest, UnderlineEmptyLineSkipped) {
   DrawTextData text_data = GetGlyphsForText("Hello!", /*font_size=*/10.0f);
 
   InkTextBoxAttributes attributes = SampleInkTextBoxAttributes();
-  attributes.is_underline = true;
+  attributes.styles.is_underline = true;
 
   // 1 line with text, 1 line without text.
   std::vector<InkTextLine> lines;
@@ -5610,7 +5649,7 @@ TEST_P(PDFiumEngineInkDrawTextLineDecorationTest,
 
   DrawTextData text_data = GetGlyphsForText("?", /*font_size=*/10.0f);
   InkTextBoxAttributes attributes = SampleInkTextBoxAttributes();
-  attributes.is_underline = true;
+  attributes.styles.is_underline = true;
 
   int initial_obj_count = FPDFPage_CountObjects(page.GetPage());
   engine->DrawText(
@@ -5646,8 +5685,8 @@ TEST_P(PDFiumEngineInkDrawTextLineDecorationTest,
   attributes.rect = gfx::RectF(20.0f, 20.0f, 100.0f, 100.0f);
   attributes.css_font_size = kFontSize;
   attributes.orientation = 0;
-  attributes.is_strikethrough = true;
-  attributes.is_underline = true;
+  attributes.styles.is_strikethrough = true;
+  attributes.styles.is_underline = true;
 
   engine->DrawText(
       kPageIndex, InkTextId(0),

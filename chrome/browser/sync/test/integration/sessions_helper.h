@@ -19,10 +19,14 @@
 
 class GURL;
 
+namespace fake_server {
+class FakeServer;
+}  // namespace fake_server
+
 namespace sessions_helper {
 
-using SyncedSessionVector = std::vector<
-    raw_ptr<const sync_sessions::SyncedSession, VectorExperimental>>;
+using SyncedSessionVector =
+    std::vector<raw_ptr<const sync_sessions::SyncedSession, DanglingUntriaged>>;
 using ScopedWindowMap =
     std::map<SessionID, std::unique_ptr<sync_sessions::SyncedSessionWindow>>;
 
@@ -148,7 +152,9 @@ class SessionEntitiesChecker
  public:
   using Matcher = testing::Matcher<std::vector<sync_pb::SessionSpecifics>>;
 
-  explicit SessionEntitiesChecker(const Matcher& matcher);
+  // `fake_server` must not be null and must outlive `this`.
+  SessionEntitiesChecker(fake_server::FakeServer* fake_server,
+                         const Matcher& matcher);
   ~SessionEntitiesChecker() override;
 
   // StatusChangeChecker implementation.

@@ -78,7 +78,10 @@ class TabListInterface {
 
   // Opens a new tab to the given `url`, inserting it at `index` in the tab
   // strip. `index` may be ignored by the implementation if necessary. If `url`
-  // is empty, the new tab page is loaded instead.
+  // is empty, the new tab page is loaded instead. Returns `nullptr` if no tab
+  // was added to this tab list (for example, when tab creation is refused in
+  // ChromeOS locked fullscreen mode or during shutdown, or redirected to
+  // another window).
   virtual tabs::TabInterface* OpenTab(const GURL& url,
                                       int index,
                                       bool foreground = true) = 0;
@@ -137,9 +140,9 @@ class TabListInterface {
   // Closes the `tab`.
   virtual void CloseTab(tabs::TabHandle tab) = 0;
 
-  // Detaches the `tab` from the tab list and returns its WebContents.
-  // Ownership of the WebContents is transferred to the caller.
-  // This will NOT destroy the tab or its WebContents.
+  // Detaches `tab` from the tab list, destroying the tab, and returns its
+  // WebContents; ownership moves to the caller. Returns nullptr if the tab
+  // can't be detached.
   virtual std::unique_ptr<content::WebContents> DetachWebContents(
       tabs::TabHandle tab) = 0;
 

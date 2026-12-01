@@ -103,6 +103,41 @@ suite('<history-item> unit test', function() {
                 .trim());
       });
   // </if>
+
+  test('debug info visibility follows isUrlInLocalDatabase', async function() {
+    item.item = {
+      ...createHistoryEntry('2016-03-16 10:00', 'http://www.google.com'),
+      debug: {
+        isUrlInLocalDatabase: true,
+        visitCount: 5,
+        typedCount: 2,
+      },
+    };
+    await microtasksFinished();
+
+    let debugInfos = item.shadowRoot.querySelectorAll<HTMLElement>(
+        '#debug-container .debug-info');
+    assertEquals(5, debugInfos.length);
+    assertEquals('typed count: 2', debugInfos[3]!.textContent.trim());
+    assertEquals('visit count: 5', debugInfos[4]!.textContent.trim());
+    assertTrue(isVisible(debugInfos[3]!));
+    assertTrue(isVisible(debugInfos[4]!));
+
+    item.item = {
+      ...createHistoryEntry('2016-03-16 10:00', 'http://www.google.com'),
+      debug: {
+        isUrlInLocalDatabase: false,
+        visitCount: 5,
+        typedCount: 2,
+      },
+    };
+    await microtasksFinished();
+
+    debugInfos = item.shadowRoot.querySelectorAll<HTMLElement>(
+        '#debug-container .debug-info');
+    assertFalse(isVisible(debugInfos[3]!));
+    assertFalse(isVisible(debugInfos[4]!));
+  });
 });
 
 // <if expr="is_android">
@@ -454,6 +489,7 @@ suite('<history-item> integration test', function() {
         tooltip: 'Contact info',
         linkoutUrl: 'chrome://settings/addresses',
         actionType: CriticalActionType.kFormFill,
+        canOpenChat: false,
       },
       {
         id: 'email',
@@ -461,6 +497,7 @@ suite('<history-item> integration test', function() {
         tooltip: 'Contact info',
         linkoutUrl: 'chrome://settings/addresses',
         actionType: CriticalActionType.kFormFill,
+        canOpenChat: false,
       },
       {
         id: 'payment',
@@ -468,6 +505,7 @@ suite('<history-item> integration test', function() {
         tooltip: 'Payment methods',
         linkoutUrl: 'chrome://settings/payments',
         actionType: CriticalActionType.kFormFill,
+        canOpenChat: false,
       },
     ];
 
@@ -508,7 +546,11 @@ suite('<history-item> integration test', function() {
     const timeGapSeparator =
         items[1]!.shadowRoot.querySelector<HTMLElement>('#time-gap-separator');
     // <if expr="not is_android">
-    assertTrue(isVisible(timeGapSeparator));
+    // The time gap separator is removed when the history page refresh is
+    // enabled.
+    const showsSeparator =
+        !loadTimeData.getBoolean('isHistoryPageRefreshEnabled');
+    assertEquals(showsSeparator, isVisible(timeGapSeparator));
     // </if>
 
     actorExpandBtn!.click();
@@ -584,7 +626,7 @@ suite('<history-item> integration test', function() {
     await microtasksFinished();
     assertFalse(collapse.hasAttribute('opened'));
     // <if expr="not is_android">
-    assertTrue(isVisible(timeGapSeparator));
+    assertEquals(showsSeparator, isVisible(timeGapSeparator));
     // </if>
     assertEquals(
         1, testProxy.actionMap['HistoryPage_CriticalActionsCollapsed']);
@@ -605,6 +647,7 @@ suite('<history-item> integration test', function() {
             tooltip: 'Contact info',
             linkoutUrl: 'chrome://settings/addresses',
             actionType: CriticalActionType.kFormFill,
+            canOpenChat: false,
           },
           {
             id: 'webmcp',
@@ -612,6 +655,7 @@ suite('<history-item> integration test', function() {
             tooltip: 'Website actions',
             linkoutUrl: null,
             actionType: CriticalActionType.kWebMcpTool,
+            canOpenChat: false,
           },
         ];
 
@@ -741,6 +785,7 @@ suite('<history-item> integration test', function() {
             tooltip: 'Saved passwords',
             linkoutUrl: 'chrome://password-manager',
             actionType: CriticalActionType.kCredentialAccess,
+            canOpenChat: false,
           },
         ];
         element.addNewResults(newResults, false, true);

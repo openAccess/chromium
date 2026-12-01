@@ -13,9 +13,7 @@
 
 /* Style overrides for Settings Refresh 2026 experiment */
 :host-context([settings-refresh-2026]) {
-  --cr-active-background-color: var(--color-settings-row-background-active);
   --cr-card-border-radius: 16px;
-  --cr-hover-background-color: var(--color-settings-row-background-hovered);
   --cr-section-vertical-padding: 16px;
   --cr-card-background-color: transparent;
   --cr-card-shadow: none;
@@ -37,12 +35,15 @@
     padding: var(--settings-header-padding);
   }
 
-  cr-input.stroked {
+  cr-input.stroked,
+  cr-textarea.stroked {
     --cr-input-hover-background-color: transparent;
   }
 
-  cr-input.stroked[disabled] {
+  cr-input.stroked[disabled],
+  cr-textarea.stroked[disabled] {
     --cr-input-background-color: var(--cr-hover-background-color);
+    --cr-input-border: 1px solid transparent;
   }
 
   cr-link-row {
@@ -58,7 +59,7 @@
     --cr-actionable-row-background-color:
         var(--color-settings-section-background);
     --cr-section-vertical-padding: 16px;
-    border-radius: 4px;
+    border-radius: var(--settings-row-border-radius, 4px);
   }
 
   .cr-row,
@@ -68,6 +69,13 @@
 
   .list-frame {
     padding-inline-start: var(--cr-section-padding);
+  }
+
+  .settings-row-group {
+    --settings-row-border-radius: 0;
+    background-color: var(--color-settings-section-background);
+    border-radius: 4px;
+    overflow: hidden;
   }
 
   .section-header-row {
@@ -97,6 +105,10 @@
     flex-direction: column;
     overflow: hidden;
     row-gap: 1px;
+  }
+
+  cr-button:has(cr-icon) {
+    --iron-icon-fill-color: currentcolor;
   }
 }
 
@@ -128,21 +140,6 @@ iron-icon {
 cr-icon.policy,
 iron-icon.policy {
   margin-inline-end: var(--cr-controlled-by-spacing);
-}
-
-iron-list {
-  /* Text selection in an iron-list is problematic because the items are
-   * reused. The result is the selection happens somewhat arbitrarily.
-   * Add a |risk-selection| attribute to enabled selection in an
-   * iron-list. */
-  user-select: none;
-}
-
-iron-list[risk-selection] {
-  /* On short lists where selection is likely desired, we'll risk having
-   * text selection enabled. If the list is short enough that items are
-   * not actually reused, the bugs with selection are not evident. */
-  user-select: text;
 }
 
 .separator + cr-icon-button {
@@ -383,10 +380,8 @@ h2.first {
   outline: none;
 }
 
-/* Prevent icon-button's ripples from fighting with potential scrollbars.
- * Also apply to all iron-lists to align the buttons across them all.*/
+/* Prevent icon-button's ripples from fighting with potential scrollbars. */
 [scrollable],
-iron-list,
 .list-item {
   --cr-icon-button-margin-end: 0;
 }

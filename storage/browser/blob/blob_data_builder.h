@@ -9,6 +9,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <optional>
 #include <ostream>
 #include <string>
 #include <string_view>
@@ -42,7 +43,6 @@ class FileSystemURL;
 // BlobDataHandle::GetBlobStatus to check for an error after creating the blob.
 class COMPONENT_EXPORT(STORAGE_BROWSER) BlobDataBuilder {
  public:
-  using DataHandle = BlobDataItem::DataHandle;
   using ItemCopyEntry = BlobEntry::ItemCopyEntry;
 
   explicit BlobDataBuilder(const std::string& uuid);
@@ -136,8 +136,8 @@ class COMPONENT_EXPORT(STORAGE_BROWSER) BlobDataBuilder {
                               uint64_t length,
                               uint64_t file_id);
 
-  // You must know the length of the file, you cannot use kuint64max to specify
-  // the whole file.  This method creates a ShareableFileReference to the given
+  // A null length references the whole file, whose size is resolved when read.
+  // This method creates a ShareableFileReference to the given
   // file, which is stored in this builder. The callback `file_access` is used
   // to grant or deny access to files under dlp restrictions. Passing a
   // NullCallback will lead to default behaviour of
@@ -145,14 +145,14 @@ class COMPONENT_EXPORT(STORAGE_BROWSER) BlobDataBuilder {
   void AppendFile(
       const base::FilePath& file_path,
       uint64_t offset,
-      uint64_t length,
+      std::optional<uint64_t> length,
       const base::Time& expected_modification_time,
       file_access::ScopedFileAccessDelegate::RequestFilesAccessIOCallback
           file_access = base::NullCallback());
 
   void AppendBlob(const std::string& uuid,
                   uint64_t offset,
-                  uint64_t length,
+                  std::optional<uint64_t> length,
                   const BlobStorageRegistry& blob_registry);
   void AppendBlob(const std::string& uuid,
                   const BlobStorageRegistry& blob_registry);
@@ -160,19 +160,12 @@ class COMPONENT_EXPORT(STORAGE_BROWSER) BlobDataBuilder {
   void AppendFileSystemFile(
       const FileSystemURL& url,
       uint64_t offset,
-      uint64_t length,
+      std::optional<uint64_t> length,
       const base::Time& expected_modification_time,
       scoped_refptr<FileSystemContext> file_system_context,
       file_access::ScopedFileAccessDelegate::RequestFilesAccessIOCallback
           file_access = base::NullCallback());
 
-  void AppendReadableDataHandle(scoped_refptr<DataHandle> data_handle) {
-    auto length = data_handle->GetSize();
-    AppendReadableDataHandle(std::move(data_handle), 0u, length);
-  }
-  void AppendReadableDataHandle(scoped_refptr<DataHandle> data_handle,
-                                uint64_t offset,
-                                uint64_t length);
   void AppendMojoDataItem(mojom::BlobDataItemPtr item);
 
   void set_content_type(const std::string& content_type) {
@@ -218,7 +211,7 @@ class COMPONENT_EXPORT(STORAGE_BROWSER) BlobDataBuilder {
 
   bool IsValid() const {
     return !(found_memory_transport_ && found_file_transport_) &&
-           !has_blob_errors_ && total_size_.IsValid() &&
+           !has_blob_errors_ && (!total_size_ || total_size_->IsValid()) &&
            transport_quota_needed_.IsValid() && copy_quota_needed_.IsValid();
   }
 
@@ -226,8 +219,12 @@ class COMPONENT_EXPORT(STORAGE_BROWSER) BlobDataBuilder {
 
   bool found_file_transport() const { return found_file_transport_; }
 
-  uint64_t total_size() const {
-    return IsValid() ? total_size_.ValueOrDie() : 0u;
+  std::optional<uint64_t> total_size() const {
+    if (!IsValid()) {
+      return 0u;
+    }
+    return total_size_ ? std::make_optional(total_size_->ValueOrDie())
+                       : std::nullopt;
   }
 
   uint64_t total_memory_size() const {
@@ -252,12 +249,14 @@ class COMPONENT_EXPORT(STORAGE_BROWSER) BlobDataBuilder {
   void SliceBlob(scoped_refptr<const BlobEntry> entry,
                  uint64_t slice_offset,
                  uint64_t slice_size);
+  void AddSize(uint64_t size);
 
   std::string uuid_;
   std::string content_type_;
   scoped_refptr<base::RefCountedString> creator_identity_;
 
-  base::CheckedNumeric<uint64_t> total_size_;
+  // This is set to null if the blob represents a single file of unknown size.
+  std::optional<base::CheckedNumeric<uint64_t>> total_size_{0};
   base::CheckedNumeric<uint64_t> total_memory_size_;
   base::CheckedNumeric<uint64_t> transport_quota_needed_;
   base::CheckedNumeric<uint64_t> copy_quota_needed_;

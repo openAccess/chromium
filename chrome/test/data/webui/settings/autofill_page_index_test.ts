@@ -57,21 +57,6 @@ suite('AutofillPageIndex', function() {
         type: chrome.settingsPrivate.PrefType.BOOLEAN,
         value: true,
       },
-      {
-        key: 'autofill.at_memory.double_ctrl_trigger_enabled',
-        type: chrome.settingsPrivate.PrefType.BOOLEAN,
-        value: false,
-      },
-      {
-        key: 'autofill.at_memory.shortcut',
-        type: chrome.settingsPrivate.PrefType.STRING,
-        value: '',
-      },
-      {
-        key: 'autofill.personal_context.find_and_fill_with_gemini_settings',
-        type: chrome.settingsPrivate.PrefType.NUMBER,
-        value: ModelExecutionEnterprisePolicyValue.ALLOW,
-      },
     ]);
     PrefsBrowserProxy.setInstance(prefsBrowserProxy);
     PrefService.resetInstanceForTesting();
@@ -85,6 +70,7 @@ suite('AutofillPageIndex', function() {
       showSuggestionsFromGeminiSettings: true,
       shoppingIntegrationEnabled: true,
       offersAndLoyaltyCardsSettingsEnabled: true,
+      settingsRefresh2026: '',
     });
     resetRouterForTesting();
 
@@ -236,6 +222,33 @@ suite('AutofillPageIndex', function() {
     const result = await index.searchContents('a');
     assertGT(result.matchCount, 0);
     assertFalse(result.canceled);
+    assertFalse(result.wasClearSearch);
+  });
+
+  test('SettingsRefresh2026RendersAutofillPageV2', async function() {
+    assertTrue(!!index.$.viewManager.querySelector(
+        'settings-autofill-page#parent[slot=view]'));
+    assertFalse(!!index.$.viewManager.querySelector(
+        'settings-autofill-page-v2#parent[slot=view]'));
+
+    document.body.innerHTML = window.trustedTypes!.emptyHTML;
+    loadTimeData.overrideValues({
+      settingsRefresh2026: 'settings-refresh-2026',
+    });
+    resetRouterForTesting();
+
+    index = document.createElement('settings-autofill-page-index');
+    document.body.appendChild(index);
+    await microtasksFinished();
+
+    assertFalse(!!index.$.viewManager.querySelector(
+        'settings-autofill-page#parent[slot=view]'));
+    assertTrue(!!index.$.viewManager.querySelector(
+        'settings-autofill-page-v2#parent[slot=view]'));
+
+    const result = await index.searchContents('Payments');
+    assertFalse(result.canceled);
+    assertGT(result.matchCount, 0);
     assertFalse(result.wasClearSearch);
   });
 });

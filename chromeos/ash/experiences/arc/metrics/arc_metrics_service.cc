@@ -7,6 +7,7 @@
 #include <sys/sysinfo.h>
 
 #include <algorithm>
+#include <array>
 #include <string>
 #include <utility>
 
@@ -177,11 +178,19 @@ struct LoadAverageHistogram {
   const char* name;
   base::TimeDelta duration;
 };
-constexpr LoadAverageHistogram kLoadAverageHistograms[] = {
-    {"Arc.LoadAverageX100PerProcessor1MinuteAfterArcStart", base::Minutes(1)},
-    {"Arc.LoadAverageX100PerProcessor5MinutesAfterArcStart", base::Minutes(5)},
-    {"Arc.LoadAverageX100PerProcessor15MinutesAfterArcStart",
-     base::Minutes(15)},
+constexpr std::array kLoadAverageHistograms = {
+    LoadAverageHistogram{
+        "Arc.LoadAverageX100PerProcessor1MinuteAfterArcStart",
+        base::Minutes(1),
+    },
+    LoadAverageHistogram{
+        "Arc.LoadAverageX100PerProcessor5MinutesAfterArcStart",
+        base::Minutes(5),
+    },
+    LoadAverageHistogram{
+        "Arc.LoadAverageX100PerProcessor15MinutesAfterArcStart",
+        base::Minutes(15),
+    },
 };
 
 const char* ArcKeyMintLoggedOperationToString(
@@ -227,12 +236,7 @@ ArcMetricsService::ArcMetricsService(content::BrowserContext* context,
                                    base::BindRepeating(ash::IsArcWindow),
                                    prefs::kEngagementPrefsPrefix,
                                    kUmaPrefix),
-      process_observer_(this),
-      intent_helper_observer_(this, &arc_bridge_service_observer_),
-      app_launcher_observer_(this, &arc_bridge_service_observer_) {
-  arc_bridge_service_->AddObserver(&arc_bridge_service_observer_);
-  arc_bridge_service_->app()->AddObserver(&app_launcher_observer_);
-  arc_bridge_service_->intent_helper()->AddObserver(&intent_helper_observer_);
+      process_observer_(this) {
   arc_bridge_service_->metrics()->SetHost(this);
   arc_bridge_service_->process()->AddObserver(&process_observer_);
   // If WMHelper doesn't exist, do nothing. This occurs in tests.
@@ -261,10 +265,6 @@ ArcMetricsService::~ArcMetricsService() {
   }
   arc_bridge_service_->process()->RemoveObserver(&process_observer_);
   arc_bridge_service_->metrics()->SetHost(nullptr);
-  arc_bridge_service_->intent_helper()->RemoveObserver(
-      &intent_helper_observer_);
-  arc_bridge_service_->app()->RemoveObserver(&app_launcher_observer_);
-  arc_bridge_service_->RemoveObserver(&arc_bridge_service_observer_);
 }
 
 void ArcMetricsService::Shutdown() {
@@ -980,12 +980,12 @@ void ArcMetricsService::OnArcStarted() {
   metrics_anr_ = std::make_unique<ArcMetricsAnr>(prefs_);
 
   // Post tasks to record load average.
-  for (size_t index = 0; index < std::size(kLoadAverageHistograms); ++index) {
+  for (size_t index = 0; index < kLoadAverageHistograms.size(); ++index) {
     base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
         FROM_HERE,
         base::BindOnce(&ArcMetricsService::MeasureLoadAverage,
                        weak_ptr_factory_.GetWeakPtr(), index),
-        UNSAFE_TODO(kLoadAverageHistograms[index]).duration);
+        kLoadAverageHistograms[index].duration);
   }
 }
 
@@ -1066,9 +1066,9 @@ void ArcMetricsService::ReportArcNetworkError(mojom::ArcNetworkError error) {
 void ArcMetricsService::MeasureLoadAverage(size_t index) {
   struct sysinfo info = {};
   if (sysinfo(&info) < 0) {
-    DCHECK_LT(index, std::size(kLoadAverageHistograms));
+    DCHECK_LT(index, kLoadAverageHistograms.size());
     PLOG(ERROR) << "sysinfo() failed when trying to record "
-                << UNSAFE_TODO(kLoadAverageHistograms[index]).name;
+                << kLoadAverageHistograms[index].name;
     return;
   }
   DCHECK_LT(index, std::size(info.loads));
@@ -1093,10 +1093,9 @@ void ArcMetricsService::MaybeRecordLoadAveragePerProcessor() {
   for (const auto& value : load_averages_after_arc_start_) {
     const size_t index = value.first;
     const int loadx100_per_processor = value.second;
-    DCHECK_LT(index, std::size(kLoadAverageHistograms));
+    DCHECK_LT(index, kLoadAverageHistograms.size());
     base::UmaHistogramCustomCounts(
-        UNSAFE_TODO(kLoadAverageHistograms[index]).name +
-            BootTypeToString(boot_type_),
+        kLoadAverageHistograms[index].name + BootTypeToString(boot_type_),
         loadx100_per_processor, 0, 5000, 50);
   }
   // Erase the values to avoid recording them again.
@@ -1115,55 +1114,6 @@ void ArcMetricsService::ProcessObserver::OnConnectionReady() {
 
 void ArcMetricsService::ProcessObserver::OnConnectionClosed() {
   arc_metrics_service_->OnProcessConnectionClosed();
-}
-
-ArcMetricsService::ArcBridgeServiceObserver::ArcBridgeServiceObserver() =
-    default;
-
-ArcMetricsService::ArcBridgeServiceObserver::~ArcBridgeServiceObserver() =
-    default;
-
-void ArcMetricsService::ArcBridgeServiceObserver::BeforeArcBridgeClosed() {
-  arc_bridge_closing_ = true;
-}
-void ArcMetricsService::ArcBridgeServiceObserver::AfterArcBridgeClosed() {
-  arc_bridge_closing_ = false;
-}
-
-ArcMetricsService::IntentHelperObserver::IntentHelperObserver(
-    ArcMetricsService* arc_metrics_service,
-    ArcBridgeServiceObserver* arc_bridge_service_observer)
-    : arc_metrics_service_(arc_metrics_service),
-      arc_bridge_service_observer_(arc_bridge_service_observer) {}
-
-ArcMetricsService::IntentHelperObserver::~IntentHelperObserver() = default;
-
-void ArcMetricsService::IntentHelperObserver::OnConnectionClosed() {
-  // Ignore closed connections due to the container shutting down.
-  if (!arc_bridge_service_observer_->arc_bridge_closing_) {
-    DCHECK(arc_metrics_service_->histogram_namer_cb_);
-    LogStabilityUmaEnum(arc_metrics_service_->histogram_namer_cb_.Run(
-                            "Arc.Session.MojoDisconnection"),
-                        MojoConnectionType::INTENT_HELPER);
-  }
-}
-
-ArcMetricsService::AppLauncherObserver::AppLauncherObserver(
-    ArcMetricsService* arc_metrics_service,
-    ArcBridgeServiceObserver* arc_bridge_service_observer)
-    : arc_metrics_service_(arc_metrics_service),
-      arc_bridge_service_observer_(arc_bridge_service_observer) {}
-
-ArcMetricsService::AppLauncherObserver::~AppLauncherObserver() = default;
-
-void ArcMetricsService::AppLauncherObserver::OnConnectionClosed() {
-  // Ignore closed connections due to the container shutting down.
-  if (!arc_bridge_service_observer_->arc_bridge_closing_) {
-    DCHECK(arc_metrics_service_->histogram_namer_cb_);
-    LogStabilityUmaEnum(arc_metrics_service_->histogram_namer_cb_.Run(
-                            "Arc.Session.MojoDisconnection"),
-                        MojoConnectionType::APP_LAUNCHER);
-  }
 }
 
 }  // namespace arc

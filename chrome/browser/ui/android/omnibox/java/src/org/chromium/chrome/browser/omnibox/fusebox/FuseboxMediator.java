@@ -52,6 +52,7 @@ import org.chromium.chrome.browser.omnibox.fusebox.Fusebox.FuseboxLayoutMode;
 import org.chromium.chrome.browser.omnibox.fusebox.Fusebox.FuseboxState;
 import org.chromium.chrome.browser.omnibox.fusebox.Fusebox.PopupState;
 import org.chromium.chrome.browser.omnibox.fusebox.FuseboxMetrics.AiModeActivationSource;
+import org.chromium.chrome.browser.omnibox.fusebox.FuseboxMetrics.AttachmentsPopupSource;
 import org.chromium.chrome.browser.omnibox.fusebox.FuseboxMetrics.DrivePermissionDeniedReason;
 import org.chromium.chrome.browser.omnibox.fusebox.FuseboxMetrics.FuseboxAttachmentButtonType;
 import org.chromium.chrome.browser.omnibox.fusebox.FuseboxMetrics.MobileFuseboxPickerOutcome;
@@ -61,8 +62,9 @@ import org.chromium.chrome.browser.omnibox.fusebox.FuseboxProperties.BackgroundS
 import org.chromium.chrome.browser.omnibox.fusebox.PopupButtonData.PopupButtonType;
 import org.chromium.chrome.browser.omnibox.fusebox.consent.DriveConsentDialog;
 import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
+import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.profiles.Profile;
-import org.chromium.chrome.browser.profiles.ProfileIntentUtils;
+import org.chromium.chrome.browser.profiles.ProfileTokenUtils;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.utilities.TabLoadingService;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
@@ -94,6 +96,7 @@ import org.chromium.components.omnibox.OmniboxFocusReason;
 import org.chromium.components.omnibox.ToolConfigProto.ToolConfig;
 import org.chromium.components.omnibox.ToolModeProtoIntDef.ToolMode;
 import org.chromium.components.omnibox.ToolModeUtils;
+import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.ui.base.KeyNavigationUtil;
 import org.chromium.ui.base.MimeTypeUtils;
 import org.chromium.ui.base.WindowAndroid;
@@ -108,6 +111,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /** Mediator for the Fusebox component. */
@@ -148,6 +152,7 @@ class FuseboxMediator implements BackPressHandler {
 
     private final NonNullObservableSupplier<Boolean> mUrlTextWrappingSupplier;
     private final Callback<Boolean> mOnTextWrappingChanged = _ -> updateFuseboxState();
+    private final BooleanSupplier mIsFuseboxGuidedTourModeActiveSupplier;
     private final Callback<Boolean> mOnInteractionCompletedCallback;
     private @BrandedColorScheme int mBrandedColorScheme = BrandedColorScheme.APP_DEFAULT;
     private @Nullable Profile mProfile;
@@ -157,6 +162,7 @@ class FuseboxMediator implements BackPressHandler {
     private @Nullable FuseboxMetrics mMetrics;
     private @Nullable PropertyModel mScrimModel;
     private boolean mPopupItemSelected;
+    private @Nullable @AttachmentsPopupSource Integer mPopupSource;
     private boolean mNeedUnfocusOnCancel;
     private boolean mIsPickerPending;
     private @Nullable DriveConsentDialog mDriveConsentDialog;
@@ -188,7 +194,8 @@ class FuseboxMediator implements BackPressHandler {
             BackPressManager backPressManager,
             Callback<Boolean> onInteractionCompletedCallback,
             SettableNonNullObservableSupplier<Boolean> hasAttachmentsSupplier,
-            NonNullObservableSupplier<Boolean> urlTextWrappingSupplier) {
+            NonNullObservableSupplier<Boolean> urlTextWrappingSupplier,
+            BooleanSupplier isFuseboxGuidedTourModeActiveSupplier) {
         mContext = context;
         mWindowAndroid = windowAndroid;
         mPermissionDelegate = windowAndroid;
@@ -206,6 +213,7 @@ class FuseboxMediator implements BackPressHandler {
         mHasAttachmentsSupplier = hasAttachmentsSupplier;
         mUrlTextWrappingSupplier = urlTextWrappingSupplier;
         mUrlTextWrappingSupplier.addSyncObserver(mOnTextWrappingChanged);
+        mIsFuseboxGuidedTourModeActiveSupplier = isFuseboxGuidedTourModeActiveSupplier;
 
         mAttachmentLimitSnackbar =
                 Snackbar.make(
@@ -421,6 +429,18 @@ class FuseboxMediator implements BackPressHandler {
         updateFuseboxState();
     }
 
+    /** Called when the current Omnibox session concludes with a user navigation. */
+    void onUserNavigated() {
+        if (!isInInputSession()) {
+            return;
+        }
+        if (mInput.isFuseboxPopupUsed()
+                && !mProfile.isOffTheRecord()
+                && ToolModeUtils.isAimRequest(mInput.getRequestType())) {
+            UserPrefs.get(mProfile).setBoolean(Pref.FUSEBOX_AIM_QUERY_SUBMITTED, true);
+        }
+    }
+
     private void setAutocompleteInput(@Nullable AutocompleteInput input) {
         if (mInput != null) {
             mInput.getRequestTypeSupplier().removeObserver(mOnAutocompleteRequestTypeChanged);
@@ -434,7 +454,8 @@ class FuseboxMediator implements BackPressHandler {
         }
 
         if (mInput != null) {
-            boolean shouldShowPopup = false;
+            // Non-null when the popup should auto-open; null means do not show.
+            @AttachmentsPopupSource Integer showPopupSource = null;
             boolean shouldOpenGalleryPicker = false;
             // TODO(crbug.com/481365131): there must be a better way to do that.
             if (mInput.getRequestType() == AutocompleteRequestType.AI_MODE
@@ -446,7 +467,7 @@ class FuseboxMediator implements BackPressHandler {
                         AiModeActivationSource.NTP_CREATE_IMAGE_BUTTON);
             } else if (mInput.getFocusReason() == OmniboxFocusReason.FAKE_BOX_PLUS_BUTTON_TAP) {
                 mNeedUnfocusOnCancel = true;
-                shouldShowPopup = true;
+                showPopupSource = AttachmentsPopupSource.NTP_PLUS_BUTTON;
             } else if (mInput.getFocusReason() == OmniboxFocusReason.NTP_GALLERY_CHIP_CLICKED) {
                 FuseboxMetrics.notifyAiModeActivated(AiModeActivationSource.NTP_GALLERY_BUTTON);
                 mNeedUnfocusOnCancel = true;
@@ -462,8 +483,8 @@ class FuseboxMediator implements BackPressHandler {
 
             // Open the popup or gallery picker after observers are registered so the session state
             // is fully set up and initial callbacks run while POPUP_STATE is still HIDDEN.
-            if (shouldShowPopup) {
-                showPopup();
+            if (showPopupSource != null) {
+                showPopup(showPopupSource);
             } else if (shouldOpenGalleryPicker) {
                 onImagePickerClicked();
             }
@@ -656,7 +677,7 @@ class FuseboxMediator implements BackPressHandler {
      * Toggles the visibility of the attachments popup.
      *
      * <p>Omnibox.MobileFusebox.AttachmentsPopupToggled counts deliberate user toggles only. Every
-     * open is deliberate, so the {@code true} record lives in {@link #showPopup()} where it also
+     * open is deliberate, so the {@code true} record lives in {@link #showPopup(int)} where it also
      * covers the NTP plus button. Closing is different: {@link #dismissPopup()} runs on every close
      * (item selected, picker launched, scrim tap, back press, session end), and those are
      * intentionally excluded from this histogram, so the {@code false} record stays here with the
@@ -666,7 +687,9 @@ class FuseboxMediator implements BackPressHandler {
         if (!isInInputSession()) return;
 
         if (mModel.get(FuseboxProperties.POPUP_STATE) == PopupState.HIDDEN) {
-            showPopup();
+            // TODO(crbug.com/587918152): Consider passing an AttachmentsPopupSource parameter into
+            // onPlusButtonClicked to disambiguate the caller.
+            showPopup(AttachmentsPopupSource.OMNIBOX_PLUS_BUTTON);
             return;
         }
 
@@ -683,14 +706,25 @@ class FuseboxMediator implements BackPressHandler {
      * Shows the attachments popup. Records the popup impression (histograms, per-session flags and
      * the feature engagement event) regardless of whether the popup was opened from the Omnibox
      * plus button or from the NTP fakebox plus button.
+     *
+     * @param source Which UI affordance opened the popup.
      */
-    private void showPopup() {
+    private void showPopup(@AttachmentsPopupSource int source) {
         if (!isInInputSession()) return;
         // Prevent rapid clicks from "showing" the popup more than once.
         if (mModel.get(FuseboxProperties.POPUP_STATE) != PopupState.HIDDEN) return;
         mPopupItemSelected = false;
+        mPopupSource = source;
+        mInput.setFuseboxPopupUsed();
 
         boolean shouldShowBottomSheetPopup = OmniboxFeatures.shouldShowBottomSheetPopup();
+        // Auto-expand "More options" when AI Mode is hidden inside the collapsed accordion
+        // (rather than pinned above it).
+        if (mIsFuseboxGuidedTourModeActiveSupplier.getAsBoolean()
+                && OmniboxFeatures.hasAccordion()
+                && !shouldPinToolButton(ToolMode.TOOL_MODE_UNSPECIFIED)) {
+            mModel.set(FuseboxProperties.POPUP_ACCORDION_EXPANDED, true);
+        }
         updateModelForCurrentTab();
         updateModelForRecentTabs();
         InputState inputState = mComposeboxQueryControllerBridge.getInputStateSupplier().get();
@@ -786,8 +820,10 @@ class FuseboxMediator implements BackPressHandler {
      */
     private void dismissPopup() {
         if (mModel.get(FuseboxProperties.POPUP_STATE) != PopupState.HIDDEN) {
-            FuseboxMetrics.notifyAttachmentsPopupClosed(mPopupItemSelected);
+            FuseboxMetrics.notifyAttachmentsPopupClosed(
+                    mPopupItemSelected, assertNonNull(mPopupSource));
         }
+        mPopupSource = null;
         if (OmniboxFeatures.hasAccordion()) {
             mModel.set(FuseboxProperties.POPUP_ACCORDION_EXPANDED, false);
         }
@@ -951,7 +987,7 @@ class FuseboxMediator implements BackPressHandler {
             FuseboxMetrics.recordTabPickerOutcome(MobileFuseboxPickerOutcome.LOCAL_ERROR);
             return;
         }
-        ProfileIntentUtils.addProfileToIntent(mProfile, intent);
+        ProfileTokenUtils.addProfileToIntent(mProfile, intent);
 
         beginPickerInteraction(FuseboxAttachmentButtonType.TAB_PICKER);
         TabLoadingService.getInstance().checkpointLoadDurations(mModelList.getAttachedTabIds());
@@ -1063,6 +1099,9 @@ class FuseboxMediator implements BackPressHandler {
         Set<Integer> currentAttachedIds = mModelList.getAttachedTabIds();
         Set<Integer> newlyAddedTabIds = new HashSet<>(selectedTabIds);
         newlyAddedTabIds.removeAll(currentAttachedIds);
+        if (!newlyAddedTabIds.isEmpty()) {
+            FuseboxMetrics.recordTabPickerTabsAttached(newlyAddedTabIds.size());
+        }
         boolean isPartOfMultiTabSelection = newlyAddedTabIds.size() > 1;
 
         try (var ignored = mModelList.beginBatchEdit()) {
@@ -1178,6 +1217,7 @@ class FuseboxMediator implements BackPressHandler {
                 .setIconId(IconResourceIds.SEARCH_LOUPE_WITH_SPARKLE)
                 .setEnabled(true)
                 .setSelected(selected)
+                .setHighlighted(mIsFuseboxGuidedTourModeActiveSupplier.getAsBoolean())
                 .setProtoId(ToolMode.TOOL_MODE_UNSPECIFIED)
                 .build();
     }

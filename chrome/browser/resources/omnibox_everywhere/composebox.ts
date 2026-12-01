@@ -210,18 +210,19 @@ export class OmniboxEverywhereComposeboxElement extends
 
   override disconnectedCallback() {
     super.disconnectedCallback();
-    if (this.glowAnimationRafId_ !== null) {
-      cancelAnimationFrame(this.glowAnimationRafId_);
-      this.glowAnimationRafId_ = null;
-    }
-    if (this.glowAnimationTimeoutId_ !== null) {
-      clearTimeout(this.glowAnimationTimeoutId_);
-      this.glowAnimationTimeoutId_ = null;
-    }
+    this.cancelGlowAnimation_();
   }
 
   override willUpdate(changedProperties: PropertyValues<this>) {
     super.willUpdate(changedProperties);
+
+    // `playGlowAnimation()` flushes its own state transitions synchronously
+    // before scheduling `glowAnimationRafId_` / `glowAnimationTimeoutId_`, so
+    // any `animationState` change observed here (including a synchronous
+    // same-turn toggle back to the prior state) is an external transition.
+    if (this.hasUpdated && changedProperties.has('animationState')) {
+      this.cancelGlowAnimation_();
+    }
 
     if (changedProperties.has('inputState')) {
       const inToolMode = this.inputState?.activeTool !== ToolMode.kUnspecified;
@@ -336,7 +337,7 @@ export class OmniboxEverywhereComposeboxElement extends
     super.onInputInput(e);
   }
 
-  onScreenshotCaptureCancelled() {
+  onContextUploadCancelled() {
     this.isPendingContextUpload = false;
     this.refreshTabSuggestions(/*forceRefresh=*/ true);
     this.queryAutocomplete(/* clearMatches= */ true);
@@ -456,26 +457,50 @@ export class OmniboxEverywhereComposeboxElement extends
     }
   }
 
-  playGlowAnimation(timeoutMs: number = 1000) {
+  // Default to 1200ms to cover --glow-animation-delay (150ms),
+  // --gradient-burst-duration (1000ms), and a 50ms buffer so the burst fades
+  // out before resetting animationState to NONE.
+  playGlowAnimation(timeoutMs: number = 1200) {
+    this.cancelGlowAnimation_();
+    this.animationState = GlowAnimationState.NONE;
+    if (this.hasUpdated && this.isUpdatePending) {
+      this.performUpdate();
+    }
+    this.glowAnimationRafId_ = requestAnimationFrame(() => {
+      this.glowAnimationRafId_ = null;
+      if (this.animationState !== GlowAnimationState.NONE) {
+        return;
+      }
+      this.animationState = GlowAnimationState.EXPANDING;
+      if (this.hasUpdated && this.isUpdatePending) {
+        this.performUpdate();
+      }
+      this.glowAnimationTimeoutId_ = setTimeout(() => {
+        this.glowAnimationTimeoutId_ = null;
+        if (this.animationState === GlowAnimationState.EXPANDING) {
+          this.animationState = GlowAnimationState.NONE;
+        }
+      }, timeoutMs);
+    });
+  }
+
+  private cancelGlowAnimation_() {
+    this.cancelGlowAnimationRaf_();
+    this.cancelGlowAnimationTimeout_();
+  }
+
+  private cancelGlowAnimationRaf_() {
     if (this.glowAnimationRafId_ !== null) {
       cancelAnimationFrame(this.glowAnimationRafId_);
       this.glowAnimationRafId_ = null;
     }
+  }
+
+  private cancelGlowAnimationTimeout_() {
     if (this.glowAnimationTimeoutId_ !== null) {
       clearTimeout(this.glowAnimationTimeoutId_);
       this.glowAnimationTimeoutId_ = null;
     }
-    this.animationState = GlowAnimationState.NONE;
-    this.glowAnimationRafId_ = requestAnimationFrame(() => {
-      this.glowAnimationRafId_ = null;
-      this.animationState = GlowAnimationState.EXPANDING;
-      this.glowAnimationTimeoutId_ = setTimeout(() => {
-        if (this.animationState === GlowAnimationState.EXPANDING) {
-          this.animationState = GlowAnimationState.NONE;
-        }
-        this.glowAnimationTimeoutId_ = null;
-      }, timeoutMs);
-    });
   }
 
   override handleEscapeKeyLogic() {

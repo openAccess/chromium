@@ -27,6 +27,7 @@
 #include "base/time/time.h"
 #include "base/values.h"
 #include "components/crx_file/id_util.h"
+#include "components/update_client/cancellation.h"
 #include "components/update_client/crx_update_item.h"
 #include "components/update_client/update_client.h"
 #include "content/public/test/browser_task_environment.h"
@@ -37,6 +38,7 @@
 #include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extensions_test.h"
+#include "extensions/browser/install/crx_install_error.h"
 #include "extensions/browser/mock_extension_system.h"
 #include "extensions/browser/test_extensions_browser_client.h"
 #include "extensions/browser/updater/extension_downloader.h"
@@ -134,7 +136,9 @@ class FakeUpdateClient : public update_client::UpdateClient {
 
   void Stop() override {}
 
-  bool Cancel(const std::string& id) override { return false; }
+  bool Cancel(const std::string& id, update_client::CancelMode mode) override {
+    return false;
+  }
 
   void SendPing(const update_client::CrxComponent& crx_component,
                 PingParams ping_params,
@@ -220,7 +224,7 @@ class FakeUpdateClient : public update_client::UpdateClient {
 
   std::vector<std::optional<update_client::CrxComponent>> data_;
   std::vector<UninstallPing> uninstall_pings_;
-  std::vector<raw_ptr<Observer, VectorExperimental>> observers_;
+  std::vector<raw_ptr<Observer>> observers_;
 
   base::RepeatingClosure delay_update_;
   bool is_malware_update_item_ = false;

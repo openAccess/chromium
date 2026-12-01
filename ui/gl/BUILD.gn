@@ -179,8 +179,6 @@ component("gl") {
     "scoped_make_current_unsafe.h",
     "scoped_restore_texture.cc",
     "scoped_restore_texture.h",
-    "shader_tracking.cc",
-    "shader_tracking.h",
     "shared_gl_fence_egl.cc",
     "shared_gl_fence_egl.h",
     "sync_control_vsync_provider.cc",
@@ -598,6 +596,7 @@ test("gl_unittests") {
     "egl_api_unittest.cc",
     "gl_api_unittest.cc",
     "gl_display_manager_unittest.cc",
+    "gl_enums_unittest.cc",
     "gl_surface_presentation_helper_unittest.cc",
     "gl_version_info_unittest.cc",
     "gpu_timing_unittest.cc",
@@ -607,6 +606,10 @@ test("gl_unittests") {
 
   if (!use_ozone) {
     sources += [ "gl_surface_egl_unittest.cc" ]
+  }
+
+  if (is_linux || is_chromeos) {
+    sources += [ "sync_control_vsync_provider_unittest.cc" ]
   }
 
   if (is_win) {

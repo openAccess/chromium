@@ -205,6 +205,7 @@
 #include "chrome/renderer/indigo/indigo_agent.h"
 #include "chrome/renderer/indigo/onboarding_agent.h"
 #include "chrome/renderer/password_manager/remote_actor_credential_sharing_extension.h"
+#include "chrome/renderer/webui/webui_bundled_code_cache_map.h"
 #include "components/record_replay/content/renderer/record_replay_agent.h"
 #include "components/record_replay/core/common/record_replay_features.h"
 #endif
@@ -793,9 +794,7 @@ void ChromeContentRendererClient::RenderFrameCreated(
         std::move(password_generation_agent), associated_interfaces);
     if (base::FeatureList::IsEnabled(
             autofill::features::kAutofillCustomFormControlScripts)) {
-      autofill_agent->EnableCustomFormControlScripts(
-          ISOLATED_WORLD_ID_AUTOFILL_CUSTOM_FORM_CONTROLS,
-          *associated_interfaces);
+      autofill_agent->EnableCustomFormControlScripts(*associated_interfaces);
     }
   }
 
@@ -1497,6 +1496,16 @@ bool ChromeContentRendererClient::ShouldUseCodeCacheWithHashing(
   return true;
 }
 
+std::optional<int>
+ChromeContentRendererClient::GetWebUIBundledCodeCacheResourceId(
+    [[maybe_unused]] const GURL& webui_resource_url) const {
+#if !BUILDFLAG(IS_ANDROID)
+  return webui::GetWebUIBundledCodeCacheResourceId(webui_resource_url);
+#else
+  return std::nullopt;
+#endif  // !BUILDFLAG(IS_ANDROID)
+}
+
 std::unique_ptr<media::KeySystemSupportRegistration>
 ChromeContentRendererClient::GetSupportedKeySystems(
     content::RenderFrame* render_frame,
@@ -1570,6 +1579,13 @@ void ChromeContentRendererClient::
 #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN) || \
     BUILDFLAG(IS_MAC)
   blink::WebRuntimeFeatures::EnableWebShare(true);
+#endif
+
+#if BUILDFLAG(ENABLE_SPELLCHECK)
+  // These builds create a SpellCheckProvider for each frame in
+  // RenderFrameCreated(), so pages have a spell checker and
+  // document.spellCheckCustomDictionary can be exposed.
+  blink::WebRuntimeFeatures::EnableSpellCheckSupported(true);
 #endif
 
   if (base::FeatureList::IsEnabled(

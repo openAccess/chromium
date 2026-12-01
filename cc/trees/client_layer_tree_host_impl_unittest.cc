@@ -16,8 +16,6 @@
 
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
-#include "base/memory/memory_pressure_listener.h"
-#include "base/memory/memory_pressure_listener_registry.h"
 #include "base/memory/ptr_util.h"
 #include "base/numerics/angle_conversions.h"
 #include "base/task/single_thread_task_runner.h"
@@ -52,9 +50,12 @@
 #include "cc/layers/viewport.h"
 #include "cc/metrics/compositor_frame_reporting_controller.h"
 #include "cc/metrics/frame_info.h"
+#include "cc/paint/deferred_value_generators.h"
+#include "cc/paint/deferred_values.h"
 #include "cc/resources/ui_resource_bitmap.h"
 #include "cc/resources/ui_resource_manager.h"
 #include "cc/test/animation_test_common.h"
+#include "cc/test/animation_timelines_test_common.h"
 #include "cc/test/event_metrics_test_creator.h"
 #include "cc/test/fake_frame_info.h"
 #include "cc/test/fake_impl_task_runner_provider.h"
@@ -2513,7 +2514,7 @@ TEST_P(LayerTreeHostImplControlsInBrowserTest,
   // Hide the top controls. Nothing moves until the next frame, which applies
   // the ratio and counter-scrolls the page by the change in the top controls
   // height together, so that the content stays in place on screen.
-  host_impl_->SetBrowserControlsAnimation(InstantParams(0.f, 0.f));
+  host_impl_->StartBrowserControlsAnimation(InstantParams(0.f, 0.f));
   EXPECT_EQ(1.f, host_impl_->active_tree()->CurrentTopControlsShownRatio());
   EXPECT_TRUE(host_impl_->browser_controls_manager()->HasAnimation());
   EXPECT_TRUE(did_request_next_frame_);
@@ -2525,7 +2526,7 @@ TEST_P(LayerTreeHostImplControlsInBrowserTest,
   EXPECT_FALSE(host_impl_->browser_controls_manager()->HasAnimation());
 
   // Showing the controls again counter-scrolls the page back down.
-  host_impl_->SetBrowserControlsAnimation(
+  host_impl_->StartBrowserControlsAnimation(
       InstantParams(top_controls_height_, 0.f));
   AnimateFrame(kFrameStartTime);
   EXPECT_EQ(1.f, host_impl_->active_tree()->CurrentTopControlsShownRatio());
@@ -2543,7 +2544,7 @@ TEST_P(LayerTreeHostImplControlsInBrowserTest,
       .UpdateScrollOffsetBaseForTesting(outer_scroll->element_id(),
                                         gfx::PointF());
 
-  host_impl_->SetBrowserControlsAnimation(InstantParams(0.f, 0.f));
+  host_impl_->StartBrowserControlsAnimation(InstantParams(0.f, 0.f));
   AnimateFrame(kFrameStartTime);
   EXPECT_EQ(0.f, host_impl_->active_tree()->CurrentTopControlsShownRatio());
   EXPECT_EQ(0, CurrentScrollOffset(outer_scroll).y());
@@ -2551,13 +2552,13 @@ TEST_P(LayerTreeHostImplControlsInBrowserTest,
 }
 
 TEST_P(LayerTreeHostImplControlsInBrowserTest,
-       SetBrowserControlsAnimationCounterScrollsEveryFrame) {
+       StartBrowserControlsAnimationCounterScrollsEveryFrame) {
   ASSERT_EQ(1.f, host_impl_->active_tree()->CurrentTopControlsShownRatio());
   ASSERT_EQ(200, CurrentScrollOffset(OuterViewportScrollLayer()).y());
 
   // Hide the top controls over 200ms with a linear curve so that the expected
   // values are exact.
-  host_impl_->SetBrowserControlsAnimation(BrowserControlsAnimationParams{
+  host_impl_->StartBrowserControlsAnimation(BrowserControlsAnimationParams{
       .target_top_controls_visible_height = 0,
       .target_bottom_controls_visible_height = 0,
       .duration = base::Milliseconds(200),
@@ -2908,6 +2909,93 @@ TEST_P(PendingTreeLayerTreeHostImplTest, AnimationSchedulingActiveTree) {
   // The animation should cause us to draw at the frame's deadline.
   EXPECT_TRUE(did_request_redraw_);
   EXPECT_FALSE(did_request_commit_);
+}
+
+class DeferredValueLayerTreeHostImplTest
+    : public ClientModeLayerTreeHostImplTest {
+ protected:
+  static constexpr DeferredPropertyKey kPaintedKey{
+      ElementId(1), DeferredPropertyType::kBackgroundColor};
+  static constexpr gfx::Rect kPaintedRect{10, 20, 30, 40};
+
+  // Sets up a root layer painting `kPaintedKey` inside `kPaintedRect`.
+  void SetupLayerWithDeferredKey() {
+    // Begin a frame so impl-side invalidation is allowed.
+    host_impl_->WillBeginImplFrame(
+        viz::CreateBeginFrameArgsForTesting(BEGINFRAME_FROM_HERE, 0, 2));
+
+    // Paint a layer with `kPaintedKey` inside `kPaintedRect`.
+    FakeRecordingSource recording(kDefaultLayerSize);
+    PaintFlags flags;
+    flags.setPaintColor({SkColors::kRed, kPaintedKey});
+    recording.add_draw_rect_with_flags(kPaintedRect, flags);
+    recording.Rerecord();
+
+    EnsureSyncTree();
+    auto* root_layer = SetupRootLayer<FakePictureLayerImpl>(
+        host_impl_->sync_tree(), kDefaultLayerSize,
+        FakeRasterSource::CreateFromRecordingSource(recording));
+    root_layer->SetDrawsContent(true);
+    UpdateDrawProperties(host_impl_->sync_tree());
+
+    // Activate so pending-tree mode starts with only an active tree.
+    if (!CommitsToActiveTree()) {
+      host_impl_->ActivateSyncTree();
+    }
+  }
+
+  // Commits a red-to-green generator for `kPaintedKey` and advances to green.
+  void AdvanceKeyToGreen() {
+    auto curve =
+        base::MakeRefCounted<TestColorCurve>(SkColors::kRed, SkColors::kGreen);
+    DeferredValueGenerators generators;
+    generators.Set(kPaintedKey,
+                   std::make_unique<DeferredColorValueGenerator>(curve));
+
+    // Push the generator from main to impl, then set its progress to green.
+    TestHostDelegate main_host(ThreadInstance::kMain);
+    main_host.host()->SetDeferredValueGenerators(generators);
+    main_host.host()->PushPropertiesTo(GetImplAnimationHost(),
+                                       main_host.GetPropertyTrees());
+
+    GetImplAnimationHost()->SetDeferredValueGeneratorProgress(kPaintedKey, 1.f);
+  }
+};
+
+INSTANTIATE_CLIENT_MODE_TREE_TEST_P(DeferredValueLayerTreeHostImplTest);
+
+TEST_P(DeferredValueLayerTreeHostImplTest,
+       ImplSideInvalidationUpdatesSyncTreeOnly) {
+  SetupLayerWithDeferredKey();
+  AdvanceKeyToGreen();
+
+  client_host_impl(host_impl_.get())->InvalidateContentOnImplSide();
+
+  // Sync tree gets the new color and invalidates `kPaintedRect`.
+  auto* sync_layer =
+      static_cast<FakePictureLayerImpl*>(host_impl_->sync_tree()->root_layer());
+  EXPECT_EQ(Region(kPaintedRect), sync_layer->invalidation());
+  EXPECT_EQ(DeferredValueMap({{kPaintedKey, SkColors::kGreen}}),
+            host_impl_->sync_tree()->deferred_values());
+
+  // Active tree keeps its old values until activation.
+  if (!CommitsToActiveTree()) {
+    EXPECT_EQ(DeferredValueMap(), host_impl_->active_tree()->deferred_values());
+  }
+}
+
+TEST_P(DeferredValueLayerTreeHostImplTest,
+       SameFrameTimeInvalidationPreparesTiles) {
+  SetupLayerWithDeferredKey();
+
+  // Clean tile priorities for the current frame.
+  ASSERT_TRUE(host_impl_->PrepareTiles());
+  did_prepare_tiles_ = false;
+
+  // Advancing a deferred color in the same frame must still prepare tiles.
+  AdvanceKeyToGreen();
+  client_host_impl(host_impl_.get())->InvalidateContentOnImplSide();
+  EXPECT_TRUE(did_prepare_tiles_);
 }
 
 TEST_P(PendingTreeLayerTreeHostImplTest,

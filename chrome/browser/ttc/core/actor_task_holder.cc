@@ -62,12 +62,15 @@ actor::TaskId ActorTaskHolder::EnsureTaskCreated() {
   TtcKeyedService* ttc_service = TtcKeyedService::Get(GetProfile());
   CHECK(ttc_service);
 
+  actor::ActorTaskOptions options;
+  options.delegate = task_delegate_.GetWeakPtr();
+  options.allowed_schemes =
+      actor::ActorKeyedService::AllowedSchemes::kRequireHttpsOrHttpOrNtp;
+  options.retain_tabs_after_act = false;
   task_id_ = actor_service->CreateTaskWithOptions(
       actor::TaskSourceInfo(actor::TaskSourceInfo::Client::kTtc, session_id_),
-      ttc_service->enterprise_policy_checker(), /*options=*/nullptr,
-      task_delegate_.GetWeakPtr(), &ttc_service->actor_ui_state_manager(),
-      /*initial_invocation_source=*/std::nullopt,
-      actor::ActorKeyedService::AllowedSchemes::kRequireHttpsOrHttpOrNtp);
+      ttc_service->enterprise_policy_checker(),
+      &ttc_service->actor_ui_state_manager(), std::move(options));
   CHECK(!task_id_.is_null());
 
   const std::string task_id_str = base::NumberToString(task_id_.value());
@@ -82,6 +85,10 @@ actor::TaskId ActorTaskHolder::EnsureTaskCreated() {
   }
 
   if (is_replacement) {
+    // TODO(b/552544497): Remove once task replacement is removed.
+    // HotlValidator relies on the session's actor task not changing while
+    // pending.
+    CHECK(!session_controller_->hotl_manager().HasPendingConfirmation());
     session_controller_->GetJournal().SetTaskId(task_id_);
   }
 

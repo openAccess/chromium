@@ -4,15 +4,14 @@
 
 import type {LhsRailConfig, ThreadsRailElement} from 'chrome://new-tab-page/lazy_load.js';
 import {ComposeboxWindowProxy, LhsClientAction, ThreadsRailAction} from 'chrome://new-tab-page/lazy_load.js';
-import type {CrTooltipElement} from 'chrome://resources/cr_elements/cr_tooltip/cr_tooltip.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
-import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
+import {assertEquals, assertFalse, assertNear, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import type {MetricsTracker} from 'chrome://webui-test/metrics_test_support.js';
 import {fakeMetricsPrivate} from 'chrome://webui-test/metrics_test_support.js';
 import type {TestMock} from 'chrome://webui-test/test_mock.js';
 import {eventToPromise, isVisible, microtasksFinished} from 'chrome://webui-test/test_util.js';
 
-import {installMock} from '../test_support.js';
+import {installMock, LAYOUT_TOLERANCE_PX} from '../test_support.js';
 
 const AIM_THREADS_GOOGLE_SEARCH_LABEL = 'Google Search';
 const GOOGLE_BASE_URL = 'https://www.google.com/';
@@ -53,15 +52,8 @@ suite('NewTabPageThreadsRailTest', () => {
         assertTrue(!!logoButton);
         assertTrue(isVisible(logoButton));
         assertEquals(
-            AIM_THREADS_GOOGLE_SEARCH_LABEL,
-            logoButton.getAttribute('aria-label'));
+            AIM_THREADS_GOOGLE_SEARCH_LABEL, logoButton.getAttribute('title'));
         assertTrue(logoButton.hasAttribute('suppress-rtl-flip'));
-        const logoTooltip =
-            threadsRailElement.shadowRoot.querySelector<HTMLElement>(
-                'cr-tooltip[for="logoButton"]');
-        assertTrue(!!logoTooltip);
-        assertEquals(
-            AIM_THREADS_GOOGLE_SEARCH_LABEL, logoTooltip.textContent.trim());
 
         assertEquals(
             0,
@@ -135,54 +127,38 @@ suite('NewTabPageThreadsRailTest', () => {
     assertEquals(4, itemButtons.length);
 
     const historyButton =
-        threadsRailElement.shadowRoot.querySelector<HTMLElement>('#railItem-0');
+        threadsRailElement.shadowRoot.querySelector<HTMLElement>(
+            '[data-index="0"]');
     assertTrue(!!historyButton);
     assertEquals(
         `--cr-icon-image: url("data:image/svg+xml;charset=utf-8,${
             encodeURIComponent(historySvg)}");`,
         historyButton.getAttribute('style'));
-    assertEquals('AI Mode history', historyButton.getAttribute('aria-label'));
-    const historyTooltip =
-        threadsRailElement.shadowRoot.querySelector<HTMLElement>(
-            'cr-tooltip[for="railItem-0"]');
-    assertTrue(!!historyTooltip);
-    assertEquals('AI Mode history', historyTooltip.textContent.trim());
+    assertEquals('AI Mode history', historyButton.getAttribute('title'));
 
     const newSearchButton =
-        threadsRailElement.shadowRoot.querySelector<HTMLElement>('#railItem-1');
+        threadsRailElement.shadowRoot.querySelector<HTMLElement>(
+            '[data-index="1"]');
     assertTrue(!!newSearchButton);
     assertTrue(newSearchButton.getAttribute('style')!.includes(
         encodeURIComponent(newThreadSvg)));
     assertEquals(
-        'Start new AI Mode search', newSearchButton.getAttribute('aria-label'));
-    const newSearchTooltip =
-        threadsRailElement.shadowRoot.querySelector<HTMLElement>(
-            'cr-tooltip[for="railItem-1"]');
-    assertTrue(!!newSearchTooltip);
-    assertEquals(
-        'Start new AI Mode search', newSearchTooltip.textContent.trim());
+        'Start new AI Mode search', newSearchButton.getAttribute('title'));
 
     const tasksButton =
-        threadsRailElement.shadowRoot.querySelector<HTMLElement>('#railItem-2');
+        threadsRailElement.shadowRoot.querySelector<HTMLElement>(
+            '[data-index="2"]');
     assertTrue(!!tasksButton);
     assertTrue(tasksButton.getAttribute('style')!.includes(
         encodeURIComponent(tasksSvg)));
-    assertEquals('Scheduled Tasks', tasksButton.getAttribute('aria-label'));
-    const tasksTooltip =
-        threadsRailElement.shadowRoot.querySelector<HTMLElement>(
-            'cr-tooltip[for="railItem-2"]');
-    assertTrue(!!tasksTooltip);
-    assertEquals('Scheduled Tasks', tasksTooltip.textContent.trim());
+    assertEquals('Scheduled Tasks', tasksButton.getAttribute('title'));
 
     const emptyItemButton =
-        threadsRailElement.shadowRoot.querySelector<HTMLElement>('#railItem-3');
+        threadsRailElement.shadowRoot.querySelector<HTMLElement>(
+            '[data-index="3"]');
     assertTrue(!!emptyItemButton);
     assertFalse(emptyItemButton.hasAttribute('style'));
-    assertFalse(emptyItemButton.hasAttribute('aria-label'));
-    const emptyItemTooltip =
-        threadsRailElement.shadowRoot.querySelector<HTMLElement>(
-            'cr-tooltip[for="railItem-3"]');
-    assertFalse(!!emptyItemTooltip);
+    assertFalse(emptyItemButton.hasAttribute('title'));
   });
 
   test('handles click actions for configured rail items', async () => {
@@ -230,7 +206,8 @@ suite('NewTabPageThreadsRailTest', () => {
 
     // 1. EXPAND_RAIL dispatches expand-rail without navigating.
     const expandButton =
-        threadsRailElement.shadowRoot.querySelector<HTMLElement>('#railItem-0');
+        threadsRailElement.shadowRoot.querySelector<HTMLElement>(
+            '[data-index="0"]');
     assertTrue(!!expandButton);
     const whenExpandRail = eventToPromise('expand-rail', threadsRailElement);
     expandButton.click();
@@ -246,7 +223,8 @@ suite('NewTabPageThreadsRailTest', () => {
 
     // 2. FOCUS_REALBOX_AIM dispatches open-composebox without navigating.
     const newSearchButton =
-        threadsRailElement.shadowRoot.querySelector<HTMLElement>('#railItem-1');
+        threadsRailElement.shadowRoot.querySelector<HTMLElement>(
+            '[data-index="1"]');
     assertTrue(!!newSearchButton);
     const whenOpenComposebox =
         eventToPromise('open-composebox', threadsRailElement);
@@ -263,7 +241,8 @@ suite('NewTabPageThreadsRailTest', () => {
 
     // 3. NAVIGATE navigates to targetUrl.
     const tasksButton =
-        threadsRailElement.shadowRoot.querySelector<HTMLElement>('#railItem-2');
+        threadsRailElement.shadowRoot.querySelector<HTMLElement>(
+            '[data-index="2"]');
     assertTrue(!!tasksButton);
     tasksButton.click();
     assertEquals(1, windowProxy.getCallCount('navigate'));
@@ -279,7 +258,8 @@ suite('NewTabPageThreadsRailTest', () => {
     // 4. UNSPECIFIED navigates to targetUrl and records
     // UNSPECIFIED_NAVIGATE_ITEM_CLICKED.
     const unspecifiedButton =
-        threadsRailElement.shadowRoot.querySelector<HTMLElement>('#railItem-3');
+        threadsRailElement.shadowRoot.querySelector<HTMLElement>(
+            '[data-index="3"]');
     assertTrue(!!unspecifiedButton);
     unspecifiedButton.click();
     assertEquals(2, windowProxy.getCallCount('navigate'));
@@ -295,7 +275,8 @@ suite('NewTabPageThreadsRailTest', () => {
     // 5. Unrecognized future ClientAction values fall back to targetUrl and
     // record FALLBACK_NAVIGATE_ITEM_CLICKED.
     const unknownActionButton =
-        threadsRailElement.shadowRoot.querySelector<HTMLElement>('#railItem-4');
+        threadsRailElement.shadowRoot.querySelector<HTMLElement>(
+            '[data-index="4"]');
     assertTrue(!!unknownActionButton);
     unknownActionButton.click();
     assertEquals(3, windowProxy.getCallCount('navigate'));
@@ -355,18 +336,12 @@ suite('NewTabPageThreadsRailTest', () => {
       hostClickCount++;
     });
 
-    const childSelectors = [
-      'cr-tooltip[for="logoButton"]',
-      'cr-tooltip[for="railItem-0"]',
-      '#iconsContainer',
-    ];
-    for (const selector of childSelectors) {
-      const child =
-          threadsRailElement.shadowRoot.querySelector<HTMLElement>(selector);
-      assertTrue(!!child);
-      child.click();
-      assertEquals(0, hostClickCount);
-    }
+    const iconsContainer =
+        threadsRailElement.shadowRoot.querySelector<HTMLElement>(
+            '#iconsContainer');
+    assertTrue(!!iconsContainer);
+    iconsContainer.click();
+    assertEquals(0, hostClickCount);
     assertEquals(0, metrics.count('NewTabPage.ThreadsRail.Action'));
 
     const rail =
@@ -382,115 +357,86 @@ suite('NewTabPageThreadsRailTest', () => {
             ThreadsRailAction.RAIL_BACKGROUND_CLICKED));
   });
 
+  test('focuses the item with the requested action', async () => {
+    await createThreadsRail({
+      items: [
+        {
+          iconSvg: '<svg></svg>',
+          name: 'New thread',
+          clientAction: LhsClientAction.FOCUS_REALBOX_AIM,
+        },
+        {
+          iconSvg: '<svg></svg>',
+          name: 'Open sidebar',
+          clientAction: LhsClientAction.EXPAND_RAIL,
+        },
+      ],
+    });
+
+    const newThreadButton =
+        threadsRailElement.shadowRoot.querySelector<HTMLElement>(
+            '[data-index="0"]')!;
+    const expandButton =
+        threadsRailElement.shadowRoot.querySelector<HTMLElement>(
+            '[data-index="1"]')!;
+
+    threadsRailElement.focusItemWithAction(LhsClientAction.FOCUS_REALBOX_AIM);
+    assertEquals(newThreadButton, threadsRailElement.shadowRoot.activeElement);
+
+    threadsRailElement.focusItemWithAction(LhsClientAction.EXPAND_RAIL);
+    await microtasksFinished();
+
+    assertEquals(expandButton, threadsRailElement.shadowRoot.activeElement);
+  });
+
   test(
-      'resets tooltips across inert toggle and suppresses stale hover',
+      'aligns rail width, logo, and icons container in LTR and RTL',
       async () => {
+        const emptyRail =
+            threadsRailElement.shadowRoot.querySelector<HTMLElement>('#rail')!;
+        assertEquals(64, emptyRail.offsetWidth);
+
         await createThreadsRail({
           items: [
             {
               iconSvg: '<svg></svg>',
-              name: 'Open sidebar',
+              name: 'AI Mode history',
               clientAction: LhsClientAction.EXPAND_RAIL,
             },
           ],
         });
 
         const rail =
-            threadsRailElement.shadowRoot.querySelector<HTMLElement>('#rail');
-        assertTrue(!!rail);
-        const expandButton =
+            threadsRailElement.shadowRoot.querySelector<HTMLElement>('#rail')!;
+        const logoButton =
             threadsRailElement.shadowRoot.querySelector<HTMLElement>(
-                '#railItem-0');
-        assertTrue(!!expandButton);
-        const initialTooltip =
-            threadsRailElement.shadowRoot.querySelector<CrTooltipElement>(
-                'cr-tooltip[for="railItem-0"]');
-        assertTrue(!!initialTooltip);
-
-        // Initial render does not suppress pointer hover.
-        assertFalse(threadsRailElement.hasAttribute('suppress-pointer-hover_'));
-        assertEquals('auto', getComputedStyle(expandButton).pointerEvents);
-
-        // Hover until fade-in finishes so showing_ is true and
-        // animationPlaying_ is false.
-        expandButton.dispatchEvent(new PointerEvent('pointerenter'));
-        await eventToPromise('animationend', initialTooltip.$.tooltip);
-        assertFalse(initialTooltip.$.tooltip.hidden);
-
-        // Marking the rail inert unmounts all tooltips and reflects [inert].
-        threadsRailElement.inert = true;
-        await microtasksFinished();
-        assertTrue(threadsRailElement.hasAttribute('inert'));
-        assertFalse(threadsRailElement.hasAttribute('suppress-pointer-hover_'));
-        assertEquals(
-            0,
-            threadsRailElement.shadowRoot.querySelectorAll('cr-tooltip')
-                .length);
-
-        // Clearing inert mounts fresh hidden tooltips while reflecting
-        // [suppress-pointer-hover_] so Blink's synthetic post-layout hover
-        // recomputation at a stale pre-OOPIF mouse position cannot re-trigger
-        // :hover or pointerenter.
-        threadsRailElement.inert = false;
-        await microtasksFinished();
-        assertFalse(threadsRailElement.hasAttribute('inert'));
-        assertTrue(threadsRailElement.hasAttribute('suppress-pointer-hover_'));
-        assertEquals('none', getComputedStyle(rail).pointerEvents);
-        assertEquals('none', getComputedStyle(expandButton).pointerEvents);
-        const remountedTooltip =
-            threadsRailElement.shadowRoot.querySelector<CrTooltipElement>(
-                'cr-tooltip[for="railItem-0"]');
-        assertTrue(!!remountedTooltip);
-        assertTrue(remountedTooltip.$.tooltip.hidden);
-        assertFalse(
-            remountedTooltip.$.tooltip.classList.contains('fade-in-animation'));
-        assertFalse(remountedTooltip.$.tooltip.classList.contains(
-            'fade-out-animation'));
-
-        // A real pointermove unsuppresses hover without showing tooltips until
-        // a button is hovered again.
-        window.dispatchEvent(new PointerEvent('pointermove'));
-        await microtasksFinished();
-        assertFalse(threadsRailElement.hasAttribute('suppress-pointer-hover_'));
-        assertEquals('auto', getComputedStyle(expandButton).pointerEvents);
-        assertTrue(remountedTooltip.$.tooltip.hidden);
-
-        expandButton.dispatchEvent(new PointerEvent('pointerenter'));
-        await eventToPromise('animationend', remountedTooltip.$.tooltip);
-        assertFalse(remountedTooltip.$.tooltip.hidden);
-      });
-
-  test(
-      'shows tooltip on keyboard focus immediately after leaving inert',
-      async () => {
-        await createThreadsRail({
-          items: [
-            {
-              iconSvg: '<svg></svg>',
-              name: 'Open sidebar',
-              clientAction: LhsClientAction.EXPAND_RAIL,
-            },
-          ],
-        });
-
-        const expandButton =
+                '#logoButton')!;
+        const iconsContainer =
             threadsRailElement.shadowRoot.querySelector<HTMLElement>(
-                '#railItem-0')!;
+                '#iconsContainer')!;
 
-        threadsRailElement.inert = true;
-        await microtasksFinished();
-        threadsRailElement.inert = false;
-        await microtasksFinished();
-        assertTrue(threadsRailElement.hasAttribute('suppress-pointer-hover_'));
-        const focusedTooltip =
-            threadsRailElement.shadowRoot.querySelector<CrTooltipElement>(
-                'cr-tooltip[for="railItem-0"]');
-        assertTrue(!!focusedTooltip);
-        assertTrue(focusedTooltip.$.tooltip.hidden);
+        assertEquals(64, rail.offsetWidth);
+        const ltrRailRect = rail.getBoundingClientRect();
+        const ltrLogoRect = logoButton.getBoundingClientRect();
+        const ltrIconsRect = iconsContainer.getBoundingClientRect();
+        assertNear(
+            ltrRailRect.left + 12, ltrLogoRect.left, LAYOUT_TOLERANCE_PX);
+        assertNear(ltrRailRect.top + 30, ltrLogoRect.top, LAYOUT_TOLERANCE_PX);
+        assertNear(ltrRailRect.top + 88, ltrIconsRect.top, LAYOUT_TOLERANCE_PX);
 
-        expandButton.focus();
-        await microtasksFinished();
-        assertFalse(focusedTooltip.$.tooltip.hidden);
-        assertTrue(threadsRailElement.hasAttribute('suppress-pointer-hover_'));
+        document.documentElement.dir = 'rtl';
+        try {
+          const rtlRailRect = rail.getBoundingClientRect();
+          const rtlLogoRect = logoButton.getBoundingClientRect();
+          const rtlIconsRect = iconsContainer.getBoundingClientRect();
+          assertNear(
+              rtlRailRect.right - 12, rtlLogoRect.right, LAYOUT_TOLERANCE_PX);
+          assertNear(
+              rtlRailRect.top + 30, rtlLogoRect.top, LAYOUT_TOLERANCE_PX);
+          assertNear(
+              rtlRailRect.top + 88, rtlIconsRect.top, LAYOUT_TOLERANCE_PX);
+        } finally {
+          document.documentElement.dir = '';
+        }
       });
 });

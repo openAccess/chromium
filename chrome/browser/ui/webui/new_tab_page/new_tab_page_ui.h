@@ -50,8 +50,6 @@
 class GURL;
 class NewTabPageMojoHandlers;
 class NtpCustomBackgroundService;
-class PrefRegistrySimple;
-class PrefService;
 class Profile;
 
 namespace base {
@@ -61,6 +59,7 @@ class RefCountedMemory;
 namespace content {
 class BrowserContext;
 class NavigationHandle;
+class Page;
 class WebUI;
 }  // namespace content
 
@@ -86,9 +85,6 @@ class NewTabPageUI : public ui::MojoWebUIController,
 
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kRealboxContextualEntrypointElementId);
 
-  static void RegisterProfilePrefs(PrefRegistrySimple* registry);
-  static void ResetProfilePrefs(PrefService* prefs);
-  static bool IsManagedProfile(Profile* profile);
   static scoped_refptr<base::RefCountedMemory> GetFaviconResourceBytes(
       ui::ResourceScaleFactor scale_factor);
 
@@ -164,6 +160,7 @@ class NewTabPageUI : public ui::MojoWebUIController,
   void DidStartNavigation(
       content::NavigationHandle* navigation_handle) override;
   void OnColorProviderChanged() override;
+  void PrimaryPageChanged(content::Page& page) override;
 
   // Called when the NTP (re)loads. Sets mutable load time data.
   void OnLoad();

@@ -278,6 +278,10 @@ class WaylandDataDragController : public WaylandDataDevice::DragDelegate,
   uint32_t DispatchEvent(const PlatformEvent& event) override;
 
   SkBitmap GetIconBitmap();
+  // Returns the drag icon surface offset, relative to the cursor, for the
+  // given drag image `offset`, ie: the cursor location within the image in UI
+  // DIP.
+  gfx::Point GetIconSurfaceOffset(const gfx::Vector2d& offset) const;
   void DrawIconInternal();
   static void OnDragSurfaceFrame(void* data,
                                  struct wl_callback* callback,
@@ -341,6 +345,9 @@ class WaylandDataDragController : public WaylandDataDevice::DragDelegate,
   // Drag icon related variables.
   std::unique_ptr<WaylandSurface> icon_surface_;
   float icon_surface_buffer_scale_ = 1.0f;
+  // The ui_scale of the window the drag icon is drawn for. Used to convert the
+  // drag image offset, which is in UI DIP, into surface-local coordinates.
+  float icon_surface_ui_scale_ = 1.0f;
   std::unique_ptr<WaylandShmBuffer> icon_buffer_;
   gfx::ImageSkia icon_image_;
   // pending_icon_offset_ is the offset from the image to the cursor to be
@@ -359,9 +366,13 @@ class WaylandDataDragController : public WaylandDataDevice::DragDelegate,
 
   std::unique_ptr<ScopedEventDispatcher> nested_dispatcher_;
 
-  // Flag used to notify the data fetcher task, which runs on thread pool, that
-  // it should abort the operation. i.e: used only in incoming dnd sessions.
+  // Flag set when the current data fetching task, if any, is cancelled so that
+  // its results are dropped. i.e: used only in incoming dnd sessions.
   scoped_refptr<CancelFlag> data_fetch_cancel_flag_;
+
+  // Write end of a pipe whose read end is polled by the data fetching task.
+  // Closing it interrupts the task even while it waits on a stalled source.
+  base::ScopedFD data_fetch_cancel_fd_;
 
   // Sequenced task runner used to post fetch tasks to.
   scoped_refptr<base::TaskRunner> data_fetch_task_runner_;

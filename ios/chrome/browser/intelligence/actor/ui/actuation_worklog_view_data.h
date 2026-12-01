@@ -8,6 +8,7 @@
 #import <UIKit/UIKit.h>
 
 @class ActorFormSuggestion;
+@class IntelligenceHeaderItem;
 
 // Supported layout styles for the actuation worklog item.
 enum class ActuationWorklogItemStyle {
@@ -65,9 +66,6 @@ enum class ActuationWorklogItemStyle {
 // Optional icon image.
 @property(nonatomic, strong, readonly) UIImage* icon;
 
-// True if this node is currently active.
-@property(nonatomic, assign, readonly, getter=isActive) BOOL active;
-
 // The layout style of this node.
 @property(nonatomic, assign, readonly) ActuationWorklogItemStyle style;
 
@@ -81,50 +79,40 @@ enum class ActuationWorklogItemStyle {
                      subtitle:(NSString*)subtitle
                          icon:(UIImage*)icon
                         style:(ActuationWorklogItemStyle)style
-                       active:(BOOL)active
                 accessoryItem:(ActuationWorklogAccessoryItem*)accessoryItem
     NS_DESIGNATED_INITIALIZER;
 
 - (instancetype)initWithTitle:(NSString*)title
                      subtitle:(NSString*)subtitle
                          icon:(UIImage*)icon
-                        style:(ActuationWorklogItemStyle)style
-                       active:(BOOL)active;
+                        style:(ActuationWorklogItemStyle)style;
 
 - (instancetype)init NS_UNAVAILABLE;
 
 #pragma mark - Factory Constructors
 
 // Creates a simple timeline step with a dot indicator.
-+ (instancetype)simpleItemWithTitle:(NSString*)title active:(BOOL)active;
++ (instancetype)simpleItemWithTitle:(NSString*)title;
 
 // Creates a labeled timeline step.
 + (instancetype)labeledItemWithTitle:(NSString*)title
                             subtitle:(NSString*)subtitle
-                                icon:(UIImage*)icon
-                              active:(BOOL)active;
+                                icon:(UIImage*)icon;
 
 // Creates a card layout step without an accessory item.
 + (instancetype)cardItemWithTitle:(NSString*)title
                          subtitle:(NSString*)subtitle
-                             icon:(UIImage*)icon
-                           active:(BOOL)active;
+                             icon:(UIImage*)icon;
 
 // Creates a card layout step with a nested accessory item.
 + (instancetype)cardItemWithTitle:(NSString*)title
                          subtitle:(NSString*)subtitle
                              icon:(UIImage*)icon
-                           active:(BOOL)active
                     accessoryItem:(ActuationWorklogAccessoryItem*)accessoryItem;
 
 // Creates a freeform text-only item without timeline decoration. `text` is
 // exposed through `title`.
 + (instancetype)freeformItemWithText:(NSString*)text;
-
-#pragma mark - Helpers
-
-// Returns a copy of the item with the active state updated.
-- (instancetype)withActive:(BOOL)active;
 
 @end
 
@@ -151,7 +139,8 @@ typedef NS_ENUM(NSInteger, ActuationWorklogDisplayMode) {
   ActuationWorklogDisplayModeMinimized,
   // The header and the current step are visible.
   ActuationWorklogDisplayModeCompact,
-  // The header and the full timeline are visible.
+  // Only the header is visible, as the full worklog is shown inline in Gemini
+  // responses.
   ActuationWorklogDisplayModeExpanded,
 };
 
@@ -163,12 +152,16 @@ enum class ActuationInterventionType {
   kRow,
   // Column of one to three action buttons, without `title` or `subtitle`.
   kColumn,
+  // Text input for the user's answer, without `title`, `subtitle` or `actions`.
+  kInput,
 };
 
 // Identifiers of the actions of an `ActuationInterventionData`.
 enum class InterventionActionIdentifier : NSInteger {
   // Continue the current task.
   kContinue,
+  // Decline the proposed action.
+  kDecline,
   // "Allow this suggestion" action.
   kAllow,
   // "Manually enter" or "Manual sign in" action.
@@ -206,7 +199,8 @@ enum class InterventionActionIdentifier : NSInteger {
 // Optional subtitle text (used if `type == kCard`).
 @property(nonatomic, copy, readonly) NSString* subtitle;
 
-// Actions of the intervention, in display order. Never empty.
+// Actions of the intervention, in display order. Empty only if
+// `type == kInput`.
 @property(nonatomic, copy, readonly)
     NSArray<ActuationInterventionAction*>* actions;
 
@@ -228,9 +222,13 @@ enum class InterventionActionIdentifier : NSInteger {
 + (instancetype)columnItemWithActions:
     (NSArray<ActuationInterventionAction*>*)actions;
 
+// Creates an intervention with a text input for the user's answer.
++ (instancetype)inputItem;
+
 @end
 
-// View data object describing the text displayed in the actuation header.
+// View data object describing the content and primary button displayed in the
+// actuation header.
 @interface ActuationHeaderContent : NSObject
 
 // Main title text.
@@ -239,9 +237,14 @@ enum class InterventionActionIdentifier : NSInteger {
 // Optional subtitle text displayed below `title`.
 @property(nonatomic, copy, readonly) NSString* subtitle;
 
+// Primary button of the header, if any.
+@property(nonatomic, strong, readonly) IntelligenceHeaderItem* primaryItem;
+
 // Designated initializer.
 - (instancetype)initWithTitle:(NSString*)title
-                     subtitle:(NSString*)subtitle NS_DESIGNATED_INITIALIZER;
+                     subtitle:(NSString*)subtitle
+                  primaryItem:(IntelligenceHeaderItem*)primaryItem
+    NS_DESIGNATED_INITIALIZER;
 
 - (instancetype)init NS_UNAVAILABLE;
 
@@ -288,7 +291,8 @@ enum class InterventionActionIdentifier : NSInteger {
 // rendered by every UI observing the task.
 @interface ActuationWorklogState : NSObject
 
-// Whether actuation is actively executing.
+// Whether actuation is actively executing. While it is, the last entry is the
+// step in progress.
 @property(nonatomic, assign, readonly, getter=isActuationActive)
     BOOL actuationActive;
 
@@ -304,21 +308,28 @@ enum class InterventionActionIdentifier : NSInteger {
 
 // Suggestions selectable for `suggestionsEntry`, if any.
 // TODO(crbug.com/584701116): Replace `ActorFormSuggestion` with a UI-layer
-// view data type so this header doesn't depend on `actor/tools/model/`.
+// view data type so this header doesn't depend on `actor/tools/model/`. Also
+// consolidate with `selectedSuggestionIndex`.
 @property(nonatomic, copy, readonly) NSArray<ActorFormSuggestion*>* suggestions;
+
+// Index of the currently selected suggestion in `suggestions`, or `NSNotFound`
+// if `suggestions` is `nil`.
+@property(nonatomic, assign, readonly) NSInteger selectedSuggestionIndex;
 
 // Entry for which `suggestions` are selectable. `nil` if `suggestions` is.
 @property(nonatomic, strong, readonly) ActuationWorklogEntry* suggestionsEntry;
 
 // Designated initializer. `headerContent` and `entries` must be set.
-// `suggestions` and `suggestionsEntry` must both be `nil` or both be set, and
-// `suggestions` must not be empty.
+// `suggestions` and `suggestionsEntry` must both be `nil` or both be set,
+// `suggestions` must not be empty, and `selectedSuggestionIndex` must be a
+// valid index in `suggestions` when set or `NSNotFound` when `nil`.
 - (instancetype)
     initWithActuationActive:(BOOL)actuationActive
               headerContent:(ActuationHeaderContentVariants*)headerContent
                     entries:(NSArray<ActuationWorklogEntry*>*)entries
                intervention:(ActuationInterventionData*)intervention
                 suggestions:(NSArray<ActorFormSuggestion*>*)suggestions
+    selectedSuggestionIndex:(NSInteger)selectedSuggestionIndex
            suggestionsEntry:(ActuationWorklogEntry*)suggestionsEntry
     NS_DESIGNATED_INITIALIZER;
 

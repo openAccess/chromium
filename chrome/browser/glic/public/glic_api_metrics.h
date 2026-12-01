@@ -124,6 +124,11 @@ enum class GlicHostApiRequestId {
   kOnTooltipImpression = 110,
   kOnTooltipHidden = 111,
   kOnOptinRejected = 112,
+  kOnUserInputHeldForOnboarding = 113,
+  kSetGuestUrlQueryParam = 114,
+  kSwitchAssistant = 115,
+  kShowDrivePicker = 116,
+  kSubscribeToActionFirstSuggestions = 117,
 };
 // LINT.ThenChange(
 // //tools/metrics/histograms/metadata/glic/histograms.xml:ApiRequestType,

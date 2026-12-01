@@ -87,9 +87,7 @@ class SyncAuthTestBase : public SyncTest {
       disabled_features.push_back(syncer::kSyncUsePropagatedAccessToken);
     }
     if (setup_sync_mode == SetupSyncMode::kSyncTransportOnly) {
-      enabled_features.insert(enabled_features.end(),
-                              {switches::kSyncEnableBookmarksInTransportMode,
-                               switches::kEnablePreferencesAccountStorage});
+      enabled_features.push_back(switches::kSyncEnableBookmarksInTransportMode);
     }
     scoped_feature_list_.InitWithFeatures(enabled_features, disabled_features);
   }
@@ -513,12 +511,14 @@ IN_PROC_BROWSER_TEST_P(SyncAuthTest, ShouldTrackDeletionsInSyncPausedState) {
   pref_service->SetBoolean(prefs::kHomePageIsNewTabPage, true);
 
   // ...and wait for both to be synced up.
-  ASSERT_TRUE(bookmarks_helper::ServerBookmarksEqualityChecker(
-                  {{kTestTitle, kTestURL}}, /*cryptographer=*/nullptr)
-                  .Wait());
-  ASSERT_TRUE(FakeServerPrefMatchesValueChecker(
-                  syncer::PREFERENCES, prefs::kHomePageIsNewTabPage, "true")
-                  .Wait());
+  ASSERT_TRUE(
+      bookmarks_helper::ServerBookmarksEqualityChecker(
+          GetFakeServer(), {{kTestTitle, kTestURL}}, /*cryptographer=*/nullptr)
+          .Wait());
+  ASSERT_TRUE(
+      FakeServerPrefMatchesValueChecker(GetFakeServer(), syncer::PREFERENCES,
+                                        prefs::kHomePageIsNewTabPage, "true")
+          .Wait());
 
   // Enter the "Sync paused"/"sign-in pending" state.
   if (GetSetupSyncMode() == SetupSyncMode::kSyncTheFeature) {

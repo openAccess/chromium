@@ -11,15 +11,11 @@
 
 #include "base/containers/span.h"
 #include "base/functional/callback.h"
-#include "url/gurl.h"
+#include "components/ttc/app/public/page_context_types.h"
 
 namespace media {
 class AudioParameters;
 }  // namespace media
-
-namespace optimization_guide::proto {
-class AnnotatedPageContent;
-}  // namespace optimization_guide::proto
 
 namespace ttc {
 
@@ -42,16 +38,13 @@ class Conversation {
 
   // Sends user text, context, or tool messages to the model.
   virtual void SendTextInput(const std::string& text) = 0;
-  // Sends the context of the page the session is operating on to the model.
-  // Called by the SessionController whenever fresh page context is extracted,
-  // or with an empty `apc` when the page's content is unavailable.
-  virtual void SendContextUpdate(
-      const GURL& url,
-      const std::string& title,
-      const optimization_guide::proto::AnnotatedPageContent& apc) = 0;
 
-  // Invoked when the page the session is operating on has changed, and so the
-  // conversation's page context may be stale.
+  // Sends a page context update (shared tab context, restricted-page marker, or
+  // cleared context) to the model.
+  virtual void SendContextUpdate(PageContextUpdate update) = 0;
+
+  // Invoked when the page the session is operating on has changed, so any
+  // previously sent page context is stale and must be cleared.
   virtual void OnPageContextInvalidated() = 0;
 
   // Mutes or unmutes the user's microphone in TTC (as opposed to the OS or
@@ -60,10 +53,10 @@ class Conversation {
   virtual void SetMicMuted(bool muted) = 0;
 
   // Routes captured microphone PCM frames to `sink` instead of the TTC model
-  // backend while a Human-on-the-Loop (HOTL) confirmation is active. While a
-  // non-null sink is active, incoming model audio is dropped so the sink only
-  // hears the user. Passing a null callback restores normal routing to the
-  // backend.
+  // backend while a Human-on-the-Loop (HOTL) confirmation is active.
+  // Activating a non-null sink clears queued model playback, completes playback
+  // reporting for any active turn, and drops incoming model audio so the sink
+  // hears only the user. Passing a null callback restores normal routing.
   using HotlAudioSinkCallback =
       base::RepeatingCallback<void(base::span<const int16_t> pcm_data,
                                    const media::AudioParameters& params)>;

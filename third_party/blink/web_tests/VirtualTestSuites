@@ -728,7 +728,7 @@
     ],
     "exclusive_tests": "ALL",
     "args": ["--enable-features=DeclarativePerformanceObserver"],
-    "expires": "Nov 27, 2026"
+    "expires": "May 27, 2027"
   },
   {
     "prefix": "delay-async-when-lcp-in-html",
@@ -904,61 +904,6 @@
     ]
   },
   {
-    "prefix": "disable-css-line-clamp-line-breaking-ellipsis",
-    "platforms": [
-      "Linux"
-    ],
-    "bases": [
-      "external/wpt/css/css-overflow/line-clamp/",
-      "external/wpt/compat/webkit-box-clamp-bottom-border.html",
-      "external/wpt/compat/webkit-box-clamp-visibility-change.html",
-      "external/wpt/css/css-flexbox/alignment/flex-align-baseline-line-clamp-001.tentative.html",
-      "external/wpt/css/css-flexbox/alignment/flex-align-baseline-line-clamp-002.tentative.html",
-      "external/wpt/css/css-flexbox/alignment/flex-align-baseline-line-clamp-003.tentative.html",
-      "external/wpt/css/css-grid/alignment/grid-align-baseline-line-clamp-001.tentative.html",
-      "external/wpt/css/css-grid/alignment/grid-align-baseline-line-clamp-002.tentative.html",
-      "external/wpt/css/css-grid/alignment/grid-align-baseline-line-clamp-003.tentative.html",
-      "external/wpt/css/css-inline/baseline-source/baseline-source-first-001.html",
-      "external/wpt/css/css-inline/baseline-source/baseline-source-first-002.html",
-      "external/wpt/css/css-inline/baseline-source/baseline-source-first-003.html",
-      "external/wpt/css/css-inline/baseline-source/baseline-source-last-001.html",
-      "external/wpt/css/css-inline/baseline-source/baseline-source-last-002.html",
-      "external/wpt/css/css-inline/baseline-source/baseline-source-last-003.html",
-      "external/wpt/css/css-inline/text-box-trim/text-box-trim-line-clamp-001.html",
-      "external/wpt/css/css-inline/text-box-trim/text-box-trim-line-clamp-002.html",
-      "external/wpt/css/css-text/white-space/text-wrap-balance-005.html",
-      "external/wpt/css/css-text/white-space/text-wrap-balance-line-clamp-001.html",
-      "external/wpt/css/css-text/white-space/text-wrap-balance-line-clamp-002.html",
-      "external/wpt/css/css-text/white-space/text-wrap-balance-line-clamp-003.html",
-      "external/wpt/css/css-text/white-space/text-wrap-balance-line-clamp-004.html",
-      "external/wpt/css/css-text/white-space/text-wrap-balance-line-clamp-005.html",
-      "external/wpt/css/css-text/white-space/text-wrap-balance-line-clamp-006.html",
-      "external/wpt/css/css-text/white-space/text-wrap-balance-line-clamp-007.html",
-      "external/wpt/css/css-text/white-space/text-wrap-pretty-line-clamp-crash-001.html",
-      "external/wpt/css/css-overflow/text-overflow-string-001.html",
-      "external/wpt/css/css-overflow/text-overflow-string-002.html",
-      "external/wpt/css/css-overflow/text-overflow-string-003.html",
-      "external/wpt/css/css-overflow/text-overflow-string-004.html",
-      "external/wpt/css/css-overflow/text-overflow-string-005.html",
-      "external/wpt/css/css-overflow/text-overflow-string-006.html",
-      "fast/deprecated-flexbox/dynamically-change-line-clamp.html",
-      "fast/deprecated-flexbox/line-clamp-crash.html",
-      "fast/deprecated-flexbox/line-clamp-removed-dynamically.html",
-      "fast/overflow/line-clamp-and-columns.html",
-      "fast/overflow/line-clamp-ellipsis-in-free-space.html",
-      "fast/overflow/line-clamp-floats-dont-grow-container.html",
-      "fast/overflow/line-clamp-hides-trailing-anchor.html",
-      "fast/overflow/line-clamp.html",
-      "paint/invalidation/text-line-clamp-truncation.html"
-    ],
-    "args": [
-      "--disable-blink-features=CSSLineClampLineBreakingEllipsis"
-    ],
-    "owners": [
-      "abotella@igalia.com"
-    ]
-  },
-  {
     "prefix": "disable-css-line-clamp-longhands",
     "platforms": [
       "Linux"
@@ -1076,7 +1021,7 @@
     "owners": [
       "wangxianzhu@chromium.org"
     ],
-    "expires": "Dev 31, 2024"
+    "expires": "Dec 31, 2024"
   },
   {
     "prefix": "disable-single-axis-scroll-containers",
@@ -1347,7 +1292,7 @@
     ],
     "exclusive_tests": "ALL",
     "args": [
-      "--enable-features=EmailVerificationProtocol",
+      "--enable-features=EmailVerificationProtocol,AutofillEmailVerificationOnTyping",
       "--dns-txt-resolver-url-prefix=https://web-platform.test:8444/fedcm/support/delegation-dns.py?name="
     ],
     "expires": "Feb 1, 2027"
@@ -1435,7 +1380,7 @@
       "external/wpt/fenced-frame"
     ],
     "args": [
-      "--enable-features=FencedFrames,PrivacySandboxAdsAPIsOverride,FencedFramesEnforceFocus,FencedFramesLocalUnpartitionedDataAccess,FencedFramesCrossOriginEventReportingAllTraffic,FencedFramesReportEventHeaderChanges,FencedFramesSrcPermissionsPolicy,FencedFramesCrossOriginAutomaticBeaconData"
+      "--enable-features=FencedFrames,FencedFramesAPIChanges,PrivacySandboxAdsAPIsOverride,FencedFramesEnforceFocus,FencedFramesLocalUnpartitionedDataAccess,FencedFramesCrossOriginEventReportingAllTraffic,FencedFramesReportEventHeaderChanges,FencedFramesSrcPermissionsPolicy,FencedFramesCrossOriginAutomaticBeaconData"
     ],
     "expires": "Jan 9, 2027"
   },
@@ -1462,7 +1407,7 @@
       "wpt_internal/fenced_frame"
     ],
     "args": [
-      "--enable-features=PrivacySandboxAdsAPIsOverride,FencedFramesEnforceFocus,FencedFramesLocalUnpartitionedDataAccess,FencedFramesCrossOriginEventReportingAllTraffic,FencedFramesReportEventHeaderChanges"
+      "--enable-features=FencedFrames,FencedFramesAPIChanges,PrivacySandboxAdsAPIsOverride,FencedFramesEnforceFocus,FencedFramesLocalUnpartitionedDataAccess,FencedFramesCrossOriginEventReportingAllTraffic,FencedFramesReportEventHeaderChanges"
     ],
     "expires": "Jan 9, 2027"
   },
@@ -1795,6 +1740,16 @@
       "--force-device-scale-factor=2"
     ],
     "expires": "Jun 1, 2025"
+  },
+  {
+    "prefix": "highlight-opacity-disabled",
+    "platforms": ["Linux"],
+    "bases": [
+      "external/wpt/css/css-color/parsing/opacity-invalid.html"
+    ],
+    "args": ["--disable-blink-features=CSSCustomHighlightExtensions"],
+    "owners": ["kbabbitt@microsoft.com"],
+    "expires": "May 12, 2027"
   },
   {
     "prefix": "http-cache-default-backend",
@@ -2343,7 +2298,8 @@
     "bases": [
       "http/tests/inspector-protocol/browser/add-mock-camera-device-list.js",
       "http/tests/inspector-protocol/browser/add-mock-camera-multiple-sessions.js",
-      "http/tests/inspector-protocol/browser/add-mock-camera-open.js"
+      "http/tests/inspector-protocol/browser/add-mock-camera-open.js",
+      "http/tests/inspector-protocol/browser/add-mock-camera-repeated-add.js"
     ],
     "exclusive_tests": "ALL",
     "args": [
@@ -2399,34 +2355,6 @@
       "wjmaclean@chromium.org"
     ],
     "expires": "never"
-  },
-  "The following tests never pass in the default Blink test runner due to",
-  "forced frame updates, but still pass in the full browser.",
-  {
-    "prefix": "no-forced-frame-updates",
-    "owners": [
-      "nrosenthal@chromium.org",
-      "xiaochengh@chromium.org"
-    ],
-    "platforms": [
-      "Linux",
-      "Mac",
-      "Win"
-    ],
-    "bases": [
-      "dom/domparsing/document-render-blocking-no-block.html",
-      "external/wpt/css/css-transitions/render-blocking",
-      "external/wpt/html/browsers/browsing-the-web/history-traversal/pagereveal",
-      "external/wpt/html/dom/render-blocking",
-      "external/wpt/dom/nodes/moveBefore/preserve-render-blocking-script.html",
-      "external/wpt/dom/nodes/moveBefore/preserve-render-blocking-style.html"
-    ],
-    "exclusive_tests": "ALL",
-    "args": [
-      "--enable-features=NoForcedFrameUpdatesForWebTests",
-      "--disable-features=KeepAliveInBrowserMigration"
-    ],
-    "expires": "Dec 1, 2024"
   },
   "The non-overlay-scrollbar virtual suite is testing a feature that is",
   "enabled or not based on platform and settings, so it should not expire.",
@@ -2500,7 +2428,8 @@
       "external/wpt/longtask-timing/longtask-in-sibling-iframe-crossorigin.html",
       "http/tests/security/drag-drop-same-unique-origin.html",
       "fast/dom/raf-throttling-out-of-view-cross-origin-page.html",
-      "external/wpt/svg/styling/svg-filter-render-swap-content-visibility.tentative.https.html"
+      "external/wpt/svg/styling/svg-filter-render-swap-content-visibility.tentative.https.html",
+      "external/wpt/svg/styling/svg-filter-render-feimage-cross-origin-frame.tentative.sub.https.html"
     ],
     "exclusive_tests": "ALL",
     "args": [
@@ -2568,6 +2497,7 @@
     "bases": [
       "editing/execCommand/insertHTML-aborted.html",
       "external/wpt/dom/nodes/insertion-removing-steps/insertion-removing-steps-iframe.window.js",
+      "external/wpt/html/dom/partial-updates/tentative/template-for-mutation-observer.html",
       "external/wpt/html/semantics/scripting-1/the-template-element/template-for/template-for-invokes-pagehide-with-end.html",
       "external/wpt/html/semantics/scripting-1/the-template-element/template-for/template-for-invokes-pagehide-without-end.html",
       "external/wpt/html/semantics/scripting-1/the-template-element/template-for/template-for-pagehide-dynamic-markup-insertion.html",
@@ -2860,7 +2790,7 @@
     "bases": ["external/wpt/speculation-rules", "http/tests/inspector-protocol"],
     "exclusive_tests": [],
     "args": [
-      "--enable-features=PrefetchCancelUnrelatedPrefetch"
+      "--enable-features=PrefetchCancelUnrelatedPrefetch,PrefetchMatchResolverUnblockAsync"
     ],
     "owners": [
       "kenoss@chromium.org"
@@ -2882,7 +2812,7 @@
       "external/wpt/speculation-rules/prefetch/"
     ],
     "args": [
-      "--enable-features=PrefetchOffTheMainThread,PrefetchOffTheMainThreadForceForTesting"
+      "--enable-features=PrefetchOffTheMainThread:check_will_create_url_loader_factory/false,PrefetchOffTheMainThreadForceForTesting"
     ],
     "expires": "Dec 31, 2026"
   },
@@ -3063,8 +2993,8 @@
     ],
     "expires": "never"
   },
-  "Runs the remoteClientDataJSON Permissions Policy tests with its runtime",
-  "feature enabled. Requests use invalid client data so policy behavior is",
+  "Runs the remoteClientDataJSON web tests with its runtime feature enabled.",
+  "Permissions Policy requests use invalid client data so policy behavior is",
   "tested without invoking an authenticator.",
   {
     "prefix": "remote-client-data-json-policy",
@@ -3077,10 +3007,12 @@
       "Win"
     ],
     "bases": [
+      "external/wpt/webauthn/remote-client-data-json-permission.tentative.https.html",
       "webexposed/feature-policy-features.html",
       "wpt_internal/permissions-policy/remote-client-data-json/"
     ],
     "exclusive_tests": [
+      "external/wpt/webauthn/remote-client-data-json-permission.tentative.https.html",
       "wpt_internal/permissions-policy/remote-client-data-json/"
     ],
     "args": [
@@ -3323,7 +3255,7 @@
       "agpalak@chromium.org",
       "guidou@chromium.org"
     ],
-    "expires": "Nov 11, 2026"
+    "expires": "May 24, 2027"
   },
   {
     "prefix": "select-parsing-filtering-disabled",
@@ -3535,6 +3467,18 @@
       "--autoplay-policy=document-user-activation-required"
     ],
     "expires": "Jul 1, 2023"
+  },
+  {
+    "prefix": "spellcheck-unsupported",
+    "platforms": ["Linux"],
+    "bases": [
+      "editing/spellcheck_custom_dictionary_unsupported.html"
+    ],
+    "exclusive_tests": "ALL",
+    "args": ["--enable-blink-features=SpellCheckCustomDictionaryAPI",
+             "--disable-blink-features=SpellCheckSupported"],
+    "owners": ["zsun@igalia.com"],
+    "expires": "never"
   },
   {
     "prefix": "split-cache-by-include-credentials",
@@ -3905,6 +3849,7 @@
       "input-dev@chromium.org"
     ],
     "bases": [
+      "animations/resizing-animation-before-start-time-synced.html",
       "animations/stability",
       "compositing/visibility",
       "compositing/webgl",
@@ -3953,6 +3898,7 @@
       "inspector-protocol/css/css-get-styles-for-scoped-view-transition.js",
       "inspector-protocol/css/css-get-styles-for-view-transition.js",
       "inspector-protocol/css/css-view-transition-set-style-text.js",
+      "inspector-protocol/dom/dom-breakpoint-skip-view-transition-during-recalc.js",
       "inspector-protocol/dom/dom-get-dom-for-view-transition.js",
       "inspector-protocol/log/console-node-ids.js",
       "printing",
@@ -4000,6 +3946,7 @@
       "inspector-protocol/css/css-get-styles-for-view-transition.js",
       "inspector-protocol/css/css-view-transition-set-style-text.js",
       "inspector-protocol/css/css-get-keyframes-for-view-transitions.js",
+      "inspector-protocol/dom/dom-breakpoint-skip-view-transition-during-recalc.js",
       "inspector-protocol/dom/dom-get-dom-for-view-transition.js",
       "inspector-protocol/log/console-node-ids.js",
       "external/wpt/soft-navigation-heuristics/navigation-api-view-transition.tentative.html",

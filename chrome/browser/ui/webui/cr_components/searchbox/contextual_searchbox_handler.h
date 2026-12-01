@@ -197,8 +197,8 @@ class ContextualSearchboxHandler
   // `exclude_page_context_ineligible_tabs` is true, tabs known to be
   // page-context-ineligible (`kNotEligible`) are excluded. Tabs whose
   // `SessionID` is in `always_include_tab_ids` are included even if they are
-  // internal or page-context-ineligible pages (e.g. an NTP tab attached via
-  // Lens Overlay).
+  // internal, AI Mode or page-context-ineligible pages (e.g. an NTP tab
+  // attached via Lens Overlay).
   static std::vector<searchbox::mojom::TabInfoPtr> GetRecentTabInfos(
       BrowserWindowInterface* browser_window_interface,
       std::optional<int> max_tab_suggestions = std::nullopt,
@@ -277,6 +277,7 @@ class ContextualSearchboxHandler
       std::vector<drive_picker_host::mojom::DriveFilePtr> files) override;
   void OnCancel() override;
   void OnError(drive_picker_host::mojom::DrivePickerError error) override;
+  void OnPickerLoaded() override;
 #endif
 
   // Returns true if smart tab sharing is active for the current query.
@@ -432,6 +433,9 @@ class ContextualSearchboxHandler
       std::map<std::string, std::string> additional_params,
       bool is_voice_search);
 
+  // When this handler opted in to dynamic AIM fulfillment, opens AIM or the
+  // Search results page as the input state model and `additional_params`
+  // decide.
   void ComputeAndOpenQueryUrl(
       const std::string& query_text,
       ui::mojom::WindowOpenDisposition disposition,
@@ -604,6 +608,10 @@ class ContextualSearchboxHandler
 
   std::unique_ptr<ContextualSearchboxTabFaviconHelper> tab_favicon_helper_;
   base::CallbackListSubscription aim_eligibility_subscription_;
+
+  // Passes the server SRP input mode from `AimEligibilityService` to the
+  // `InputStateModel` if opted in to dynamic AIM fulfillment.
+  void UpdateServerSrpInputMode();
 
   // Whether `OptInToDynamicAimFulfillment()` was called.
   bool opted_in_to_dynamic_aim_fulfillment_ = false;

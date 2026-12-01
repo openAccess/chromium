@@ -60,6 +60,7 @@ import org.chromium.chrome.test.transit.page.RecentTabsPageStation;
 import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.chrome.test.util.ChromeApplicationTestUtils;
 import org.chromium.chrome.test.util.ChromeTabUtils;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.ui.base.WindowAndroid;
@@ -80,7 +81,7 @@ public class TabTest {
 
     private Tab mTab;
     private int mRootIdForReset;
-    private Token mTabGroupIdForReset;
+    private TabGroupId mTabGroupIdForReset;
     private CallbackHelper mOnTitleUpdatedHelper;
     private final List<Tab> mExtraTabs = new ArrayList<>();
 
@@ -295,7 +296,7 @@ public class TabTest {
                 tabState.lastNavigationCommittedTimestampMillis,
                 mTab.getLastNavigationCommittedTimestampMillis());
         assertEquals(tabState.rootId, mTab.getRootId());
-        assertEquals(tabState.tabGroupId, mTab.getTabGroupId());
+        assertEquals(tabState.tabGroupId, TabGroupId.toOptionalToken(mTab.getTabGroupId()));
         assertEquals(tabState.tabHasSensitiveContent, mTab.getTabHasSensitiveContent());
         assertEquals(tabState.isPinned, mTab.getIsPinned());
     }
@@ -423,15 +424,13 @@ public class TabTest {
         }
 
         WebPageStation bgPage =
-                WebPageStation.waitForWebPageLoad(
-                        Triggers.runOnUiThreadTo(
+                Triggers.runOnUiThreadTo(
                                 () -> {
                                     TabModel model =
                                             mActivityTestRule.getActivity().getCurrentTabModel();
                                     TabModelUtils.setIndex(model, model.indexOf(bgTab));
-                                }),
-                        bgTab,
-                        secondUrl);
+                                })
+                        .reach(WebPageStation.at(secondUrl).loadedIn(bgTab));
         assertNotNull(bgTab.getView());
 
         ThreadUtils.runOnUiThreadBlocking(
@@ -490,7 +489,11 @@ public class TabTest {
                             return mActivityTestRule
                                     .getActivity()
                                     .getCurrentTabCreator()
-                                    .createFrozenTab(state, tab.getId(), /* index= */ 1);
+                                    .createFrozenTab(
+                                            state,
+                                            tab.getId(),
+                                            /* index= */ 1,
+                                            TabLaunchType.FROM_RESTORE);
                         });
         mExtraTabs.add(frozenTab);
         return frozenTab;

@@ -29,14 +29,12 @@
 #include "base/strings/to_string.h"
 #include "base/types/expected.h"
 #include "base/types/pass_key.h"
-#include "build/build_config.h"
 #include "chrome/browser/web_applications/mojom/user_display_mode.mojom.h"
 #include "chrome/browser/web_applications/proto/web_app_install_state.pb.h"
 #include "chrome/browser/web_applications/user_display_mode.h"
 #include "chrome/browser/web_applications/web_app.h"
 #include "chrome/browser/web_applications/web_app_chromeos_data.h"
 #include "chrome/browser/web_applications/web_app_command_scheduler.h"
-#include "chrome/browser/web_applications/web_app_constants.h"
 #include "chrome/browser/web_applications/web_app_database.h"
 #include "chrome/browser/web_applications/web_app_filter.h"
 #include "chrome/browser/web_applications/web_app_helpers.h"
@@ -134,7 +132,9 @@ BASE_FEATURE(kDeleteBadWebAppSyncEntitites, base::FEATURE_DISABLED_BY_DEFAULT);
 
 std::unique_ptr<syncer::EntityData> CreateSyncEntityData(const WebApp& app) {
   // The Sync System doesn't allow empty entity_data name.
-  CHECK(!app.untranslated_name().empty(), base::NotFatalUntil::M162);
+  // TODO(crbug.com/589235737): CHECK-exclusion: Convert to a CHECK once we
+  // are confident it won't be triggered.
+  DCHECK(!app.untranslated_name().empty());
 
   auto entity_data = std::make_unique<syncer::EntityData>();
   entity_data->name = app.untranslated_name();
@@ -186,7 +186,9 @@ void WebAppSyncBridge::SetProvider(base::PassKey<WebAppProvider> pass_key,
 
 [[nodiscard]] ScopedRegistryUpdate WebAppSyncBridge::BeginUpdate(
     CommitCallback callback) {
-  CHECK(database_->is_opened(), base::NotFatalUntil::M162);
+  // TODO(crbug.com/589657736): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(database_->is_opened());
 
   CHECK(!is_in_update_, base::NotFatalUntil::M162);
   is_in_update_ = true;
@@ -217,16 +219,6 @@ void WebAppSyncBridge::SetAppUserDisplayModeForTesting(
   }
 
   registrar_->NotifyWebAppUserDisplayModeChanged(app_id, user_display_mode);
-}
-
-void WebAppSyncBridge::SetAppWindowControlsOverlayEnabled(
-    const webapps::AppId& app_id,
-    bool enabled) {
-  ScopedRegistryUpdate update = BeginUpdate();
-  WebApp* web_app = update->UpdateApp(app_id);
-  if (web_app) {
-    web_app->SetWindowControlsOverlayEnabled(enabled);
-  }
 }
 
 void WebAppSyncBridge::SetAppIsDisabled(AppLock& lock,
@@ -294,29 +286,6 @@ void WebAppSyncBridge::SetAppLastLaunchTime(
   registrar_->NotifyWebAppLastLaunchTimeChanged(app_id, actual_time);
 }
 
-void WebAppSyncBridge::SetAppFirstInstallTime(const webapps::AppId& app_id,
-                                              const base::Time& time) {
-  {
-    ScopedRegistryUpdate update = BeginUpdate();
-    WebApp* web_app = update->UpdateApp(app_id);
-    if (web_app) {
-      web_app->SetFirstInstallTime(time);
-    }
-  }
-  registrar_->NotifyWebAppFirstInstallTimeChanged(app_id, time);
-}
-
-void WebAppSyncBridge::SetAppManifestUpdateTime(const webapps::AppId& app_id,
-                                                const base::Time& time) {
-  {
-    ScopedRegistryUpdate update = BeginUpdate();
-    WebApp* web_app = update->UpdateApp(app_id);
-    if (web_app) {
-      web_app->SetManifestUpdateTime(time);
-    }
-  }
-}
-
 void WebAppSyncBridge::SetUserPageOrdinal(const webapps::AppId& app_id,
                                           syncer::StringOrdinal page_ordinal) {
   CHECK(page_ordinal.IsValid());
@@ -354,33 +323,6 @@ void WebAppSyncBridge::SetUserLaunchOrdinal(
   if (web_app) {
     web_app->SetUserLaunchOrdinal(launch_ordinal);
   }
-}
-
-#if BUILDFLAG(IS_MAC)
-void WebAppSyncBridge::SetAlwaysShowToolbarInFullscreen(
-    const webapps::AppId& app_id,
-    bool show) {
-  // TODO(crbug.com/379136842): This is likely too 'permissive' of a check, and
-  // different more restrictive filter should likely be used instead.
-  if (!registrar_->AppMatches(app_id, WebAppFilter::IsAppSurfaceableToUser())) {
-    return;
-  }
-  {
-    ScopedRegistryUpdate update = BeginUpdate();
-    update->UpdateApp(app_id)->SetAlwaysShowToolbarInFullscreen(show);
-  }
-  registrar_->NotifyAlwaysShowToolbarInFullscreenChanged(app_id, show);
-}
-#endif
-
-void WebAppSyncBridge::SetAppFileHandlerApprovalState(
-    const webapps::AppId& app_id,
-    ApiApprovalState state) {
-  {
-    ScopedRegistryUpdate update = BeginUpdate();
-    update->UpdateApp(app_id)->SetFileHandlerApprovalState(state);
-  }
-  registrar_->NotifyWebAppFileHandlerApprovalStateChanged(app_id);
 }
 
 void WebAppSyncBridge::CommitUpdate(

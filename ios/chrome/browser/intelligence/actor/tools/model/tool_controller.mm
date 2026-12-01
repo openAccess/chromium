@@ -266,16 +266,63 @@ void ToolController::FailCurrentTool(mojom::ActionResultCode code) {
 
   // Posted so that the tool is never cancelled while it is on the stack.
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(&ToolController::FailCurrentToolInternal,
+      FROM_HERE, base::BindOnce(&ToolController::DoFailCurrentTool,
                                 weak_ptr_factory_.GetWeakPtr(), code));
 }
 
-void ToolController::FailCurrentToolInternal(mojom::ActionResultCode code) {
+void ToolController::Pause() {
+  if (state_ != State::kInvoking || !active_state_) {
+    return;
+  }
+  is_paused_ = true;
+  if (active_state_->tool) {
+    active_state_->tool->NotifyPaused();
+  }
+  if (observation_delayer_) {
+    observation_delayer_->Pause();
+  }
+}
+
+void ToolController::Resume() {
+  if (state_ != State::kInvoking || !active_state_) {
+    return;
+  }
+  is_paused_ = false;
+  if (active_state_->tool) {
+    active_state_->tool->NotifyResumed();
+  }
+  if (observation_delayer_) {
+    observation_delayer_->Resume();
+  }
+}
+
+void ToolController::DoFailCurrentTool(mojom::ActionResultCode code) {
   if (state_ != State::kInvoking) {
     return;
   }
 
   PostInvokeTool(ToolExecutionResult(code));
+}
+
+void ToolController::PostTaskForActiveTool(base::OnceClosure task) {
+  if (state_ != State::kInvoking) {
+    return;
+  }
+
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&ToolController::RunTaskForActiveTool,
+                     weak_ptr_factory_.GetWeakPtr(), std::move(task)));
+}
+
+void ToolController::RunTaskForActiveTool(base::OnceClosure task) {
+  // `Cancel()` resets the tool while still `kInvoking`, so a task posted from
+  // the tool's own `Cancel()` holds a fresh weak pointer.
+  if (state_ != State::kInvoking) {
+    return;
+  }
+
+  std::move(task).Run();
 }
 
 void ToolController::DidFinishToolExecution(ToolExecutionResult result) {
@@ -300,6 +347,9 @@ void ToolController::WaitForObservation(ToolExecutionResult result) {
         target_web_state, active_state_->tool->GetTargetWebFrame(),
         base::BindOnce(&ToolController::ObservationDelayComplete,
                        weak_ptr_factory_.GetWeakPtr(), std::move(result)));
+    if (is_paused_) {
+      observation_delayer_->Pause();
+    }
   } else {
     PostInvokeTool(std::move(result));
   }
@@ -368,6 +418,7 @@ void ToolController::CompleteToolRequest(ToolExecutionResult result) {
 
 void ToolController::ResetActiveTool() {
   observation_delayer_.reset();
+  is_paused_ = false;
   if (active_state_) {
     active_state_->tool->Cancel();
   }

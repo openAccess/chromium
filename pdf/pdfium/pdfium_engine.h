@@ -134,6 +134,9 @@ void InitializeSDK(bool enable_v8,
                    bool enable_xfa,
                    bool use_skia,
                    FontMappingMode font_mapping_mode);
+// Do one time initialization of the SDK for testing, without V8, system font
+// mappers, or unsupported feature handlers.
+void InitializeSDKForTesting(bool use_skia, const char** user_font_paths);
 // Tells the SDK that we're shutting down.
 void ShutdownSDK();
 
@@ -251,6 +254,15 @@ class PDFiumEngine : public DocumentLoader::Client,
   // Returns the text contained on the given page. The caller is responsible for
   // passing a valid `page_index`.
   std::u16string GetPageText(int page_index);
+
+  // Returns the decoded bitmap (with width and height at most
+  // `max_image_dimension`) for the image object at `page_object_index` on the
+  // page at `page_index`. Returns an empty bitmap if `page_index` or
+  // `page_object_index` is out of bounds or not an image. Virtual to support
+  // testing.
+  virtual SkBitmap GetImageBitmap(uint32_t page_index,
+                                  int page_object_index,
+                                  uint32_t max_image_dimension);
 
   // Applies the document layout options proposed by a call to
   // PDFiumEngineClient::ProposeDocumentLayout(), returning the overall size of

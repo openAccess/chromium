@@ -10,13 +10,13 @@ import './toolbar_chip_button.js';
 import {assertNotReachedCase} from '//resources/js/assert.js';
 import {EventTracker} from '//resources/js/event_tracker.js';
 import {loadTimeData} from '//resources/js/load_time_data.js';
-import {isMac} from '//resources/js/platform.js';
 import {TrackedElementManager} from '//resources/js/tracked_element/tracked_element_manager.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
 import {DragEventSource} from '//resources/mojo/ui/base/dragdrop/mojom/drag_drop_types.mojom-webui.js';
 import {IconTable} from '/shared/icon_table.js';
 import {TimerHelper} from '/shared/timer_helper.js';
+import {isMacContextClick} from '/shared/toolbar_button.js';
 import {LhsChipIdentifier, SecurityChipRole, SecurityLevel} from '/shared/toolbar_ui_api_data_model.mojom-webui.js';
 import type {SecurityChipState} from '/shared/toolbar_ui_api_data_model.mojom-webui.js';
 
@@ -92,6 +92,7 @@ export class LocationIconElement extends LocationIconElementBase {
         attribute: 'glow-up-active',
       },
       displayText: {type: String},
+      buttonTabIndex: {type: Number},
     };
   }
 
@@ -112,6 +113,8 @@ export class LocationIconElement extends LocationIconElementBase {
   accessor glowUpEnabled: boolean = loadTimeData.getBoolean('enableGlowUp');
   accessor glowUpActive: boolean = false;
   accessor displayText: string = '';
+
+  accessor buttonTabIndex: number = 0;
 
   private dragStartX_: number = 0;
   private dragStartY_: number = 0;
@@ -228,19 +231,11 @@ export class LocationIconElement extends LocationIconElementBase {
       return;
     }
 
-    // An unclickable icon ignores presses, but still reports drags, like
-    // native Views, which closes the omnibox suggestions popup on a drag of
-    // the icon even when there is nothing to drag.
-    if (!this.clickable) {
-      if (e.button === 0) {
-        this.isDragging_ = false;
-        this.startDragTracking_(e);
-      }
-      return;
-    }
-
     // Only handle primary (left), auxiliary (middle), and secondary (right)
-    // clicks.
+    // clicks. Like native LocationIconView::OnMousePressed(), report every
+    // press even while unclickable (editing, empty omnibox, Super G), so
+    // middle-click paste-and-go and drags (which close the omnibox popup) still
+    // work. onClick_() blocks the click, like native IsTriggerableEvent().
     if (![0, 1, 2].includes(e.button)) {
       return;
     }
@@ -286,7 +281,7 @@ export class LocationIconElement extends LocationIconElementBase {
         () => this.onContainerLostPointerCapture_());
   }
 
-  protected onContainerPointerMove_(e: PointerEvent) {
+  private onContainerPointerMove_(e: PointerEvent) {
     if (this.activePointerId_ === null || this.isDragging_) {
       return;
     }
@@ -303,7 +298,7 @@ export class LocationIconElement extends LocationIconElementBase {
     }
   }
 
-  protected onContainerPointerUp_(e: PointerEvent) {
+  private onContainerPointerUp_(e: PointerEvent) {
     this.finishDrag_();
 
     // Native Mac converts Ctrl+LeftClick into a right click, which opens Page
@@ -311,16 +306,16 @@ export class LocationIconElement extends LocationIconElementBase {
     // suppresses both 'click' and 'auxclick' (the button is still 0), so handle
     // it here. This mirrors Blink's suppression condition, which also checks
     // the modifier on release, so it never double-fires with onClick_.
-    if (isMac && e.button === 0 && e.ctrlKey) {
+    if (isMacContextClick(e)) {
       this.onClick_(e);
     }
   }
 
-  protected onContainerPointerCancel_() {
+  private onContainerPointerCancel_() {
     this.finishDrag_();
   }
 
-  protected onContainerLostPointerCapture_() {
+  private onContainerLostPointerCapture_() {
     this.finishDrag_();
   }
 

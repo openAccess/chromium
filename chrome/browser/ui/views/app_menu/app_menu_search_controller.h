@@ -39,16 +39,15 @@ class AppMenuSearchController {
    public:
     virtual ~Delegate() = default;
 
-    // Shows `results` in place of the rows below the search bar, keeping
-    // `old_results` alive while the menu tree is updated.
-    virtual void ShowSearchResults(
-        actions::ActionItem* results,
-        std::unique_ptr<actions::ActionItem> old_results) = 0;
+    // Shows `results` in place of the rows below the search bar.
+    virtual void ShowSearchResults(actions::ActionItem* results) = 0;
 
-    // Restores the normal menu rows below the search bar, keeping `old_results`
-    // alive while the menu tree is updated.
-    virtual void RestoreMenu(
-        std::unique_ptr<actions::ActionItem> old_results) = 0;
+    // Restores the normal menu rows below the search bar.
+    virtual void RestoreMenu() = 0;
+
+    // Opens the settings page searching for `query`. Called when the "Search
+    // in settings" row at the bottom of the search results is invoked.
+    virtual void OpenSettingsSearch(std::u16string_view query) = 0;
   };
 
   // `search_bar` and `delegate` must outlive this controller.
@@ -69,6 +68,9 @@ class AppMenuSearchController {
   // InitializeSearchIndex() must be called before calling this.
   std::unique_ptr<actions::ActionItem> Search(std::u16string_view query);
 
+  // Records settled query metrics when the user activates a search result.
+  void OnSearchResultSelected();
+
   // Accessors for testing.
   bool is_search_index_initialized_for_testing() const {
     return fuzzy_finder_ != nullptr;
@@ -79,6 +81,28 @@ class AppMenuSearchController {
   }
 
  private:
+  enum class QuerySettlement {
+    kResultSelected,
+    kNotSelected,
+  };
+
+  // Snapshot of the active query's lengths and capped per-section counts,
+  // emitted once when the query settles (selection, clear, or menu close) so
+  // intermediate typing prefixes do not bias metrics. Stores counts only, never
+  // query text.
+  struct ActiveQueryMetrics {
+    size_t query_char_count = 0;
+    size_t query_word_count = 0;
+    size_t action_count = 0;
+    size_t bookmark_count = 0;
+    size_t tab_group_count = 0;
+    size_t recent_tab_count = 0;
+
+    size_t total_results() const {
+      return action_count + bookmark_count + tab_group_count + recent_tab_count;
+    }
+  };
+
   // Intermediate data structure holding categorized and capped search results
   // before they are transformed into an ephemeral ActionItem tree.
   // Each vector corresponds to a distinct section in the search results UI
@@ -104,9 +128,8 @@ class AppMenuSearchController {
       // is rendered as one too, bound to the action's checked state.
       bool is_checkable = false;
 
-      // Consecutive character span in `title` that is a case-insensitive exact
-      // match of the query, or InvalidRange() if none.
-      gfx::Range highlight_range = gfx::Range::InvalidRange();
+      // Sorted, non-overlapping character spans in `title` to render in bold.
+      std::vector<gfx::Range> highlight_ranges;
     };
 
     SearchResults();
@@ -136,6 +159,9 @@ class AppMenuSearchController {
   // Show the main menu instead of the search results.
   void RestoreMenu();
 
+  // Emits settled metrics for `active_query_metrics_` if present and clears it.
+  void RecordSettledQueryMetrics(QuerySettlement settlement);
+
   // Recursively traverses action and its children to extract searchable leaf
   // items into search_items_, tracking contextual text and category types.
   void FlattenHierarchyRecursive(actions::BaseAction* action,
@@ -155,9 +181,14 @@ class AppMenuSearchController {
 
   // Transforms categorized search results into an ephemeral ActionItem tree
   // organized by sections (Actions, Bookmarks, Recent Tabs, Tab Groups)
-  // wrapping matched items in IndirectActionItems, and returns its root.
+  // wrapping matched items in IndirectActionItems, and returns its root. The
+  // tree always ends with a row that searches settings for 'query'.
   std::unique_ptr<actions::ActionItem> BuildSearchResultsTree(
-      SearchResults results) const;
+      SearchResults results,
+      std::u16string_view query) const;
+
+  std::unique_ptr<actions::ActionItem> CreateSettingsSearchItem(
+      std::u16string_view query) const;
 
   // The root ActionItem of the app menu.
   raw_ptr<actions::ActionItem> menu_root_;
@@ -176,6 +207,12 @@ class AppMenuSearchController {
 
   // The search results shown below the search bar.
   std::unique_ptr<actions::ActionItem> search_results_;
+
+  // Ensures the query-entered CUJ event is emitted at most once per menu open.
+  bool has_emitted_query_entered_event_ = false;
+
+  // Unsettled metrics for the currently displayed query, if any.
+  std::optional<ActiveQueryMetrics> active_query_metrics_;
 
   base::CallbackListSubscription query_changed_subscription_;
 };

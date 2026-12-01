@@ -465,9 +465,42 @@ const char* AXRoleToAndroidClassName(ax::mojom::Role role, bool has_parent) {
       NOTREACHED();
     case ax::mojom::Role::kSearch:
       return kAXSearchViewClassname;
+    case ax::mojom::Role::kBanner:
+      return features::IsAccessibilityMapToNewClassNamesEnabled()
+                 ? kAXBannerClassname
+                 : kAXViewClassname;
+    case ax::mojom::Role::kContentInfo:
+      return features::IsAccessibilityMapToNewClassNamesEnabled()
+                 ? kAXContentInfoClassname
+                 : kAXViewClassname;
+    // <header> scoped to <body> maps to the same className as role="banner".
+    case ax::mojom::Role::kHeader:
+      return features::IsAccessibilityMapToNewClassNamesEnabled()
+                 ? kAXBannerClassname
+                 : kAXViewClassname;
+    // <footer> scoped to <body> maps to the same className as
+    // role="contentinfo".
+    case ax::mojom::Role::kFooter:
+      return features::IsAccessibilityMapToNewClassNamesEnabled()
+                 ? kAXContentInfoClassname
+                 : kAXViewClassname;
+    // Includes <header> scoped to <main> or sectioning content.
+    case ax::mojom::Role::kSectionHeader:
+      return features::IsAccessibilityMapToNewClassNamesEnabled()
+                 ? kAXSectionHeaderClassname
+                 : kAXViewClassname;
+    // Includes <footer> scoped to <main> or sectioning content.
+    case ax::mojom::Role::kSectionFooter:
+      return features::IsAccessibilityMapToNewClassNamesEnabled()
+                 ? kAXSectionFooterClassname
+                 : kAXViewClassname;
     case ax::mojom::Role::kNote:
       return features::IsAccessibilityMapToNewClassNamesEnabled()
                  ? kAXNoteClassname
+                 : kAXViewClassname;
+    case ax::mojom::Role::kTerm:
+      return features::IsAccessibilityMapToNewClassNamesEnabled()
+                 ? kAXTermClassname
                  : kAXViewClassname;
     default:
       return kAXViewClassname;

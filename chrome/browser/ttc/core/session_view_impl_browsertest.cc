@@ -4,11 +4,24 @@
 
 #include "chrome/browser/ttc/core/session_view_impl.h"
 
+#include <memory>
+#include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
+#include "base/containers/span.h"
+#include "base/functional/bind.h"
+#include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
 #include "base/test/run_until.h"
+#include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
+#include "chrome/browser/ttc/core/features.h"
+#include "chrome/browser/ttc/core/output_volume_monitor.h"
+#include "chrome/browser/ttc/core/overlay_controller.h"
 #include "chrome/browser/ttc/core/session_controller.h"
+#include "chrome/browser/ttc/core/session_controller_impl.h"
 #include "chrome/browser/ttc/core/states.h"
 #include "chrome/browser/ttc/core/ttc_interactive_browser_test_base.h"
 #include "chrome/browser/ttc/core/ttc_keyed_service.h"
@@ -17,6 +30,8 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/interaction/browser_elements.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/toasts/api/toast_id.h"
+#include "chrome/browser/ui/toasts/toast_controller.h"
 #include "chrome/browser/ui/toasts/toast_view.h"
 #include "chrome/browser/ui/views/ttc/ttc_voice_plate.h"
 #include "chrome/browser/ui/views/voice/waveform_mode.h"
@@ -31,7 +46,9 @@
 #include "third_party/blink/public/mojom/frame/fullscreen.mojom.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/page_transition_types.h"
+#include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/vector2d.h"
 #include "ui/views/bubble/bubble_border.h"
 #include "ui/views/interaction/element_tracker_views.h"
 #include "ui/views/interaction/interaction_test_util_views.h"
@@ -42,7 +59,6 @@
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/constants/ash_features.h"
 #include "ash/system/privacy/privacy_indicators_controller.h"
-#include "base/test/scoped_feature_list.h"
 #include "ui/message_center/message_center.h"
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
@@ -90,6 +106,22 @@ class SessionViewImplBrowserTest : public TtcInteractiveBrowserTestBase {
   views::View* GetBrowserView(ui::ElementIdentifier id) {
     return views::ElementTrackerViews::GetInstance()->GetFirstMatchingView(
         id, BrowserElements::From(browser())->GetContext());
+  }
+
+  // Tells the session's observers that the get_pointer tool reported `points`,
+  // as the tool does.
+  void ReportPointerLocations(base::span<const gfx::Point> points) {
+    static_cast<SessionControllerImpl&>(session_controller())
+        .NotifyPointerLocationsReported(points);
+  }
+
+  // The marks of the points reported last.
+  const std::vector<std::unique_ptr<views::Widget>>& GetPointerMarks() {
+    auto& controller =
+        static_cast<SessionControllerImpl&>(session_controller());
+    return static_cast<SessionViewImpl&>(controller.session_view())
+        .overlay_controller_for_testing()
+        .pointer_marks_for_testing();
   }
 
   // The plate's window bounds, including its shadow.
@@ -339,6 +371,46 @@ IN_PROC_BROWSER_TEST_F(SessionViewImplBrowserTest, ClosingWindowKeepsUIState) {
   // clang-format on
 }
 
+// Where the get_pointer tool took the user to point is not marked on the page
+// unless that is turned on.
+IN_PROC_BROWSER_TEST_F(SessionViewImplBrowserTest, NoPointerMarksByDefault) {
+  RunTestSequence(StartSession(), WaitForShow(TtcVoicePlate::kViewElementId));
+
+  const gfx::Point points[] = {gfx::Point(30, 18)};
+  ReportPointerLocations(points);
+  EXPECT_TRUE(GetPointerMarks().empty());
+}
+
+class SessionViewImplPointerMarkBrowserTest
+    : public SessionViewImplBrowserTest {
+ public:
+  SessionViewImplPointerMarkBrowserTest() {
+    scoped_feature_list_.InitAndEnableFeatureWithParameters(
+        kTtcGetPointer, {{"show_mark", "true"}});
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(SessionViewImplPointerMarkBrowserTest,
+                       MarksReportedPointerLocations) {
+  RunTestSequence(StartSession(), WaitForShow(TtcVoicePlate::kViewElementId));
+  EXPECT_TRUE(GetPointerMarks().empty());
+
+  const gfx::Point points[] = {gfx::Point(30, 18)};
+  ReportPointerLocations(points);
+
+  ASSERT_EQ(GetPointerMarks().size(), 1u);
+  EXPECT_EQ(GetPointerMarks()[0]->GetWindowBoundsInScreen().CenterPoint(),
+            browser()
+                    ->tab_strip_model()
+                    ->GetActiveWebContents()
+                    ->GetContainerBounds()
+                    .origin() +
+                gfx::Vector2d(30, 18));
+}
+
 IN_PROC_BROWSER_TEST_F(SessionViewImplBrowserTest, ToastShowsOnError) {
   // clang-format off
   RunTestSequence(
@@ -365,6 +437,80 @@ IN_PROC_BROWSER_TEST_F(SessionViewImplBrowserTest, ToastShowsOnSystemMicMuted) {
             /*muted=*/true, /*at_stream_start=*/false);
       }),
       WaitForShow(toasts::ToastView::kToastViewId)
+  );
+  // clang-format on
+}
+
+// Stands in for the platform's output volume monitor, so the test can mute the
+// speaker.
+class SessionViewImplSpeakerVolumeBrowserTest
+    : public SessionViewImplBrowserTest {
+ public:
+  class FakeOutputVolumeMonitor : public OutputVolumeMonitor {
+   public:
+    FakeOutputVolumeMonitor(SessionViewImplSpeakerVolumeBrowserTest& test,
+                            StateChangedCallback callback)
+        : test_(test), callback_(std::move(callback)) {
+      test_->monitor_ = this;
+    }
+    ~FakeOutputVolumeMonitor() override { test_->monitor_ = nullptr; }
+
+    std::optional<OutputVolumeState> GetState() const override {
+      return state_;
+    }
+
+    void SetMuted(bool muted) {
+      state_.muted = muted;
+      callback_.Run(state_);
+    }
+
+   private:
+    const raw_ref<SessionViewImplSpeakerVolumeBrowserTest> test_;
+    OutputVolumeState state_{.muted = false, .level = 0.5f};
+    const StateChangedCallback callback_;
+  };
+
+  SessionViewImplSpeakerVolumeBrowserTest() {
+    feature_list_.InitAndEnableFeature(kTtcSpeakerVolumeWarning);
+  }
+
+ protected:
+  StepBuilder SetSpeakerMuted(bool muted) {
+    return Do([this, muted]() {
+      ASSERT_TRUE(monitor_);
+      monitor_->SetMuted(muted);
+    });
+  }
+
+  std::unique_ptr<OutputVolumeMonitor> CreateMonitor(
+      OutputVolumeMonitor::StateChangedCallback callback) {
+    return std::make_unique<FakeOutputVolumeMonitor>(*this,
+                                                     std::move(callback));
+  }
+
+  base::test::ScopedFeatureList feature_list_;
+  // The session's monitor, while there is a session.
+  raw_ptr<FakeOutputVolumeMonitor> monitor_ = nullptr;
+  OutputVolumeMonitor::ScopedFactoryForTesting factory_{base::BindRepeating(
+      &SessionViewImplSpeakerVolumeBrowserTest::CreateMonitor,
+      base::Unretained(this))};
+};
+
+IN_PROC_BROWSER_TEST_F(SessionViewImplSpeakerVolumeBrowserTest,
+                       ToastShowsOnSpeakerMuted) {
+  // clang-format off
+  RunTestSequence(
+      StartSession(),
+      SetSessionLifecycle(SessionLifecycle::kLive),
+      SetSpeakerMuted(false),
+      EnsureNotPresent(toasts::ToastView::kToastViewId),
+      SetSpeakerMuted(true),
+      WaitForShow(toasts::ToastView::kToastViewId),
+      CheckResult(
+          [this]() {
+            return ToastController::From(browser())->GetCurrentToastId();
+          },
+          std::optional<ToastId>(ToastId::kTtcSpeakerMuted))
   );
   // clang-format on
 }

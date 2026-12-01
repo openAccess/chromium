@@ -111,6 +111,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #else
 #include "chrome/browser/glic/glic_metrics.h"
+#include "chrome/browser/glic/host/glic_drive_picker_manager.h"
 #include "chrome/browser/glic/media/glic_media_integration.h"
 #include "chrome/browser/glic/widget/glic_widget.h"
 #endif
@@ -234,7 +235,7 @@ GlicKeyedService::GlicKeyedService(
 
   metrics_->RecordGlicProfilePreferences();
 
-  if (base::FeatureList::IsEnabled(features::kGlicShareImage)) {
+  if (provider_spec().SupportsFeature(GlicFeature::kShareImage)) {
     share_image_handler_ = std::make_unique<GlicShareImageHandler>(*this);
   }
 
@@ -253,6 +254,10 @@ GlicKeyedService::GlicKeyedService(
   }
 
 #if !BUILDFLAG(IS_ANDROID)
+  if (provider_spec().SupportsFeature(GlicFeature::kDrivePicker)) {
+    drive_picker_manager_ = std::make_unique<GlicDrivePickerManager>(
+        profile_, identity_manager, enabling_.get());
+  }
   GlicMediaIntegration::EnsurePeerConnectionTrackerInitialized(profile_);
 #endif
 
@@ -315,7 +320,8 @@ bool GlicKeyedService::IsNoWebviewEnabled(content::BrowserContext* context) {
   // profiles.
   Profile* profile = Profile::FromBrowserContext(context);
   return profile && profile->IsRegularProfile() &&
-         base::FeatureList::IsEnabled(features::kGlicNoWebview);
+         (base::FeatureList::IsEnabled(features::kGlicNoWebview) ||
+          base::FeatureList::IsEnabled(features::kGlicCic));
 }
 
 bool GlicKeyedService::IsNoWebviewEnabled() const {
@@ -340,6 +346,9 @@ void GlicKeyedService::Shutdown() {
   if (activity_manager_) {
     activity_manager_->Shutdown();
   }
+#if !BUILDFLAG(IS_ANDROID)
+  drive_picker_manager_.reset();
+#endif
   instance_coordinator().Shutdown();
   if (legacy_activity_manager_) {
     legacy_activity_manager_->Shutdown();
@@ -373,14 +382,14 @@ bool GlicKeyedService::WouldToggleUIClose(BrowserWindowInterface* bwi) const {
   return instance_coordinator().WouldToggleClose(ResolveBrowser(profile_, bwi));
 }
 
-base::WeakPtr<GlicInstance> GlicKeyedService::InvokeWithAutoSubmit(
+GlicInvocationHandle GlicKeyedService::InvokeWithAutoSubmit(
     InvokeWithAutoSubmitPasskey auto_submit_passkey,
     GlicInvokeOptions options) {
   return InvokeWithAutoSubmit(auto_submit_passkey, std::move(options),
                               GlicInvokeWithAutoSubmitOptions());
 }
 
-base::WeakPtr<GlicInstance> GlicKeyedService::InvokeWithAutoSubmit(
+GlicInvocationHandle GlicKeyedService::InvokeWithAutoSubmit(
     InvokeWithAutoSubmitPasskey auto_submit_passkey,
     GlicInvokeOptions options,
     GlicInvokeWithAutoSubmitOptions auto_submit_options) {
@@ -390,8 +399,7 @@ base::WeakPtr<GlicInstance> GlicKeyedService::InvokeWithAutoSubmit(
                             std::move(auto_submit_options));
 }
 
-base::WeakPtr<GlicInstance> GlicKeyedService::Invoke(
-    GlicInvokeOptions options) {
+GlicInvocationHandle GlicKeyedService::Invoke(GlicInvokeOptions options) {
   enabling().MaybeRecordRecoveryOnInteraction();
   return static_cast<GlicInstanceCoordinatorImpl&>(instance_coordinator())
       .Invoke(std::move(options));
@@ -400,6 +408,11 @@ base::WeakPtr<GlicInstance> GlicKeyedService::Invoke(
 void GlicKeyedService::CloseAndShutdown(
     content::RenderFrameHost* render_frame_host) {
   instance_coordinator().CloseAndShutdownInstanceWithFrame(render_frame_host);
+}
+
+void GlicKeyedService::CloseAllForLockedFullscreen() {
+  static_cast<GlicInstanceCoordinatorImpl&>(instance_coordinator())
+      .CloseAllForLockedFullscreen();
 }
 
 GlicInstanceCoordinator& GlicKeyedService::instance_coordinator() const {
@@ -521,7 +534,7 @@ base::CallbackListSubscription GlicKeyedService::AddUserInputSubmittedCallback(
 void GlicKeyedService::ShareContextImage(tabs::TabInterface* tab,
                                          content::RenderFrameHost* frame,
                                          const ::GURL& src_url) {
-  CHECK(base::FeatureList::IsEnabled(features::kGlicShareImage));
+  CHECK(provider_spec().SupportsFeature(GlicFeature::kShareImage));
   CHECK(share_image_handler_);
   share_image_handler_->ShareContextImage(tab, frame, src_url);
 }

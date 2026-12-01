@@ -21,7 +21,9 @@
 #include "build/build_config.h"
 #include "pdf/accessibility_structs.h"
 #include "pdf/buildflags.h"
+#include "pdf/pdf_features.h"
 #include "pdf/pdf_rect.h"
+#include "pdf/pdfium/pdfium_api_wrappers.h"
 #include "pdf/pdfium/pdfium_engine.h"
 #include "pdf/pdfium/pdfium_test_base.h"
 #include "pdf/test/test_client.h"
@@ -30,12 +32,15 @@
 #include "printing/units.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/pdfium/public/fpdf_edit.h"
 #include "third_party/pdfium/public/fpdf_formfill.h"
+#include "third_party/pdfium/public/fpdf_transformpage.h"
 #include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/core/SkImageInfo.h"
 #include "third_party/skia/include/core/SkPixmap.h"
 #include "third_party/skia/include/core/SkRefCnt.h"
 #include "ui/accessibility/accessibility_features.h"
+#include "ui/gfx/geometry/point_f.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/size_f.h"
@@ -51,16 +56,16 @@ namespace chrome_pdf {
 
 namespace {
 
-#if BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
 // The maximum image dimension which is processed without downsampling by OCR.
 constexpr uint32_t kMaxImageDimensionForOcr = 2048;
-#endif
 
 void CompareTextRuns(const AccessibilityTextRunInfo& expected_text_run,
                      const AccessibilityTextRunInfo& actual_text_run) {
   EXPECT_EQ(expected_text_run.start_index, actual_text_run.start_index);
   EXPECT_EQ(expected_text_run.len, actual_text_run.len);
-  EXPECT_RECTF_EQ(expected_text_run.bounds, actual_text_run.bounds);
+  // Native platform fonts have sub-point differences without rounding.
+  EXPECT_RECTF_NEAR(expected_text_run.bounds, actual_text_run.bounds,
+                    PDFiumTestBase::UsingTestFonts() ? 0.001f : 1.5f);
   EXPECT_EQ(expected_text_run.direction, actual_text_run.direction);
 
   const AccessibilityTextStyleInfo& expected_style = expected_text_run.style;
@@ -239,7 +244,7 @@ TEST_P(PDFiumPageTest, IsCharInPageBounds) {
   EXPECT_EQ(page.GetCharCount(), 30);
 
   const gfx::RectF page_bounds = page.GetCroppedRect();
-  EXPECT_EQ(page_bounds, gfx::RectF(180.0f, 120.0f));
+  EXPECT_RECTF_NEAR(page_bounds, gfx::RectF(180.0f, 120.0f), 0.001f);
 
   EXPECT_EQ(page.GetCharUnicode(0), static_cast<uint32_t>('H'));
   EXPECT_FALSE(page.IsCharInPageBounds(0, page_bounds));
@@ -839,6 +844,126 @@ INSTANTIATE_TEST_SUITE_P(All,
                          PDFiumPageHeuristicEnhancementsTest,
                          testing::Bool());
 
+// PDFiumTestBase's parameter selects the renderer, which makes no difference
+// here. Reuse it to toggle `kPdfExactPageToPixelTransform` instead.
+class PDFiumPageExactTransformTest : public PDFiumTestBase {
+ public:
+  PDFiumPageExactTransformTest() {
+    scoped_feature_list_.InitWithFeatureState(
+        features::kPdfExactPageToPixelTransform, ExactTransformEnabled());
+  }
+
+ protected:
+  bool ExactTransformEnabled() const { return GetParam(); }
+
+  void ExpectFirstCharBounds(PDFiumPage& page,
+                             const gfx::RectF& unrounded_bounds) {
+    const gfx::RectF actual_bounds = page.GetCharBounds(0);
+    if (!ExactTransformEnabled()) {
+      // The first character doesn't sit on whole points, so rounding moves it.
+      // This also checks that the test PDF exercises the rounding.
+      EXPECT_NE(unrounded_bounds, actual_bounds);
+      return;
+    }
+
+    EXPECT_RECTF_NEAR(unrounded_bounds, actual_bounds, 0.001f);
+  }
+
+  void CheckCharBounds(const base::FilePath::CharType* pdf_name,
+                       const gfx::PointF& crop_top_left_in_points) {
+    TestClient client(/*use_skia_renderer=*/false);
+    std::unique_ptr<PDFiumEngine> engine = InitializeEngine(&client, pdf_name);
+    ASSERT_TRUE(engine);
+
+    PDFiumPage& page = GetPDFiumPage(*engine, 0);
+    ASSERT_GT(page.GetCharCount(), 0);
+    std::optional<PdfRect> char_box =
+        GetTextCharBox(page.GetTextPage(), /*index=*/0);
+    ASSERT_TRUE(char_box.has_value());
+    char_box->Normalize();
+
+    const gfx::RectF unrounded_bounds = gfx::ScaleRect(
+        gfx::RectF(char_box->left() - crop_top_left_in_points.x(),
+                   crop_top_left_in_points.y() - char_box->top(),
+                   char_box->width(), char_box->height()),
+        1.0f / printing::kUnitConversionFactorPixelsToPoints);
+
+    ExpectFirstCharBounds(page, unrounded_bounds);
+    std::optional<AccessibilityTextRunInfo> text_run = page.GetTextRunInfoAt(0);
+    ASSERT_TRUE(text_run.has_value());
+    EXPECT_FLOAT_EQ(page.GetCharBounds(0).x(), text_run->bounds.x());
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+TEST_P(PDFiumPageExactTransformTest, GetCharBounds) {
+  // `weblinks.pdf` has `/MediaBox [0 0 400 200]` and no `/CropBox`.
+  CheckCharBounds(FILE_PATH_LITERAL("weblinks.pdf"),
+                  /*crop_top_left_in_points=*/{0.0f, 200.0f});
+}
+
+TEST_P(PDFiumPageExactTransformTest, GetCharBoundsCropped) {
+  // `hello_world_cropped.pdf` has `/CropBox [55 7 190 97]`.
+  CheckCharBounds(FILE_PATH_LITERAL("hello_world_cropped.pdf"),
+                  /*crop_top_left_in_points=*/{55.0f, 97.0f});
+}
+
+TEST_P(PDFiumPageExactTransformTest, GetCharBoundsRotated) {
+  TestClient client(/*use_skia_renderer=*/false);
+  std::unique_ptr<PDFiumEngine> engine =
+      InitializeEngine(&client, FILE_PATH_LITERAL("weblinks.pdf"));
+  ASSERT_TRUE(engine);
+
+  PDFiumPage& page = GetPDFiumPage(*engine, 0);
+  FPDFPage_SetRotation(page.GetPage(), /*rotate=*/1);
+  ASSERT_GT(page.GetCharCount(), 0);
+  std::optional<PdfRect> char_box =
+      GetTextCharBox(page.GetTextPage(), /*index=*/0);
+  ASSERT_TRUE(char_box.has_value());
+  char_box->Normalize();
+
+  // Rotating `/MediaBox [0 0 400 200]` by 90 degrees clockwise maps PDF
+  // `(left, bottom)` to `(bottom, left)` from the top-left of the rotated page.
+  const gfx::RectF unrounded_bounds =
+      gfx::ScaleRect(gfx::RectF(char_box->bottom(), char_box->left(),
+                                char_box->height(), char_box->width()),
+                     1.0f / printing::kUnitConversionFactorPixelsToPoints);
+
+  ExpectFirstCharBounds(page, unrounded_bounds);
+  std::optional<AccessibilityTextRunInfo> text_run = page.GetTextRunInfoAt(0);
+  ASSERT_TRUE(text_run.has_value());
+  EXPECT_FLOAT_EQ(page.GetCharBounds(0).y(), text_run->bounds.y());
+}
+
+TEST_P(PDFiumPageExactTransformTest, IsCharInPageBoundsNearCropEdge) {
+  TestClient client(/*use_skia_renderer=*/false);
+  std::unique_ptr<PDFiumEngine> engine =
+      InitializeEngine(&client, FILE_PATH_LITERAL("hello_world_cropped.pdf"));
+  ASSERT_TRUE(engine);
+
+  PDFiumPage& page = GetPDFiumPage(*engine, 0);
+  ASSERT_GT(page.GetCharCount(), 0);
+  std::optional<PdfRect> char_box =
+      GetTextCharBox(page.GetTextPage(), /*index=*/0);
+  ASSERT_TRUE(char_box.has_value());
+  char_box->Normalize();
+
+  // Moves the crop box's left edge to 0.4 points left of the first
+  // character's right edge, keeping `/CropBox [55 7 190 97]`'s size. Rounding
+  // to whole points moves the character's right edge onto the page's left
+  // edge, so only the unrounded character overlaps the page.
+  const float crop_left = char_box->right() - 0.4f;
+  FPDFPage_SetCropBox(page.GetPage(), crop_left, /*bottom=*/7.0f,
+                      /*right=*/crop_left + 135.0f, /*top=*/97.0f);
+
+  EXPECT_EQ(ExactTransformEnabled(),
+            page.IsCharInPageBounds(0, page.GetCroppedRect()));
+}
+
+INSTANTIATE_TEST_SUITE_P(All, PDFiumPageExactTransformTest, testing::Bool());
+
 using PDFiumPageImageTest = PDFiumTestBase;
 
 TEST_P(PDFiumPageImageTest, ImagesWithAltText) {
@@ -849,7 +974,7 @@ TEST_P(PDFiumPageImageTest, ImagesWithAltText) {
   ASSERT_EQ(1, engine->GetNumberOfPages());
 
   PDFiumPage& page = GetPDFiumPage(*engine, 0);
-  page.PopulateTextRunTypeAndImageAltText();
+  page.PopulateImageAltText();
   ASSERT_EQ(3u, page.images_.size());
   EXPECT_EQ(gfx::Rect(380, 78, 67, 68), page.images_[0].bounding_rect);
   EXPECT_EQ("Image 1", page.images_[0].alt_text);
@@ -867,7 +992,7 @@ TEST_P(PDFiumPageImageTest, TextAndImagesWithAltText) {
   ASSERT_EQ(1, engine->GetNumberOfPages());
 
   PDFiumPage& page = GetPDFiumPage(*engine, 0);
-  page.PopulateTextRunTypeAndImageAltText();
+  page.PopulateImageAltText();
   ASSERT_EQ(3u, page.images_.size());
   EXPECT_EQ(gfx::Rect(380, 78, 67, 68), page.images_[0].bounding_rect);
   EXPECT_EQ("Image 1", page.images_[0].alt_text);
@@ -879,10 +1004,9 @@ TEST_P(PDFiumPageImageTest, TextAndImagesWithAltText) {
 
 INSTANTIATE_TEST_SUITE_P(All, PDFiumPageImageTest, testing::Bool());
 
-#if BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
-using PDFiumPageImageForOcrTest = PDFiumPageImageTest;
+using PDFiumPageImageBitmapTest = PDFiumPageImageTest;
 
-TEST_P(PDFiumPageImageForOcrTest, LowResolutionImage) {
+TEST_P(PDFiumPageImageBitmapTest, LowResolutionImage) {
   TestClient client(/*use_skia_renderer=*/GetParam());
   std::unique_ptr<PDFiumEngine> engine =
       InitializeEngine(&client, FILE_PATH_LITERAL("text_with_image.pdf"));
@@ -890,18 +1014,18 @@ TEST_P(PDFiumPageImageForOcrTest, LowResolutionImage) {
   ASSERT_EQ(1, engine->GetNumberOfPages());
 
   PDFiumPage& page = GetPDFiumPage(*engine, 0);
-  page.PopulateTextRunTypeAndImageAltText();
+  page.PopulateImageAltText();
   ASSERT_EQ(3u, page.images_.size());
 
   ASSERT_FALSE(page.images_[0].alt_text.empty());
-  SkBitmap image_bitmap = page.GetImageForOcr(page.images_[0].page_object_index,
+  SkBitmap image_bitmap = page.GetImageBitmap(page.images_[0].page_object_index,
                                               kMaxImageDimensionForOcr);
   EXPECT_FALSE(image_bitmap.drawsNothing());
   EXPECT_EQ(image_bitmap.width(), 50);
   EXPECT_EQ(image_bitmap.height(), 50);
 
   ASSERT_TRUE(page.images_[1].alt_text.empty());
-  image_bitmap = page.GetImageForOcr(page.images_[1].page_object_index,
+  image_bitmap = page.GetImageBitmap(page.images_[1].page_object_index,
                                      kMaxImageDimensionForOcr);
   EXPECT_FALSE(image_bitmap.drawsNothing());
   // While the scaled image size is 20x20, `image_data` has the same size as
@@ -910,7 +1034,7 @@ TEST_P(PDFiumPageImageForOcrTest, LowResolutionImage) {
   EXPECT_EQ(image_bitmap.height(), 50);
 }
 
-TEST_P(PDFiumPageImageForOcrTest, HighResolutionImage) {
+TEST_P(PDFiumPageImageBitmapTest, HighResolutionImage) {
   TestClient client(/*use_skia_renderer=*/GetParam());
   std::unique_ptr<PDFiumEngine> engine =
       InitializeEngine(&client, FILE_PATH_LITERAL("big_image.pdf"));
@@ -918,10 +1042,10 @@ TEST_P(PDFiumPageImageForOcrTest, HighResolutionImage) {
   ASSERT_EQ(1, engine->GetNumberOfPages());
 
   PDFiumPage& page = GetPDFiumPage(*engine, 0);
-  page.PopulateTextRunTypeAndImageAltText();
+  page.PopulateImageAltText();
   ASSERT_EQ(1u, page.images_.size());
 
-  SkBitmap image_bitmap = page.GetImageForOcr(page.images_[0].page_object_index,
+  SkBitmap image_bitmap = page.GetImageBitmap(page.images_[0].page_object_index,
                                               kMaxImageDimensionForOcr);
   EXPECT_FALSE(image_bitmap.drawsNothing());
   // While the original image is 5000x5000, the returned image is
@@ -932,7 +1056,7 @@ TEST_P(PDFiumPageImageForOcrTest, HighResolutionImage) {
             static_cast<float>(kMaxImageDimensionForOcr));
 }
 
-TEST_P(PDFiumPageImageForOcrTest, RotatedPage) {
+TEST_P(PDFiumPageImageBitmapTest, RotatedPage) {
   TestClient client(/*use_skia_renderer=*/GetParam());
   std::unique_ptr<PDFiumEngine> engine =
       InitializeEngine(&client, FILE_PATH_LITERAL("rotated_page.pdf"));
@@ -940,10 +1064,10 @@ TEST_P(PDFiumPageImageForOcrTest, RotatedPage) {
   ASSERT_EQ(1, engine->GetNumberOfPages());
 
   PDFiumPage& page = GetPDFiumPage(*engine, 0);
-  page.PopulateTextRunTypeAndImageAltText();
+  page.PopulateImageAltText();
   ASSERT_EQ(1u, page.images_.size());
 
-  SkBitmap image_bitmap = page.GetImageForOcr(page.images_[0].page_object_index,
+  SkBitmap image_bitmap = page.GetImageBitmap(page.images_[0].page_object_index,
                                               kMaxImageDimensionForOcr);
 
   // Page rotation does not affect the images that are sent to OCR.
@@ -951,7 +1075,7 @@ TEST_P(PDFiumPageImageForOcrTest, RotatedPage) {
   EXPECT_EQ(image_bitmap.height(), 25);
 }
 
-TEST_P(PDFiumPageImageForOcrTest, NonImage) {
+TEST_P(PDFiumPageImageBitmapTest, NonImage) {
   TestClient client(/*use_skia_renderer=*/GetParam());
   std::unique_ptr<PDFiumEngine> engine =
       InitializeEngine(&client, FILE_PATH_LITERAL("text_with_image.pdf"));
@@ -959,27 +1083,26 @@ TEST_P(PDFiumPageImageForOcrTest, NonImage) {
   ASSERT_EQ(1, engine->GetNumberOfPages());
 
   PDFiumPage& page = GetPDFiumPage(*engine, 0);
-  page.PopulateTextRunTypeAndImageAltText();
+  page.PopulateImageAltText();
   ASSERT_EQ(3u, page.images_.size());
   ASSERT_EQ(1, page.images_[0].page_object_index);
 
   // Existing non-image object.
-  SkBitmap image_bitmap = page.GetImageForOcr(
-      /*image_index=*/0, kMaxImageDimensionForOcr);
+  SkBitmap image_bitmap = page.GetImageBitmap(
+      /*page_object_index=*/0, kMaxImageDimensionForOcr);
   EXPECT_TRUE(image_bitmap.drawsNothing());
   EXPECT_EQ(image_bitmap.width(), 0);
   EXPECT_EQ(image_bitmap.height(), 0);
 
   // Out of range.
   image_bitmap =
-      page.GetImageForOcr(/*image_index=*/1000, kMaxImageDimensionForOcr);
+      page.GetImageBitmap(/*page_object_index=*/1000, kMaxImageDimensionForOcr);
   EXPECT_TRUE(image_bitmap.drawsNothing());
   EXPECT_EQ(image_bitmap.width(), 0);
   EXPECT_EQ(image_bitmap.height(), 0);
 }
 
-INSTANTIATE_TEST_SUITE_P(All, PDFiumPageImageForOcrTest, testing::Bool());
-#endif  // BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
+INSTANTIATE_TEST_SUITE_P(All, PDFiumPageImageBitmapTest, testing::Bool());
 
 class PDFiumPageTextTest : public PDFiumTestBase {
  protected:
@@ -1123,12 +1246,22 @@ TEST_P(PDFiumPageTextTest, GetTextRunInfoAt) {
   });
 
   if (UsingTestFonts()) {
+    expected_text_runs[0].bounds =
+        gfx::RectF(26.9707f, 189.072f, 38.368f, 13.168f);
+    expected_text_runs[1].bounds =
+        gfx::RectF(70.3627f, 189.072f, 108.704f, 14.4f);
+    expected_text_runs[2].bounds =
+        gfx::RectF(181.195f, 189.072f, 117.12f, 14.4f);
+    expected_text_runs[3].bounds =
+        gfx::RectF(27.6907f, 117.611f, 89.6f, 20.2667f);
     expected_text_runs[4].bounds =
-        gfx::RectF(126.66666f, 117.33334f, 137.33334f, 21.33334f);
+        gfx::RectF(126.485f, 117.611f, 137.173f, 20.3947f);
     expected_text_runs[5].bounds =
-        gfx::RectF(266.66666f, 118.66666f, 170.66666f, 20.0f);
+        gfx::RectF(266.944f, 118.016f, 169.771f, 19.9893f);
+    expected_text_runs[6].bounds =
+        gfx::RectF(28.2453f, 64.6827f, 39.232f, 19.8613f);
     expected_text_runs[7].bounds =
-        gfx::RectF(77.333336f, 64.0f, 160.0f, 21.33333f);
+        gfx::RectF(76.672f, 64.2773f, 160.896f, 20.3947f);
   }
 
   // Test negative char index returns nullopt
@@ -1198,10 +1331,16 @@ TEST_P(PDFiumPageTextTest, HighlightTextRunInfo) {
         AccessibilityTextDirection::kLeftToRight, kExpectedStyle}});
 
   if (UsingTestFonts()) {
+    expected_text_runs[0].bounds =
+        gfx::RectF(1.64267f, 198.016f, 46.208f, 15.616f);
+    expected_text_runs[1].bounds =
+        gfx::RectF(50.4533f, 198.016f, 48.2773f, 18.432f);
     expected_text_runs[2].bounds =
-        gfx::RectF(106.66666f, 198.66667f, 73.333336f, 19.999985f);
+        gfx::RectF(106.901f, 198.016f, 73.28f, 19.9893f);
+    expected_text_runs[3].bounds =
+        gfx::RectF(181.397f, 202.176f, 16.3627f, 15.7013f);
     expected_text_runs[4].bounds =
-        gfx::RectF(198.66667f, 201.33333f, 21.333328f, 12.000015f);
+        gfx::RectF(198.741f, 201.856f, 21.5467f, 11.776f);
   }
 
   PDFiumPage& page = GetPDFiumPage(*engine, 0);
@@ -1256,13 +1395,17 @@ TEST_P(PDFiumPageTextTest, GetTextRunInfoAtWithHeuristicEnhancements) {
   // is 10.0.
   // - With heuristic enhancements disabled, the nominal font size is 1.0. Since
   //   this is <= 1.0, it triggers the fallback to the estimated character box
-  //   size, yielding ~10.667 with test fonts on Linux/ChromeOS and 12.0 with
+  //   size, yielding ~11.056 with test fonts on Linux/ChromeOS and ~12.0 with
   //   native fonts on Mac/Windows.
   // - With heuristic enhancements enabled, the font size is scaled by 10.0 to
   //   equal 10.0. Since this is > 1.0, it bypasses the fallback on all
   //   platforms.
-  float expected_font_size_disabled = UsingTestFonts() ? 10.667f : 12.0f;
-  EXPECT_NEAR(font_size_disabled, expected_font_size_disabled, 0.001f);
+  if (UsingTestFonts()) {
+    EXPECT_NEAR(font_size_disabled, 11.056f, 0.001f);
+  } else {
+    EXPECT_GT(font_size_disabled, 10.5f);
+    EXPECT_NEAR(font_size_disabled, 12.0f, 1.5f);
+  }
   EXPECT_NEAR(font_size_enabled, 10.0f, 0.001f);
   EXPECT_EQ(direction_disabled, AccessibilityTextDirection::kTopToBottom);
   EXPECT_EQ(direction_enabled, AccessibilityTextDirection::kLeftToRight);

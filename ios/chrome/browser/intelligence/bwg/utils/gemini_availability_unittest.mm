@@ -59,19 +59,16 @@ class GeminiAvailabilityTest : public PlatformTest {
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(
         IdentityManagerFactory::GetInstance(),
-        base::BindRepeating(&IdentityTestEnvironmentBrowserStateAdaptor::
-                                BuildIdentityManagerForTests));
+        base::BindOnce(&IdentityTestEnvironmentBrowserStateAdaptor::
+                           BuildIdentityManagerForTests));
     builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
-                              base::BindRepeating(&CreateTestSyncService));
+                              base::BindOnce(&CreateTestSyncService));
     builder.AddTestingFactory(
         AuthenticationServiceFactory::GetInstance(),
         AuthenticationServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(
         GeminiServiceFactory::GetInstance(),
-        base::BindRepeating(
-            [](ProfileIOS* profile) -> std::unique_ptr<KeyedService> {
-              return std::make_unique<FakeGeminiService>();
-            }));
+        base::BindOnce(&std::make_unique<FakeGeminiService>));
     profile_ = profile_manager_.AddProfileWithBuilder(std::move(builder));
     fake_gemini_service_ = static_cast<FakeGeminiService*>(
         GeminiServiceFactory::GetForProfile(profile_));
@@ -489,13 +486,12 @@ TEST_F(GeminiAvailabilityTest, TestBarWorkspacePolicyRestrictedOffline) {
   EXPECT_TRUE(app_bar_result.enabled);
 }
 
-// Tests that bar surfaces are disabled when enterprise policy disables GenAi
-// or Gemini.
+// Tests that bar surfaces are disabled when enterprise policy disables Gemini.
 TEST_F(GeminiAvailabilityTest, TestBarDisabledByPolicy) {
   fake_gemini_service_->SetIsEligible(true);
   profile_->GetPrefs()->SetInteger(
-      prefs::kGenAiEnabledByPolicy,
-      static_cast<int>(gemini::GenAiDefaultSettingsPolicy::kNotAllowed));
+      prefs::kGeminiEnabledByPolicy,
+      static_cast<int>(gemini::SettingsPolicy::kNotAllowed));
 
   GeminiAvailabilityResult toolbar_result =
       IsGeminiAvailable(EntryPoint::Toolbar, profile_, &web_state_);

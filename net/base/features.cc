@@ -224,11 +224,7 @@ BASE_FEATURE_PARAM(bool,
                    &kRendererAccessibleHttpCache,
                    true);
 
-const base::FeatureParam<int> kAlternativePortForGloballyReachableCheck{
-    &kUseAlternativePortForGloballyReachableCheck,
-    "AlternativePortForGloballyReachableCheck", 443};
-
-BASE_FEATURE(kUseAlternativePortForGloballyReachableCheck,
+BASE_FEATURE(kAllowUserAgentHeaderFromScript,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kEnableIPv6ReachabilityOverride,
@@ -273,9 +269,6 @@ BASE_FEATURE(kPartitionConnectionsByNetworkIsolationKey,
 
 BASE_FEATURE(kSplitHostCacheByNetworkAnonymizationKey,
              base::FEATURE_ENABLED_BY_DEFAULT);
-
-BASE_FEATURE(kSearchEnginePreconnectInterval,
-             base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kSearchEnginePreconnect2, base::FEATURE_ENABLED_BY_DEFAULT);
 
@@ -370,23 +363,6 @@ BASE_FEATURE(kShortLaxAllowUnsafeThreshold, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kSameSiteDefaultChecksMethodRigorously,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kTimeoutTcpConnectAttempt, base::FEATURE_DISABLED_BY_DEFAULT);
-
-extern const base::FeatureParam<double> kTimeoutTcpConnectAttemptRTTMultiplier(
-    &kTimeoutTcpConnectAttempt,
-    "TimeoutTcpConnectAttemptRTTMultiplier",
-    5.0);
-
-extern const base::FeatureParam<base::TimeDelta> kTimeoutTcpConnectAttemptMin(
-    &kTimeoutTcpConnectAttempt,
-    "TimeoutTcpConnectAttemptMin",
-    base::Seconds(8));
-
-extern const base::FeatureParam<base::TimeDelta> kTimeoutTcpConnectAttemptMax(
-    &kTimeoutTcpConnectAttempt,
-    "TimeoutTcpConnectAttemptMax",
-    base::Seconds(30));
-
 BASE_FEATURE(kCookieSameSiteConsidersRedirectChain,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -420,6 +396,8 @@ BASE_FEATURE_PARAM(int,
 BASE_FEATURE(kTcpPortReuseMetricsWin, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kTcpSocketIoCompletionPortWin, base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kSerializeSspiCalls, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kDeferConnectionTypeAtStartup, base::FEATURE_DISABLED_BY_DEFAULT);
 #endif
@@ -461,6 +439,10 @@ BASE_FEATURE_PARAM(bool,
                    true);
 BASE_FEATURE_PARAM(bool,
                    kAsyncDnsQuicJobKeepHostResolverJobAliveForCache,
+                   &kAsyncDnsQuicJob,
+                   true);
+BASE_FEATURE_PARAM(bool,
+                   kAsyncDnsQuicJobAbortOnNetworkChange,
                    &kAsyncDnsQuicJob,
                    true);
 
@@ -538,8 +520,6 @@ BASE_FEATURE(kForceThirdPartyCookieBlocking,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kEnableEarlyHintsOnHttp11, base::FEATURE_DISABLED_BY_DEFAULT);
-
-BASE_FEATURE(kEnableWebTransportDraft07, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kWebTransportFineGrainedThrottling,
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -629,6 +609,9 @@ BASE_FEATURE(kDeviceBoundSessionsIncludeAudienceClaim,
 
 BASE_FEATURE(kDeviceBoundSessionsDrainDeferredOnAllCanceled,
              base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kDeviceBoundSessionsConcurrentKeyRestore,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kSpdySessionForProxyAdditionalChecks,
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -856,10 +839,6 @@ BASE_FEATURE(kRestrictAbusePorts, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kRestrictAbusePortsOnLocalhost, base::FEATURE_ENABLED_BY_DEFAULT);
 
-BASE_FEATURE(kTLSTrustAnchorIDs, base::FEATURE_ENABLED_BY_DEFAULT);
-
-BASE_FEATURE(kNonMtcTrustAnchorIDs, base::FEATURE_ENABLED_BY_DEFAULT);
-
 BASE_FEATURE(kVerifyMTCs, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kTcpSocketPoolLimitRandomization,
@@ -885,6 +864,8 @@ BASE_FEATURE_PARAM(double,
 
 BASE_FEATURE(kNetTaskScheduler, base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kNetTaskSchedulerHostResolver, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kNetTaskSchedulerSimpleDiskCache,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE_PARAM(bool,
                    kNetTaskSchedulerHttpProxyConnectJob,
@@ -1274,5 +1255,22 @@ BASE_FEATURE(kRustBrotliInNet, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kRestrictProxyPorts, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kRejectHttp09FromHttpProxy, base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kValidateNegotiateTargetPrincipalHost,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kValidateNegotiateCnameAllowlist,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kAssumeQuicBrokenUntilVerifiedOnCurrentNetwork,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kAllowInvalidCertificateSerialNumbers,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kQuicDefaultPragueCubic, base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kBlockCredentialsInPacFileFetcher,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 }  // namespace net::features

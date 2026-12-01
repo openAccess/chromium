@@ -83,6 +83,7 @@
 #include "third_party/blink/public/web/web_input_method_controller.h"
 #include "third_party/blink/public/web/web_local_frame.h"
 #include "third_party/blink/public/web/web_local_frame_client.h"
+#include "third_party/blink/public/web/web_local_frame_observer.h"
 #include "third_party/blink/public/web/web_non_composited_widget_client.h"
 #include "third_party/blink/public/web/web_print_params.h"
 #include "third_party/blink/public/web/web_script_source.h"
@@ -161,6 +162,7 @@
 #include "third_party/blink/renderer/core/timing/event_timing.h"
 #include "third_party/blink/renderer/core/timing/window_performance.h"
 #include "third_party/blink/renderer/platform/cursors.h"
+#include "third_party/blink/renderer/platform/fonts/font_cache.h"
 #include "third_party/blink/renderer/platform/graphics/color.h"
 #include "third_party/blink/renderer/platform/graphics/graphics_context.h"
 #include "third_party/blink/renderer/platform/graphics/paint/paint_record_builder.h"
@@ -662,6 +664,7 @@ TEST_F(WebViewTest, SetBaseBackgroundColorWithColorScheme) {
       {.color_provider = web_view->GetPage()->GetColorProviderForPainting(
            color_scheme, /*in_forced_colors=*/true),
        .color_scheme = color_scheme,
+       .in_forced_colors = true,
        .can_expose_system_accent_color =
            document->IsInWebAppScope() && document->IsInitialProfile()});
   EXPECT_EQ(system_background_color, frame_view->BaseBackgroundColor());
@@ -4104,12 +4107,14 @@ TEST_F(WebViewTest, FullscreenRemovalTiming) {
   EXPECT_FALSE(element->IsInTopLayer());
 }
 
-class PrintWebFrameClient : public frame_test_helpers::TestWebFrameClient {
+class PrintWebLocalFrameObserver : public WebLocalFrameObserver {
  public:
-  PrintWebFrameClient() = default;
+  explicit PrintWebLocalFrameObserver(WebLocalFrame* frame)
+      : WebLocalFrameObserver(frame) {}
 
-  // WebLocalFrameClient overrides:
-  void ScriptedPrint() override { print_called_ = true; }
+  // WebLocalFrameObserver overrides:
+  void OnFrameDetached() override {}
+  void ScriptedPrint(bool user_initiated) override { print_called_ = true; }
 
   bool PrintCalled() const { return print_called_; }
 
@@ -4118,15 +4123,16 @@ class PrintWebFrameClient : public frame_test_helpers::TestWebFrameClient {
 };
 
 TEST_F(WebViewTest, PrintWithXHRInFlight) {
-  PrintWebFrameClient client;
   RegisterMockedHttpURLLoad("print_with_xhr_inflight.html");
-  WebViewImpl* web_view_impl = web_view_helper_.InitializeAndLoad(
-      base_url_ + "print_with_xhr_inflight.html", &client, nullptr);
+  WebViewImpl* web_view_impl = web_view_helper_.Initialize();
+  PrintWebLocalFrameObserver observer(web_view_impl->MainFrameImpl());
+  frame_test_helpers::LoadFrame(web_view_impl->MainFrameImpl(),
+                                base_url_ + "print_with_xhr_inflight.html");
 
   ASSERT_TRUE(To<LocalFrame>(web_view_impl->GetPage()->MainFrame())
                   ->GetDocument()
                   ->LoadEventFinished());
-  EXPECT_TRUE(client.PrintCalled());
+  EXPECT_TRUE(observer.PrintCalled());
   web_view_helper_.Reset();
 }
 
@@ -7623,6 +7629,10 @@ TEST_F(WebViewTest, ApplyWebPreferencesSkipsPrewarmingEmptyFontFamilies) {
   empty_font_prefs.fantasy_font_family_map.clear();
   empty_font_prefs.math_font_family_map.clear();
 
+#if BUILDFLAG(IS_ANDROID)
+  EXPECT_EQ(FontCache::GetFontPrewarmer(), nullptr);
+#endif
+
   {
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID)
     test::ScopedTestFontPrewarmer prewarmer;
@@ -8050,6 +8060,7 @@ TEST_F(WebViewTest, DetachPluginInLayout) {
       return new ScriptInDestroyPlugin(Frame(), params, &plugin_destroyed_);
     }
 
+    // frame_test_helpers::TestWebFrameClient overrides:
     void DidAddMessageToConsole(const WebConsoleMessage& message,
                                 const WebString& source_name,
                                 unsigned source_line,
@@ -8278,7 +8289,7 @@ class MockClockAdvancingWebFrameClient
       base::TimeDelta event_handling_delay)
       : task_environment_(task_environment),
         event_handling_delay_(event_handling_delay) {}
-  // WebLocalFrameClient overrides:
+  // frame_test_helpers::TestWebFrameClient overrides:
   void DidAddMessageToConsole(const WebConsoleMessage& message,
                               const WebString& source_name,
                               unsigned source_line,
@@ -8631,8 +8642,8 @@ TEST_F(WebViewTest, PopupConstrainedByLineOfDeathAndWorkArea) {
     html.Append("<option>Option</option>");
   }
   html.Append("</select>");
-  frame_test_helpers::LoadHTMLString(web_view->MainFrameImpl(),
-                                     html.ToString().Utf8(), base_url);
+  frame_test_helpers::LoadHTMLString(web_view->MainFrameImpl(), html.Utf8(),
+                                     base_url);
 
   // Set up an 800x600 screen with a 40px taskbar at the bottom (work area
   // height 560) and position the main frame widget near the bottom of the
@@ -8695,8 +8706,8 @@ TEST_F(WebViewTest, PopupBrowserConstrainedResize) {
                        : "<option>Long option text</option>");
   }
   html.Append("</select>");
-  frame_test_helpers::LoadHTMLString(web_view->MainFrameImpl(),
-                                     html.ToString().Utf8(), base_url);
+  frame_test_helpers::LoadHTMLString(web_view->MainFrameImpl(), html.Utf8(),
+                                     base_url);
 
   blink::VisualProperties visual_properties;
   visual_properties.screen_infos = display::ScreenInfos(display::ScreenInfo());

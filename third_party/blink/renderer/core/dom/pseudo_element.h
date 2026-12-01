@@ -63,6 +63,7 @@ class CORE_EXPORT PseudoElement : public Element {
   bool CanGeneratePseudoElement(PseudoId) const override;
   static bool CanGeneratePseudoElement(PseudoId parent_pseudo_id,
                                        PseudoId pseudo_id);
+  CascadeFilter GetCascadeFilter() const override;
 
   // Returns true if the PseudoElement can generates child boxes based on the
   // CSS content property.
@@ -138,7 +139,7 @@ class CORE_EXPORT PseudoElement : public Element {
   void SetIsGeneratedName(bool generated) { is_generated_name_ = generated; }
 
  private:
-  class AttachLayoutTreeScope {
+  class [[nodiscard]] AttachLayoutTreeScope {
     STACK_ALLOCATED();
 
    public:

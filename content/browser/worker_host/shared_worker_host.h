@@ -11,11 +11,13 @@
 #include <string>
 #include <vector>
 
+#include "base/containers/flat_set.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/supports_user_data.h"
 #include "base/unguessable_token.h"
+#include "build/build_config.h"
 #include "content/browser/back_forward_cache/back_forward_cache_metrics.h"
 #include "content/browser/browser_interface_broker_impl.h"
 #include "content/browser/buckets/bucket_context.h"
@@ -27,6 +29,7 @@
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_process_host_observer.h"
 #include "content/public/browser/shared_worker_instance.h"
+#include "content/public/browser/weak_document_ptr.h"
 #include "media/mojo/mojom/video_decode_perf_history.mojom.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
@@ -60,11 +63,16 @@
 #include "third_party/blink/public/mojom/worker/shared_worker_factory.mojom.h"
 #include "third_party/blink/public/mojom/worker/shared_worker_host.mojom.h"
 #include "third_party/blink/public/mojom/worker/worker_main_script_load_params.mojom.h"
+#include "url/origin.h"
 
 #if BUILDFLAG(ENABLE_COMPUTE_PRESSURE)
 #include "content/browser/compute_pressure/pressure_service_for_shared_worker.h"
 #include "third_party/blink/public/mojom/compute_pressure/web_pressure_manager.mojom.h"
 #endif  // BUILDFLAG(ENABLE_COMPUTE_PRESSURE)
+
+#if BUILDFLAG(IS_CHROMEOS)
+#include "base/timer/timer.h"
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 class GURL;
 
@@ -102,7 +110,9 @@ class CONTENT_EXPORT SharedWorkerHost
       std::vector<network::mojom::ContentSecurityPolicyPtr>
           content_security_policies,
       scoped_refptr<PolicyContainerHost> creator_policy_container_host,
-      net::StorageAccessApiStatus storage_access_api_status);
+      net::StorageAccessApiStatus storage_access_api_status,
+      base::flat_set<url::Origin> creator_cos_scope_ceiling = {},
+      WeakDocumentPtr creator_document = {});
 
   SharedWorkerHost(const SharedWorkerHost&) = delete;
   SharedWorkerHost& operator=(const SharedWorkerHost&) = delete;
@@ -288,6 +298,11 @@ class CONTENT_EXPORT SharedWorkerHost
 
   bool IsFeatureEnabled(network::mojom::PermissionsPolicyFeature feature) const;
 
+  const base::flat_set<url::Origin>& creator_cos_scope_ceiling() const {
+    return creator_cos_scope_ceiling_;
+  }
+  WeakDocumentPtr creator_document() const { return creator_document_; }
+
   void ReportNoBinderForInterface(const std::string& error);
 
   void CreateCodeCacheHost(
@@ -374,6 +389,12 @@ class CONTENT_EXPORT SharedWorkerHost
 
   StoragePartitionImpl* GetStoragePartitionImpl();
 
+#if BUILDFLAG(IS_CHROMEOS)
+  // TODO(crbug.com/589433673): Remove this temporary diagnostic callback once
+  // SharedWorker startup stalls are resolved.
+  void OnStartupWatchdogExpired();
+#endif  // BUILDFLAG(IS_CHROMEOS)
+
   mojo::Receiver<blink::mojom::SharedWorkerHost> receiver_{this};
 
   // |service_| owns |this|.
@@ -423,6 +444,10 @@ class CONTENT_EXPORT SharedWorkerHost
       this};
   mojo::Receiver<blink::mojom::BrowserInterfaceBroker> broker_receiver_{
       &broker_};
+  // Held until `SetPermissionsPolicyHeader()` initializes `permissions_policy_`
+  // when `kPermissionsPolicyForSharedWorkers` is enabled.
+  mojo::PendingReceiver<blink::mojom::BrowserInterfaceBroker>
+      pending_broker_receiver_;
 
   std::unique_ptr<ServiceWorkerMainResourceHandle> service_worker_handle_;
 
@@ -445,6 +470,14 @@ class CONTENT_EXPORT SharedWorkerHost
   // Set at construction time and should not change afterwards. Never null.
   const scoped_refptr<PolicyContainerHost> creator_policy_container_host_;
 
+  // The Cross-Origin-Storage-Allow-Origin ceiling for the worker's creator
+  // document (WICG § 7). Fixed at creation time.
+  const base::flat_set<url::Origin> creator_cos_scope_ceiling_;
+
+  // Weak handle to the document that created this worker (for DevTools console
+  // warning reporting).
+  const WeakDocumentPtr creator_document_;
+
   // The worker's own client security state, applied to subresource fetches.
   // This is nullptr until it is computed in `DidStartScriptLoad()`.
   network::mojom::ClientSecurityStatePtr worker_client_security_state_;
@@ -461,6 +494,15 @@ class CONTENT_EXPORT SharedWorkerHost
   const net::StorageAccessApiStatus storage_access_api_status_;
 
   std::unique_ptr<network::PermissionsPolicy> permissions_policy_;
+
+#if BUILDFLAG(IS_CHROMEOS)
+  // TODO(crbug.com/589433673): Remove this temporary diagnostic state once the
+  // root cause of SharedWorker startup stalls is fixed.
+  bool rph_ready_at_ctor_ = false;
+  bool rph_ready_at_start_ = false;
+  bool ready_for_inspection_ = false;
+  base::OneShotTimer startup_watchdog_timer_;
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
   base::WeakPtrFactory<SharedWorkerHost> weak_factory_{this};
 };

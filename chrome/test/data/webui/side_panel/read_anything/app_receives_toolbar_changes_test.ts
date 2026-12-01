@@ -14,7 +14,7 @@ import {assertFontsEqual, createAndSetVoices, createSpeechSynthesisVoice, emitEv
 import type {TestAudioBrowserProxy} from './test_audio_browser_proxy.js';
 import type {TestContentBrowserProxy} from './test_content_browser_proxy.js';
 import type {TestMetricsBrowserProxy} from './test_metrics_browser_proxy.js';
-import type {TestReadAloudModelBrowserProxy} from './test_read_aloud_browser_proxy.js';
+import type {TestReadAloudModel} from './test_read_aloud_model.js';
 import type {TestSpeechBrowserProxy} from './test_speech_browser_proxy.js';
 import type {TestVisualBrowserProxy} from './test_visual_browser_proxy.js';
 
@@ -26,7 +26,7 @@ suite('AppReceivesToolbarChanges', () => {
   let lineFocusController: LineFocusController;
   let metrics: TestMetricsBrowserProxy;
   let notificationManager: VoiceNotificationManager;
-  let readAloudModel: TestReadAloudModelBrowserProxy;
+  let readAloudModel: TestReadAloudModel;
   let speech: TestSpeechBrowserProxy;
   let speechController: SpeechController;
   let visualBrowserProxy: TestVisualBrowserProxy;
@@ -792,6 +792,24 @@ suite('AppReceivesToolbarChanges', () => {
     assertEquals(
         audioBrowserProxy.wordHighlighting, toolbar.highlightGranularity);
   });
+
+  test(
+      'restoreSettingsFromPrefs updates line focus without propagating change',
+      async () => {
+        visualBrowserProxy.reset();
+        visualBrowserProxy.lineFocusOn = true;
+        visualBrowserProxy.lineFocusLastNonDisabledValue =
+            visualBrowserProxy.lineFocusCursorLine;
+
+        visualBrowserProxy.restoreSettingsFromPrefs.callListeners();
+        await microtasksFinished();
+
+        const toolbar = app.$.toolbar;
+        assertTrue(toolbar.lineFocusEnabled);
+        assertEquals(LineFocusStyle.UNDERLINE, toolbar.lineFocusStyle);
+        assertEquals(LineFocusMovement.CURSOR, toolbar.lineFocusMovement);
+        assertEquals(0, visualBrowserProxy.getCallCount('onLineFocusChanged'));
+      });
 
   suite('on links toggle', () => {
     const linkId = 44;

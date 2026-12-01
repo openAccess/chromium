@@ -75,7 +75,6 @@ import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DisableLeakChecks;
-import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
@@ -121,7 +120,6 @@ import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ntp.IncognitoNewTabPageStation;
-import org.chromium.chrome.test.transit.page.BasePageStation;
 import org.chromium.chrome.test.transit.page.CctPageStation;
 import org.chromium.chrome.test.transit.page.CtaPageStation;
 import org.chromium.chrome.test.transit.page.WebPageStation;
@@ -740,13 +738,7 @@ public class UrlOverridingTest {
             ChromeTabUtils.waitForInteractable(latestTabHolder.value);
         }
 
-        // When an intercepted initial navigation in a new tab launches an external intent,
-        // handleShouldCloseTab() can destroy the new tab before an async HTTP throttle check
-        // reaches WillProcessResponse() to notify onPageLoadFailed (crbug.com/446837985).
-        boolean expectFailCallback =
-                params.shouldFailNavigation
-                        && !(params.createsNewTab && params.shouldLaunchExternalIntent);
-        if (expectFailCallback) {
+        if (params.shouldFailNavigation) {
             failCallback.waitForCallback("Navigation didn't fail.", 0, 1, 20, TimeUnit.SECONDS);
         }
 
@@ -811,11 +803,7 @@ public class UrlOverridingTest {
                     Criteria.checkThat(
                             finishCallback.getCallCount(), Matchers.is(finalFinishTarget));
                 });
-        if (expectFailCallback) {
-            Assert.assertEquals(1, failCallback.getCallCount());
-        } else if (!params.shouldFailNavigation) {
-            Assert.assertEquals(0, failCallback.getCallCount());
-        }
+        Assert.assertEquals(params.shouldFailNavigation ? 1 : 0, failCallback.getCallCount());
 
         return lastResultValue.get();
     }
@@ -982,7 +970,6 @@ public class UrlOverridingTest {
 
     @Test
     @SmallTest
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/481445778
     public void testNavigationFromXHRCallback() throws Exception {
         WebPageStation ctaPage = mTabbedActivityTestRule.startOnBlankPage();
         loadUrlAndWaitForIntentUrl(
@@ -1005,7 +992,6 @@ public class UrlOverridingTest {
 
     @Test
     @SmallTest
-    @DisabledTest(message = "crbug.com/543459084")
     public void testNavigationFromXHRCallbackAndShortTimeout() throws Exception {
         WebPageStation ctaPage = mTabbedActivityTestRule.startOnBlankPage();
         loadUrlAndWaitForIntentUrl(
@@ -1068,7 +1054,6 @@ public class UrlOverridingTest {
 
     @Test
     @SmallTest
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/481445778
     public void testNavigationWithFallbackURL() throws Exception {
         WebPageStation ctaPage = mTabbedActivityTestRule.startOnBlankPage();
         String fallbackUrl = mTestServer.getURL(FALLBACK_LANDING_PATH);
@@ -1375,7 +1360,6 @@ public class UrlOverridingTest {
 
     @Test
     @LargeTest
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/481445778
     public void testIntentURIWithEmptySchemeDoesNothing() throws Exception {
         WebPageStation ctaPage = mTabbedActivityTestRule.startOnBlankPage();
         String targetUrl =
@@ -1695,7 +1679,7 @@ public class UrlOverridingTest {
         final RedirectHandler spyHandler =
                 Mockito.spy(
                         ThreadUtils.runOnUiThreadBlocking(
-                                () -> RedirectHandlerTabHelper.getHandlerFor(tab)));
+                                () -> RedirectHandlerTabHelper.getOrCreateHandlerFor(tab)));
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -1704,7 +1688,7 @@ public class UrlOverridingTest {
                 });
 
         // Click link to go to second page and wait for its load to settle before navigating back.
-        TouchCommon.singleClickView(tab.getView());
+        DOMUtils.clickNode(tab.getWebContents(), "link");
         finishCallback.waitForCallback(0);
         pageLoadCallback.waitForCallback(0);
 
@@ -1901,7 +1885,6 @@ public class UrlOverridingTest {
 
     @Test
     @LargeTest
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/481445778
     public void testExternalNavigationMessage() throws Exception {
         WebPageStation ctaPage = mTabbedActivityTestRule.startOnBlankPage();
 
@@ -2235,7 +2218,8 @@ public class UrlOverridingTest {
                             WindowOpenDisposition.NEW_FOREGROUND_TAB,
                             true,
                             true,
-                            false);
+                            false,
+                            /* additionalNavigationParams= */ null);
                 });
 
         assertMessagePresent();
@@ -2873,7 +2857,7 @@ public class UrlOverridingTest {
         launchTwa("com.foo.bar", url);
         ChromeActivity activity = mCustomTabActivityRule.getActivity();
         Tab tab = activity.getActivityTab();
-        BasePageStation.waitForPage(tab, url, CctPageStation.newBuilder());
+        CctPageStation.newBuilder().withExpectedUrlSubstring(url).shownIn(tab).await();
 
         Assert.assertTrue(tab.isTabInPWA());
         Assert.assertFalse(tab.getWebContents().hasOpener());

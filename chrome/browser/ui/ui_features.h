@@ -8,6 +8,8 @@
 #ifndef CHROME_BROWSER_UI_UI_FEATURES_H_
 #define CHROME_BROWSER_UI_UI_FEATURES_H_
 
+#include <stddef.h>
+
 #include "base/feature_list.h"
 #include "base/metrics/field_trial_params.h"
 #include "build/build_config.h"
@@ -73,7 +75,6 @@ BASE_DECLARE_FEATURE_PARAM(bool, kToolbarGlowUpBookmarkEnabled);
 BASE_DECLARE_FEATURE(kMenuSimplification);
 BASE_DECLARE_FEATURE_PARAM(bool,
                            kMenuSimplificationGlicSearchAboveSaveAndPrint);
-BASE_DECLARE_FEATURE(kTabGroupColorRefresh);
 BASE_DECLARE_FEATURE(kWebuiRefresh2026);
 BASE_DECLARE_FEATURE(kAppMenuGlowUp);
 // Enables the redesigned Settings 2026 refresh features and search UX.
@@ -97,7 +98,6 @@ bool IsToolbarGlowUpReloadEnabled();
 bool IsToolbarGlowUpBackForwardEnabled();
 bool IsToolbarGlowUpBookmarkEnabled();
 bool IsMenuSimplificationEnabled();
-bool IsTabGroupColorRefreshEnabled();
 bool IsWebuiRefresh2026Enabled();
 bool IsSettingsRefresh2026Enabled();
 bool IsSettingsSearch2026Enabled();
@@ -229,19 +229,7 @@ BASE_DECLARE_FEATURE(kOmniboxEverywhereVirtualFocusNavigation);
 BASE_DECLARE_FEATURE(kOmniboxPopupDesktopWidget);
 BASE_DECLARE_FEATURE(kWebuiBrowserVirtualFocusNavigation);
 
-BASE_DECLARE_FEATURE_PARAM(base::TimeDelta, kShowDropTargetForTabDelay);
-
-// Overrides the `kSplitViewTabDraggingUpdates` feature flag if set.
-// The drop target is only shown if the mouse hasn't moved a certain distance
-// over a period of time. The timer and distance used scales linearly with the
-// size of the drop target.
-BASE_DECLARE_FEATURE(kSplitViewDragAndDropVelocity);
-BASE_DECLARE_FEATURE_PARAM(base::TimeDelta, kSplitViewDragAndDropMinDelay);
-BASE_DECLARE_FEATURE_PARAM(base::TimeDelta, kSplitViewDragAndDropMaxDelay);
-BASE_DECLARE_FEATURE_PARAM(int, kSplitViewDragAndDropMinDistanceThreshold);
-BASE_DECLARE_FEATURE_PARAM(int, kSplitViewDragAndDropMaxDistanceThreshold);
-
-BASE_DECLARE_FEATURE(kTabDuplicateMetrics);
+BASE_DECLARE_FEATURE(kTabCopyLinks);
 
 BASE_DECLARE_FEATURE(kCollapseTabGroupDuringDrag);
 
@@ -421,6 +409,7 @@ BASE_DECLARE_FEATURE(kTabGroupsFocusing);
 BASE_DECLARE_FEATURE_PARAM(bool, kTabGroupsFocusFreezing);
 BASE_DECLARE_FEATURE_PARAM(int, kTabGroupsFocusingIphMinTabs);
 BASE_DECLARE_FEATURE_PARAM(base::TimeDelta, kTabGroupsFocusingIphPromoDelay);
+BASE_DECLARE_FEATURE_PARAM(base::TimeDelta, kTabGroupsUnfocusingIphPromoDelay);
 bool IsTabGroupsFocusFreezingEnabled();
 
 BASE_DECLARE_FEATURE(kNonGroupFocus);
@@ -433,6 +422,9 @@ BASE_DECLARE_FEATURE(kToolbarAppMenuLabelResizing);
 BASE_DECLARE_FEATURE(kToolbarProfileChipResizing);
 
 BASE_DECLARE_FEATURE(kToolbarGlicButtonResizing);
+
+BASE_DECLARE_FEATURE(kParallelUnloadDispatch);
+BASE_DECLARE_FEATURE_PARAM(size_t, kParallelUnloadMaxInFlight);
 
 // Whether or not OSCryptAsyncAvailabilityInfoBarDelegate is enabled.
 // Currently only used on MacOS as that's the only platform we can

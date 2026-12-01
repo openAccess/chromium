@@ -25,6 +25,7 @@
 #import "ios/chrome/browser/ntp/shared/metrics/feed_metrics_constants.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/common/channel_info.h"
+#import "ios/web/common/features.h"
 #import "ui/base/device_form_factor.h"
 
 BASE_FEATURE(kTestFeature, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -398,9 +399,6 @@ const char kIOSExpandedTipsOrderParam[] = "expanded_tips_order";
 bool IsIOSExpandedTipsEnabled() {
   return base::FeatureList::IsEnabled(kIOSExpandedTips);
 }
-
-BASE_FEATURE(kIOSOneTimeDefaultBrowserNotification,
-             base::FEATURE_DISABLED_BY_DEFAULT);
 
 const char kFullscreenTransitionSlower[] = "SlowFullscreenTransitionSpeed";
 const char kFullscreenTransitionDefaultSpeed[] =
@@ -787,18 +785,6 @@ bool IsAIMEligibilityRefreshNTPModulesEnabled() {
   return base::FeatureList::IsEnabled(kAIMEligibilityRefreshNTPModules);
 }
 
-BASE_FEATURE(kIOSWebContextMenuNewTitle, base::FEATURE_ENABLED_BY_DEFAULT);
-
-bool IsIOSWebContextMenuNewTitleEnabled() {
-  return base::FeatureList::IsEnabled(kIOSWebContextMenuNewTitle);
-}
-
-BASE_FEATURE(kAtMemoryContextMenuEntryPoint, base::FEATURE_DISABLED_BY_DEFAULT);
-
-bool IsAtMemoryContextMenuEntryPointEnabled() {
-  return base::FeatureList::IsEnabled(kAtMemoryContextMenuEntryPoint);
-}
-
 BASE_FEATURE(kAssistantContainer, base::FEATURE_DISABLED_BY_DEFAULT);
 
 const char kAssistantContainerParam[] = "kAssistantContainerParam";
@@ -1011,31 +997,6 @@ bool IsAssistantSidePanelEnabled() {
          IsChromeNextIaEnabled() && IsFullscreenRefactoringEnabled();
 }
 
-BASE_FEATURE(kBackgroundRefreshRegressionTest,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
-namespace {
-const base::FeatureParam<BackgroundRefreshRegressionTestArm>::Option
-    kBackgroundRefreshRegressionTestArmOptions[] = {
-        {BackgroundRefreshRegressionTestArm::kControl, "control"},
-        {BackgroundRefreshRegressionTestArm::kBaseline, "baseline"},
-        {BackgroundRefreshRegressionTestArm::kShortPersistenceDelay,
-         "short-persistence-delay"},
-        {BackgroundRefreshRegressionTestArm::kLongRefreshInterval,
-         "long-refresh-interval"},
-        {BackgroundRefreshRegressionTestArm::kNoBeacon, "no-beacon"}};
-}  // namespace
-
-const base::FeatureParam<BackgroundRefreshRegressionTestArm>
-    kBackgroundRefreshRegressionTestArmParam{
-        &kBackgroundRefreshRegressionTest, "regression_test_arm",
-        BackgroundRefreshRegressionTestArm::kControl,
-        &kBackgroundRefreshRegressionTestArmOptions};
-
-BackgroundRefreshRegressionTestArm GetBackgroundRefreshRegressionTestArm() {
-  return kBackgroundRefreshRegressionTestArmParam.Get();
-}
-
 bool IsUpdateTabGroupColorsEnabled() {
   return base::FeatureList::IsEnabled(tab_groups::kUpdateTabGroupColors);
 }
@@ -1124,7 +1085,8 @@ BASE_FEATURE(kAiSubscriptionAvatarRingFollowupIOS,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 bool IsAiSubscriptionAvatarRingFollowupIOSEnabled() {
-  return base::FeatureList::IsEnabled(kAiSubscriptionAvatarRingFollowupIOS);
+  return IsAiSubscriptionAvatarRingIOSEnabled() &&
+         base::FeatureList::IsEnabled(kAiSubscriptionAvatarRingFollowupIOS);
 }
 
 BASE_FEATURE(kInfobarBannerRevamp, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -1308,4 +1270,42 @@ BASE_FEATURE(kIOSSupportMediaCapturePolicies,
 
 bool IsIOSSupportMediaCapturePoliciesEnabled() {
   return base::FeatureList::IsEnabled(kIOSSupportMediaCapturePolicies);
+}
+
+BASE_FEATURE(kAssistantAimLargeState, base::FEATURE_DISABLED_BY_DEFAULT);
+
+bool IsAssistantAimLargeStateEnabled() {
+  return base::FeatureList::IsEnabled(kAssistantAimLargeState);
+}
+
+BASE_FEATURE(kIOSGeolocationSitePermissions, base::FEATURE_DISABLED_BY_DEFAULT);
+
+bool IsIOSGeolocationSitePermissionsEnabled() {
+  if (@available(iOS 27.0, *)) {
+    return base::FeatureList::IsEnabled(kIOSGeolocationSitePermissions) &&
+           base::FeatureList::IsEnabled(
+               web::features::kNewGeolocationPermissionDelegate);
+  }
+  return false;
+}
+
+BASE_FEATURE(kMagicStackSurfaceAwareRanking, base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE_PARAM(double,
+                   kMagicStackStartSurfaceResumeBoost,
+                   &kMagicStackSurfaceAwareRanking,
+                   5.0);
+
+BASE_FEATURE_PARAM(double,
+                   kMagicStackStartSurfaceCrossDeviceBoost,
+                   &kMagicStackSurfaceAwareRanking,
+                   0.0);
+
+BASE_FEATURE_PARAM(double,
+                   kMagicStackNTPAccelerateBoost,
+                   &kMagicStackSurfaceAwareRanking,
+                   5.0);
+
+bool IsMagicStackSurfaceAwareRankingEnabled() {
+  return base::FeatureList::IsEnabled(kMagicStackSurfaceAwareRanking);
 }

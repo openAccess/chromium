@@ -5,6 +5,7 @@
 package org.chromium.chrome.browser.omnibox.status;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -27,12 +28,12 @@ import org.chromium.chrome.browser.omnibox.R;
 import org.chromium.chrome.browser.omnibox.status.StatusView.IconTransitionType;
 import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
+import org.chromium.components.search_engines.SearchEngineAssets.SearchEngineIcon;
 import org.chromium.ui.UiUtils;
 import org.chromium.ui.base.ViewUtils;
 import org.chromium.ui.modelutil.PropertyKey;
 import org.chromium.ui.modelutil.PropertyModel.ReadableObjectPropertyKey;
 import org.chromium.ui.modelutil.PropertyModel.WritableBooleanPropertyKey;
-import org.chromium.ui.modelutil.PropertyModel.WritableFloatPropertyKey;
 import org.chromium.ui.modelutil.PropertyModel.WritableIntPropertyKey;
 import org.chromium.ui.modelutil.PropertyModel.WritableObjectPropertyKey;
 
@@ -47,6 +48,7 @@ public class StatusProperties {
         private @Nullable String mIconIdentifier;
         private @Nullable Bitmap mBitmap;
         private @Nullable Drawable mDrawable;
+        private @Nullable SearchEngineIcon mSearchEngineIcon;
         private @IconTransitionType int mIconTransitionType = IconTransitionType.CROSSFADE;
         private @Nullable Runnable mCallback;
 
@@ -66,6 +68,12 @@ public class StatusProperties {
         /** Constructor for an Android resource. */
         public StatusIconResource(@DrawableRes int iconRes, @ColorRes int tint) {
             mIconRes = iconRes;
+            mTint = tint;
+        }
+
+        /** Constructor for a {@link SearchEngineIcon}. */
+        public StatusIconResource(SearchEngineIcon searchEngineIcon, @ColorRes int tint) {
+            mSearchEngineIcon = searchEngineIcon;
             mTint = tint;
         }
 
@@ -93,17 +101,48 @@ public class StatusProperties {
 
         /** Returns a {@link Drawable} for this StatusIconResource. */
         public @Nullable Drawable getDrawable(Context context) {
+            return getDrawable(context, /* resourceProvider= */ null);
+        }
+
+        /**
+         * Returns a {@link Drawable} for this StatusIconResource, using {@code resourceProvider}
+         * when non-null to avoid repeated XML drawable inflation and color state list lookups.
+         */
+        public @Nullable Drawable getDrawable(
+                Context context, @Nullable OmniboxResourceProvider resourceProvider) {
             if (mBitmap != null) {
                 Drawable drawable = new BitmapDrawable(context.getResources(), mBitmap);
                 if (mTint != 0) {
-                    DrawableCompat.setTintList(drawable, context.getColorStateList(mTint));
+                    ColorStateList tint =
+                            resourceProvider != null
+                                    ? resourceProvider.getColorStateList(mTint)
+                                    : context.getColorStateList(mTint);
+                    DrawableCompat.setTintList(drawable, tint);
                 }
                 return drawable;
             } else if (mIconRes != null) {
+                if (resourceProvider != null) {
+                    return resourceProvider.getTintedDrawable(mIconRes, mTint);
+                }
                 if (mTint == 0) {
                     return AppCompatResources.getDrawable(context, mIconRes);
                 }
                 return UiUtils.getTintedDrawable(context, mIconRes, mTint);
+            } else if (mSearchEngineIcon != null) {
+                Drawable drawable =
+                        resourceProvider != null
+                                ? mSearchEngineIcon.toDrawable(
+                                        context, resourceProvider::getDrawable)
+                                : mSearchEngineIcon.toDrawable(context);
+                if (mTint != 0) {
+                    ColorStateList tint =
+                            resourceProvider != null
+                                    ? resourceProvider.getColorStateList(mTint)
+                                    : context.getColorStateList(mTint);
+                    drawable = drawable.mutate();
+                    drawable.setTintList(tint);
+                }
+                return drawable;
             } else if (mDrawable != null) {
                 return mDrawable;
             } else {
@@ -120,6 +159,9 @@ public class StatusProperties {
             if (!ObjectsCompat.equals(mIconRes, otherResource.mIconRes)) return false;
             if (mBitmap != otherResource.mBitmap) return false;
             if (mDrawable != otherResource.mDrawable) return false;
+            if (!ObjectsCompat.equals(mSearchEngineIcon, otherResource.mSearchEngineIcon)) {
+                return false;
+            }
 
             return true;
         }
@@ -188,8 +230,9 @@ public class StatusProperties {
         }
 
         @Override
-        public @Nullable Drawable getDrawable(Context context) {
-            Drawable icon = super.getDrawable(context);
+        public @Nullable Drawable getDrawable(
+                Context context, @Nullable OmniboxResourceProvider resourceProvider) {
+            Drawable icon = super.getDrawable(context, resourceProvider);
             if (icon == null) {
                 return null;
             }
@@ -227,15 +270,8 @@ public class StatusProperties {
         }
     }
 
-    /** Alpha of the entire StatusView container. */
-    static final WritableFloatPropertyKey ALPHA = new WritableFloatPropertyKey();
-
     /** Whether animations are turned on. */
     static final WritableBooleanPropertyKey ANIMATIONS_ENABLED = new WritableBooleanPropertyKey();
-
-    /** Whether the incognito badge is visible. */
-    static final WritableBooleanPropertyKey INCOGNITO_BADGE_VISIBLE =
-            new WritableBooleanPropertyKey();
 
     /** The omnibox resource provider. */
     static final ReadableObjectPropertyKey<OmniboxResourceProvider> RESOURCE_PROVIDER =
@@ -304,9 +340,7 @@ public class StatusProperties {
     public static final PropertyKey[] ALL_KEYS =
             new PropertyKey[] {
                 // go/keep-sorted start
-                ALPHA,
                 ANIMATIONS_ENABLED,
-                INCOGNITO_BADGE_VISIBLE,
                 RESOURCE_PROVIDER,
                 SEPARATOR_COLOR,
                 SHOW_STATUS_VIEW,

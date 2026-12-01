@@ -52,8 +52,6 @@ ToDownstreamProtoPayloadType(PayloadType payload_type) {
 }
 // LINT.ThenChange(//components/stream_transport/public/common.h:PayloadType)
 
-inline constexpr std::string_view kTypeUrlPrefix = "type.googleapis.com/";
-
 // Returns the expected `Any.type_url` for a downstream payload. Spelled as
 // literals because this layer cannot name concrete payload protos; each is
 // pinned to its proto by a test next to that proto's handler.
@@ -66,8 +64,7 @@ inline std::string_view ExpectedTypeUrl(PayloadType payload_type) {
       return "type.googleapis.com/"
              "components_sharing_message.GlicExperimentalTriggering";
     case PayloadType::kActuation:
-      return "type.googleapis.com/"
-             "chrome.aix.autobrowse.proto.ServerToBrowserPayload";
+      return "type.googleapis.com/actor.proto.ServerToBrowserPayload";
     case PayloadType::kTaskIngress:
       return "type.googleapis.com/"
              "browser_actuator.TaskIngressDownstreamPayload";

@@ -112,6 +112,12 @@ RootTabCollectionNode::RegisterOnChildMovedCallback(
 }
 
 base::CallbackListSubscription
+RootTabCollectionNode::RegisterOnTabWillBeRemovedCallback(
+    TabWillBeRemovedCallback callback) {
+  return on_tab_will_be_removed_callback_list_.Add(std::move(callback));
+}
+
+base::CallbackListSubscription
 RootTabCollectionNode::RegisterOnChildWillBeRemovedCallback(
     RootTabCollectionNode::ChildWillBeRemovedCallback callback) {
   return on_child_will_be_removed_callback_list_.Add(std::move(callback));
@@ -177,8 +183,8 @@ void RootTabCollectionNode::OnChildrenRemoved(
       UnregisterSubtree(child_node);
     }
     parent_node->RemoveChild(GetPassKey(), handle,
-                             /*perform_deinitialization=*/false,
-                             remove_for_detach);
+                             remove_for_detach ? RemoveChildReason::kDetached
+                                               : RemoveChildReason::kClosed);
   }
   UpdateAccessibleTabIndices();
   on_children_removed_callback_list_.Notify();
@@ -213,7 +219,7 @@ void RootTabCollectionNode::OnChildMoved(
     CHECK(moved_node);
     UnregisterSubtree(moved_node);
     src_parent_node->RemoveChild(GetPassKey(), moved_node_handle,
-                                 /*perform_deinitialization=*/false);
+                                 RemoveChildReason::kMoved);
     dst_parent_node->AddNewChild(
         GetPassKey(), GetNodeFromHandle(moved_node_handle), to_position.index,
         /*perform_initialization=*/true,
@@ -235,7 +241,7 @@ void RootTabCollectionNode::OnChildMoved(
 
   TabCollectionNode* final_moved_node = GetNodeForHandle(moved_node_handle);
   UpdateAccessibleTabIndices();
-  on_child_moved_callback_list_.Notify(final_moved_node);
+  on_child_moved_callback_list_.Notify(final_moved_node, src_parent_node);
 }
 
 void RootTabCollectionNode::OnTabStripModelChanged(
@@ -291,6 +297,9 @@ void RootTabCollectionNode::OnTabWillBeRemoved(tabs::TabHandle tab) {
     GetController()->GetDragHandler().OnTabWillBeRemoved(
         tab_interface->GetContents());
   }
+  TabCollectionNode* tab_node = GetNodeForHandle(tab);
+  CHECK(tab_node);
+  on_tab_will_be_removed_callback_list_.Notify(tab_node);
 }
 
 void RootTabCollectionNode::OnTabGroupChanged(const TabGroupChange& change) {
@@ -332,6 +341,20 @@ void RootTabCollectionNode::OnTabGroupFocusChanged(
 
   if (view()) {
     view()->InvalidateLayout();
+  }
+}
+
+void RootTabCollectionNode::OnTabGroupPromoted(
+    const tab_groups::TabGroupId& group_id) {
+  if (tab_strip_model_->closing_all()) {
+    return;
+  }
+
+  // Ephemeral groups do not theme the browser, so the focused group needs its
+  // focus mode theme applied once it is promoted. The theme change also
+  // refreshes the group's views, which cache whether the group is ephemeral.
+  if (tab_strip_model_->GetFocusedGroup() == group_id) {
+    GetController()->UpdateFocusModeTheme(group_id);
   }
 }
 

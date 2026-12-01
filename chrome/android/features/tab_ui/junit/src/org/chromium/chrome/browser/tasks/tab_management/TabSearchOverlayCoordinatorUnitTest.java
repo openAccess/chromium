@@ -60,7 +60,6 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
 
 import org.chromium.base.Callback;
-import org.chromium.base.DeviceInfo;
 import org.chromium.base.Token;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.OneshotSupplierImpl;
@@ -115,9 +114,11 @@ import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateMa
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler.BackPressResult;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
+import org.chromium.components.tab_group_sync.OpeningSource;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
 import org.chromium.components.tab_group_sync.TabGroupUiActionHandler;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.base.PageTransition;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.insets.InsetObserver;
@@ -248,7 +249,6 @@ public class TabSearchOverlayCoordinatorUnitTest {
                         ObservableSuppliers.createNonNull(mModalDialogManager),
                         mActivityLifecycleDispatcher,
                         mTabModelSelectorSupplier,
-                        /* edgeToEdgeSystemBarColorHelper= */ null,
                         mBackPressManager,
                         ObservableSuppliers.createNonNull(mCompositorViewHolder),
                         mTabGroupUiActionHandlerSupplier,
@@ -329,7 +329,6 @@ public class TabSearchOverlayCoordinatorUnitTest {
                         ObservableSuppliers.createNonNull(mModalDialogManager),
                         mActivityLifecycleDispatcher,
                         mTabModelSelectorSupplier,
-                        /* edgeToEdgeSystemBarColorHelper= */ null,
                         mBackPressManager,
                         ObservableSuppliers.createNonNull(mCompositorViewHolder),
                         mTabGroupUiActionHandlerSupplier,
@@ -615,10 +614,11 @@ public class TabSearchOverlayCoordinatorUnitTest {
         Token groupId = new Token(1, 2);
         SavedTabGroup syncGroup = new SavedTabGroup();
         syncGroup.syncId = "sync_id_1";
-        syncGroup.localId = new LocalTabGroupId(groupId);
+        syncGroup.localId = new LocalTabGroupId(TabGroupId.fromRawToken(groupId));
 
         when(mTabGroupSyncService.getGroup("group_id_1")).thenReturn(syncGroup);
-        when(mTabModel.getTabsInGroup(groupId)).thenReturn(List.of(mTab));
+        when(mTabModel.getTabsInGroup(TabGroupId.fromOptionalToken(groupId)))
+                .thenReturn(List.of(mTab));
         when(mTabModel.indexOf(mTab)).thenReturn(2);
 
         Callback<String> callback = mBringTabGroupToFrontCallbackCaptor.getValue();
@@ -632,7 +632,7 @@ public class TabSearchOverlayCoordinatorUnitTest {
         watcher.assertExpected();
         assertFalse(mCoordinator.isVisible());
 
-        verify(mTabGroupUiActionHandler, never()).openTabGroup(any());
+        verify(mTabGroupUiActionHandler, never()).openTabGroup(any(), anyInt());
         verify(mTabModel).setIndex(2, TabSelectionType.FROM_USER);
     }
 
@@ -648,12 +648,13 @@ public class TabSearchOverlayCoordinatorUnitTest {
 
         SavedTabGroup syncGroupAfter = new SavedTabGroup();
         syncGroupAfter.syncId = "sync_id_1";
-        syncGroupAfter.localId = new LocalTabGroupId(groupId);
+        syncGroupAfter.localId = new LocalTabGroupId(TabGroupId.fromRawToken(groupId));
 
         when(mTabGroupSyncService.getGroup("group_id_1"))
                 .thenReturn(syncGroupBefore)
                 .thenReturn(syncGroupAfter);
-        when(mTabModel.getTabsInGroup(groupId)).thenReturn(List.of(mTab));
+        when(mTabModel.getTabsInGroup(TabGroupId.fromOptionalToken(groupId)))
+                .thenReturn(List.of(mTab));
         when(mTabModel.indexOf(mTab)).thenReturn(2);
 
         Callback<String> callback = mBringTabGroupToFrontCallbackCaptor.getValue();
@@ -667,7 +668,8 @@ public class TabSearchOverlayCoordinatorUnitTest {
         watcher.assertExpected();
         assertFalse(mCoordinator.isVisible());
 
-        verify(mTabGroupUiActionHandler).openTabGroup("sync_id_1");
+        verify(mTabGroupUiActionHandler)
+                .openTabGroup("sync_id_1", OpeningSource.OPENED_FROM_REVISIT_UI);
         verify(mTabModel).setIndex(2, TabSelectionType.FROM_USER);
     }
 
@@ -767,7 +769,6 @@ public class TabSearchOverlayCoordinatorUnitTest {
                         any(),
                         mBringTabGroupToFrontCallbackCaptor.capture(),
                         mOmniboxActionDelegateCaptor.capture(),
-                        any(),
                         any(),
                         any());
     }
@@ -1306,20 +1307,40 @@ public class TabSearchOverlayCoordinatorUnitTest {
 
     @Test
     public void testCloseButtonSizing_NonDesktopDensity() {
+        View header = mPanelContainer.findViewById(R.id.tab_search_overlay_header);
         ImageButton closeButton = mPanelContainer.findViewById(R.id.tab_search_close_button);
+        assertNotNull(header);
         assertNotNull(closeButton);
 
-        int expectedSize =
-                mActivity
-                        .getResources()
-                        .getDimensionPixelSize(R.dimen.tab_search_close_button_size);
-        assertEquals(expectedSize, closeButton.getLayoutParams().width);
-        assertEquals(expectedSize, closeButton.getLayoutParams().height);
+        var res = mActivity.getResources();
+        assertEquals(
+                res.getDimensionPixelSize(R.dimen.tab_search_overlay_header_height),
+                header.getLayoutParams().height);
+        assertEquals(
+                res.getDimensionPixelSize(R.dimen.tab_search_close_button_width),
+                closeButton.getLayoutParams().width);
+        assertEquals(
+                res.getDimensionPixelSize(R.dimen.tab_search_close_button_height),
+                closeButton.getLayoutParams().height);
+        assertEquals(
+                0, ((ViewGroup.MarginLayoutParams) closeButton.getLayoutParams()).getMarginEnd());
+        // The icon is centered in the touch target without padding.
+        assertEquals(ImageView.ScaleType.CENTER, closeButton.getScaleType());
+        assertEquals(0, closeButton.getPaddingStart());
+        assertEquals(0, closeButton.getPaddingEnd());
+        assertEquals(0, closeButton.getPaddingTop());
+        assertEquals(0, closeButton.getPaddingBottom());
+        assertEquals(
+                R.drawable.tab_search_close_button_bg,
+                Shadows.shadowOf(closeButton.getBackground()).getCreatedFromResId());
+        assertEquals(
+                R.drawable.ic_tab_close_tabstrip_24dp,
+                Shadows.shadowOf(closeButton.getDrawable()).getCreatedFromResId());
     }
 
     @Test
     public void testCloseButtonSizing_DesktopDensity() {
-        DeviceInfo.setIsDesktopForTesting(true);
+        mActivity.getTheme().applyStyle(R.style.ThemeOverlay_BrowserUI_DesktopDensity, true);
 
         // Re-create the coordinator under desktop density condition
         mCoordinator.destroy();
@@ -1333,7 +1354,6 @@ public class TabSearchOverlayCoordinatorUnitTest {
                         ObservableSuppliers.createNonNull(mModalDialogManager),
                         mActivityLifecycleDispatcher,
                         mTabModelSelectorSupplier,
-                        /* edgeToEdgeSystemBarColorHelper= */ null,
                         mBackPressManager,
                         ObservableSuppliers.createNonNull(mCompositorViewHolder),
                         mTabGroupUiActionHandlerSupplier,
@@ -1346,15 +1366,32 @@ public class TabSearchOverlayCoordinatorUnitTest {
 
         View panelContainer = mCoordinator.getPanelContainerForTesting();
         assertNotNull(panelContainer);
+        View header = panelContainer.findViewById(R.id.tab_search_overlay_header);
         ImageButton closeButton = panelContainer.findViewById(R.id.tab_search_close_button);
+        assertNotNull(header);
         assertNotNull(closeButton);
 
-        int expectedSize =
-                mActivity
-                        .getResources()
-                        .getDimensionPixelSize(R.dimen.tab_search_close_button_size_desktop);
+        var res = mActivity.getResources();
+        assertEquals(
+                res.getDimensionPixelSize(R.dimen.tab_search_overlay_header_height_desktop),
+                header.getLayoutParams().height);
+        int expectedSize = res.getDimensionPixelSize(R.dimen.tab_search_close_button_size_desktop);
         assertEquals(expectedSize, closeButton.getLayoutParams().width);
         assertEquals(expectedSize, closeButton.getLayoutParams().height);
+        assertEquals(
+                res.getDimensionPixelSize(R.dimen.tab_search_close_button_margin_end),
+                ((ViewGroup.MarginLayoutParams) closeButton.getLayoutParams()).getMarginEnd());
+        assertEquals(ImageView.ScaleType.FIT_CENTER, closeButton.getScaleType());
+        assertEquals(0, closeButton.getPaddingStart());
+        assertEquals(0, closeButton.getPaddingEnd());
+        assertEquals(0, closeButton.getPaddingTop());
+        assertEquals(0, closeButton.getPaddingBottom());
+        assertEquals(
+                R.drawable.tab_close_button_bg_20dp,
+                Shadows.shadowOf(closeButton.getBackground()).getCreatedFromResId());
+        assertEquals(
+                R.drawable.ic_tab_close_tabstrip_20dp,
+                Shadows.shadowOf(closeButton.getDrawable()).getCreatedFromResId());
     }
 
     @Test

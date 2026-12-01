@@ -42,6 +42,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -60,16 +61,18 @@
 #include "partition_alloc/partition_alloc_forward.h"
 #include "partition_alloc/partition_lock.h"
 #include "partition_alloc/partition_stats.h"
-#include "partition_alloc/slot_start.h"
 
 namespace partition_alloc {
-
-class PartitionRoot;
-struct SchedulerLoopQuarantineStats;
 
 enum class QuarantineTaskType {
   kNormal,
   kMojoIPC,
+};
+
+// The entries a branch holds: their number and their total slot size.
+struct SchedulerLoopQuarantineBranchUsage {
+  size_t count = 0;
+  size_t size_in_bytes = 0;
 };
 
 namespace internal {
@@ -84,8 +87,6 @@ class PA_SCOPED_LOCKABLE FakeScopedGuard {
   ~FakeScopedGuard()  // NOLINT(modernize-use-equals-default)
       PA_UNLOCK_FUNCTION() {}
 };
-
-class ThreadCache;
 
 struct SchedulerLoopQuarantineConfig {
   // Capacity for a branch in bytes.
@@ -121,12 +122,13 @@ enum class QuarantineTarget {
   kSanitizedObjects,
 };
 
+template <typename Traits>
 class PA_COMPONENT_EXPORT(PARTITION_ALLOC) SchedulerLoopQuarantineRoot {
  public:
-  explicit SchedulerLoopQuarantineRoot(PartitionRoot& allocator_root)
+  explicit SchedulerLoopQuarantineRoot(Traits::Allocator* allocator_root)
       : allocator_root_(allocator_root) {}
 
-  PartitionRoot& GetAllocatorRoot() { return allocator_root_; }
+  Traits::Allocator* GetAllocatorRoot() { return allocator_root_; }
 
   // Note: branches publish their stats lazily, so the returned stats may not
   // account for the most recent operations of each branch (up to 64 quarantined
@@ -142,7 +144,7 @@ class PA_COMPONENT_EXPORT(PARTITION_ALLOC) SchedulerLoopQuarantineRoot {
   }
 
  private:
-  PartitionRoot& allocator_root_;
+  Traits::Allocator* const allocator_root_;
 
   // Stats.
   std::atomic_size_t size_in_bytes_ = 0;
@@ -151,27 +153,32 @@ class PA_COMPONENT_EXPORT(PARTITION_ALLOC) SchedulerLoopQuarantineRoot {
   std::atomic_size_t cumulative_size_in_bytes_ = 0;
   std::atomic_size_t quarantine_miss_count_ = 0;
 
-  template <bool, QuarantineTarget>
+  template <bool, QuarantineTarget, typename Traits_>
   friend class SchedulerLoopQuarantineBranch;
 };
 
 // When set to `thread_bound = true`, the branch is for single-thread use
 // (faster).
-template <bool thread_bound, QuarantineTarget quarantine_target>
+template <bool thread_bound,
+          QuarantineTarget quarantine_target,
+          typename Traits>
 class SchedulerLoopQuarantineBranch {
  public:
   static constexpr bool kThreadBound = thread_bound;
-  using Root = SchedulerLoopQuarantineRoot;
+  using Root = SchedulerLoopQuarantineRoot<Traits>;
 
-  explicit SchedulerLoopQuarantineBranch(PartitionRoot* allocator_root,
-                                         ThreadCache* tcache = nullptr);
+  explicit SchedulerLoopQuarantineBranch(
+      Traits::Allocator* allocator_root,
+      Traits::AllocatorThreadCache* tcache = nullptr);
   SchedulerLoopQuarantineBranch(const SchedulerLoopQuarantineBranch&) = delete;
   SchedulerLoopQuarantineBranch(SchedulerLoopQuarantineBranch&& b) = delete;
   SchedulerLoopQuarantineBranch& operator=(
       const SchedulerLoopQuarantineBranch&) = delete;
   ~SchedulerLoopQuarantineBranch();
 
-  void Configure(SchedulerLoopQuarantineRoot& root,
+  static SchedulerLoopQuarantineBranch* Get();
+
+  void Configure(SchedulerLoopQuarantineRoot<Traits>& root,
                  const SchedulerLoopQuarantineConfig& config)
       PA_LOCKS_EXCLUDED(lock_);
   Root& GetRoot() {
@@ -205,10 +212,7 @@ class SchedulerLoopQuarantineBranch {
   // requirement.
   void SetCapacityInBytes(size_t capacity_in_bytes);
 
-  void Quarantine(SlotStart slot_start,
-                  SlotSpanMetadata* slot_span,
-                  internal::BucketSizeDetails size_details)
-      PA_LOCKS_EXCLUDED(lock_);
+  void Quarantine(Traits::QuarantineUnit unit) PA_LOCKS_EXCLUDED(lock_);
 
   // TODO(crbug.com/329027914): Make these private once migration to
   // TaskAnnotator is complete and SchedulerLoopQuarantineTaskObserver is
@@ -245,7 +249,11 @@ class SchedulerLoopQuarantineBranch {
       QuarantineTaskType task_type = QuarantineTaskType::kNormal)
     requires kThreadBound
   {
+    // TODO(crbug.com/586707590): Correct this PA_DCHECK for tests that fork and
+    // change tid.
+#if !PA_BUILDFLAG(IS_POSIX)
     PA_DCHECK(thread_id_ == base::PlatformThread::CurrentId());
+#endif  // !PA_BUILDFLAG(IS_POSIX)
     task_nesting_depth_++;
     // We only un-pause quarantine on entering the outermost task to avoid
     // decrementing `pause_quarantine_` multiple times in nested tasks.
@@ -273,7 +281,11 @@ class SchedulerLoopQuarantineBranch {
       QuarantineTaskType task_type = QuarantineTaskType::kNormal)
     requires kThreadBound
   {
+    // TODO(crbug.com/586707590): Correct this PA_DCHECK for tests that fork and
+    // change tid.
+#if !PA_BUILDFLAG(IS_POSIX)
     PA_DCHECK(thread_id_ == base::PlatformThread::CurrentId());
+#endif  // !PA_BUILDFLAG(IS_POSIX)
     // Both features require allowing scanless purge (and potentially purging)
     // after task execution.
     if (enable_task_controlled_purge_ || pause_in_between_tasks_ ||
@@ -294,6 +306,28 @@ class SchedulerLoopQuarantineBranch {
         --pause_quarantine_;  // Un-pause
       }
     }
+  }
+
+  // Returns whether the next `OnTaskFinish()` call will purge this branch.
+  PA_EXCLUDE_FROM_EXPLICIT_INSTANTIATION
+  PA_ALWAYS_INLINE bool WillPurgeOnTaskFinish()
+    requires kThreadBound
+  {
+    // Always thread-bound; no need to lock.
+    FakeScopedGuard guard(lock_);
+    return (enable_task_controlled_purge_ || pause_in_between_tasks_ ||
+            exclude_non_ipc_tasks_) &&
+           disallow_scanless_purge_ == 1;
+  }
+
+  // Returns the entries held by this branch.
+  PA_EXCLUDE_FROM_EXPLICIT_INSTANTIATION
+  PA_ALWAYS_INLINE SchedulerLoopQuarantineBranchUsage GetUsage()
+    requires kThreadBound
+  {
+    // Always thread-bound; no need to lock.
+    FakeScopedGuard guard(lock_);
+    return {.count = slots_.size(), .size_in_bytes = branch_size_in_bytes_};
   }
 
   // Once called, all the branches stop purging. This means every branch grows
@@ -343,9 +377,9 @@ class SchedulerLoopQuarantineBranch {
   // Publishes `unpublished_stats_` to `root_`.
   void PublishStats() PA_EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
-  PartitionRoot* const allocator_root_;
-  ThreadCache* const tcache_;
-  const base::PlatformThreadId thread_id_;
+  Traits::Allocator* const allocator_root_;
+  Traits::AllocatorThreadCache* const tcache_;
+  const Traits::ThreadId thread_id_;
   Root* root_;
   Lock lock_;
 
@@ -374,13 +408,7 @@ class SchedulerLoopQuarantineBranch {
   // requests.
   int pause_quarantine_ = 0;
 
-  // `slots_` hold quarantined entries.
-  struct QuarantineSlot {
-    SlotStart slot_start;
-    // Record bucket index instead of slot size because look-up from bucket
-    // index to slot size is more lightweight compared to its reverse look-up.
-    size_t bucket_index = 0;
-  };
+  using QuarantineSlot = Traits::QuarantineSlot;
   std::vector<QuarantineSlot, InternalAllocator<QuarantineSlot>> slots_
       PA_GUARDED_BY(lock_);
   size_t branch_size_in_bytes_ PA_GUARDED_BY(lock_) = 0;
@@ -410,23 +438,6 @@ class SchedulerLoopQuarantineBranch {
   };
   UnpublishedStats unpublished_stats_ PA_GUARDED_BY(lock_);
 };
-
-using SanitizedObjectSchedulerLoopQuarantineBranch =
-    SchedulerLoopQuarantineBranch<false, QuarantineTarget::kSanitizedObjects>;
-using GlobalSchedulerLoopQuarantineBranch =
-    SchedulerLoopQuarantineBranch<false, QuarantineTarget::kMiracleObjects>;
-using ThreadBoundSchedulerLoopQuarantineBranch =
-    SchedulerLoopQuarantineBranch<true, QuarantineTarget::kMiracleObjects>;
-
-extern template class PA_EXPORT_TEMPLATE_DECLARE(
-    PA_COMPONENT_EXPORT(PARTITION_ALLOC))
-    SchedulerLoopQuarantineBranch<false, QuarantineTarget::kMiracleObjects>;
-extern template class PA_EXPORT_TEMPLATE_DECLARE(
-    PA_COMPONENT_EXPORT(PARTITION_ALLOC))
-    SchedulerLoopQuarantineBranch<false, QuarantineTarget::kSanitizedObjects>;
-extern template class PA_EXPORT_TEMPLATE_DECLARE(
-    PA_COMPONENT_EXPORT(PARTITION_ALLOC))
-    SchedulerLoopQuarantineBranch<true, QuarantineTarget::kMiracleObjects>;
 
 }  // namespace internal
 

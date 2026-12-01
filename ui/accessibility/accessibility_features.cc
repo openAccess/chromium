@@ -101,13 +101,6 @@ bool IsExtensionManifestV3NetworkSpeechSynthesisEnabled() {
       ::features::kExtensionManifestV3NetworkSpeechSynthesis);
 }
 
-BASE_FEATURE(kUseAXPositionForDocumentMarkers,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-bool IsUseAXPositionForDocumentMarkersEnabled() {
-  return base::FeatureList::IsEnabled(
-      ::features::kUseAXPositionForDocumentMarkers);
-}
-
 BASE_FEATURE(kAXRandomizedStressTests, base::FEATURE_DISABLED_BY_DEFAULT);
 bool IsAXRandomizedStressTestsEnabled() {
   return base::FeatureList::IsEnabled(::features::kAXRandomizedStressTests);
@@ -246,6 +239,13 @@ bool IsAccessibilityHoverTextEnabled() {
 
 #if BUILDFLAG(IS_ANDROID)
 
+BASE_FEATURE(kAccessibilityClearCacheOnCrossDocumentNav,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+bool IsAccessibilityClearCacheOnCrossDocumentNavEnabled() {
+  return base::FeatureList::IsEnabled(
+      ::features::kAccessibilityClearCacheOnCrossDocumentNav);
+}
+
 BASE_FEATURE(kAccessibilityInlineLineSeparators,
              base::FEATURE_DISABLED_BY_DEFAULT);
 bool IsAccessibilityInlineLineSeparatorsEnabled() {
@@ -276,6 +276,20 @@ bool IsAccessibilityAndroidBackgroundThreadEnabled() {
              ::features::kAccessibilityAndroidBackgroundThread);
 }
 
+BASE_FEATURE(kAccessibilitySelectionOffsetTypes,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+bool IsAccessibilitySelectionOffsetTypesEnabled() {
+  return base::FeatureList::IsEnabled(
+      ::features::kAccessibilitySelectionOffsetTypes);
+}
+
+BASE_FEATURE(kAccessibilityDeferDocumentSelectionChanged,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+bool IsAccessibilityDeferDocumentSelectionChangedEnabled() {
+  return base::FeatureList::IsEnabled(
+      ::features::kAccessibilityDeferDocumentSelectionChanged);
+}
+
 #endif  // BUILDFLAG(IS_ANDROID)
 
 bool IsReadAloudNativeEnabled() {
@@ -294,11 +308,6 @@ bool IsReadAloudServerSynthesizerEnabled() {
 }
 
 #if !BUILDFLAG(IS_ANDROID)
-BASE_FEATURE(kAXTreeFixing, base::FEATURE_DISABLED_BY_DEFAULT);
-bool IsAXTreeFixingEnabled() {
-  return base::FeatureList::IsEnabled(::features::kAXTreeFixing);
-}
-
 #if !BUILDFLAG(IS_CHROMEOS)
 BASE_FEATURE(kPageColorsSettings, base::FEATURE_DISABLED_BY_DEFAULT);
 bool IsPageColorsSettingsEnabled() {
@@ -313,11 +322,6 @@ bool IsScreenAIMainContentExtractionEnabled() {
 
 bool IsScreenAIOCREnabled() {
   return base::FeatureList::IsEnabled(ax::mojom::features::kScreenAIOCREnabled);
-}
-
-BASE_FEATURE(kMainNodeAnnotations, base::FEATURE_DISABLED_BY_DEFAULT);
-bool IsMainNodeAnnotationsEnabled() {
-  return base::FeatureList::IsEnabled(::features::kMainNodeAnnotations);
 }
 
 BASE_FEATURE(kImprovedReadAloud, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -368,11 +372,9 @@ GetReadAnythingMenuShuffleExperimentGroup() {
   return kReadAnythingMenuShuffleExperimentParam.Get();
 }
 
-BASE_FEATURE(kReadAnythingReadAloudExperimentalPlaybackUi,
-             base::FEATURE_DISABLED_BY_DEFAULT);
 bool IsReadAnythingReadAloudExperimentalPlaybackUiEnabled() {
   return base::FeatureList::IsEnabled(
-      ::features::kReadAnythingReadAloudExperimentalPlaybackUi);
+      ax::mojom::features::kReadAnythingReadAloudExperimentalPlaybackUi);
 }
 
 BASE_FEATURE(kReadAnythingReadAloudPhraseHighlighting,

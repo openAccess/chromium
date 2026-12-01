@@ -53,6 +53,7 @@
 #include "chrome/browser/glic/public/glic_provider_spec.h"
 #include "chrome/browser/glic/public/glic_side_panel_coordinator.h"
 #include "chrome/browser/glic/public/service/legacy_glic_activity_manager.h"
+#include "chrome/browser/glic/service/glic_actuation_locality_tracker.h"
 #include "chrome/browser/glic/service/glic_instance_helper.h"
 #include "chrome/browser/glic/service/glic_tab_group_utils.h"
 #include "chrome/browser/glic/service/glic_ui_embedder.h"
@@ -61,6 +62,7 @@
 #include "chrome/browser/glic/suggestions/contextual_cueing_features.h"
 #include "chrome/browser/glic/suggestions/contextual_cueing_service.h"
 #include "chrome/browser/glic/suggestions/contextual_cueing_service_factory.h"
+#include "chrome/browser/glic/widget/browser_conditions.h"
 #include "chrome/browser/metrics/profile_metrics_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
@@ -323,14 +325,13 @@ GlicInstanceImpl::GlicInstanceImpl(
     Profile* profile,
     InstanceId instance_id,
     base::WeakPtr<InstanceCoordinatorDelegate> coordinator_delegate,
-    GlicMetrics* metrics,
     ContextualCueingService* contextual_cueing_service)
     : profile_(profile),
       service_(GlicKeyedService::Get(profile)),
       coordinator_delegate_(coordinator_delegate),
       id_(instance_id),
       host_(profile_, this, this, this),
-      sharing_manager_coordinator_(profile, this, metrics),
+      sharing_manager_coordinator_(profile, this),
       instance_metrics_(ProfileMetricsServiceFactory::GetForProfile(profile),
                         &sharing_manager_coordinator_.GetActiveSharingManager(),
                         GetSaasUsageReportingController(profile),
@@ -373,6 +374,8 @@ GlicInstanceImpl::GlicInstanceImpl(
           ->AddActiveActuationSessionChangedCallback(base::BindRepeating(
               &GlicInstanceImpl::OnExperimentalTriggeringSessionChanged,
               weak_ptr_factory_.GetWeakPtr()));
+  actuation_locality_tracker_ =
+      std::make_unique<GlicActuationLocalityTracker>(profile_, this);
 
   browser_collection_observation_.Observe(
       GlobalBrowserCollection::GetInstance());
@@ -392,6 +395,7 @@ GlicInstanceImpl::~GlicInstanceImpl() {
   // (e.g., during host or embedder shutdown) from posting new tasks back to
   // the coordinator while this instance is being destroyed.
   coordinator_delegate_ = nullptr;
+  browser_collection_observation_.Reset();
   tab_group_binding_.reset();
   offscreen_rendering_controller_.Stop();
   // Destroying the web contents may result in calls back here, so do it first.
@@ -445,6 +449,10 @@ GlicSkillsManager& GlicInstanceImpl::skills_manager() {
 std::unique_ptr<GlicWebContentsManager>
 GlicInstanceImpl::CreateWebContentsManager() {
   return coordinator_delegate_->CreateWebContentsManager();
+}
+
+GlicActuationLocalityTracker& GlicInstanceImpl::actuation_locality_tracker() {
+  return *actuation_locality_tracker_;
 }
 
 bool GlicInstanceImpl::IsShowing() const {
@@ -646,8 +654,8 @@ void GlicInstanceImpl::Show(ShowOptions options) {
 }
 
 void GlicInstanceImpl::Detach(tabs::TabInterface& tab) {
-  CHECK(GlicEnabling::IsLiveAndFloatyEnabledByFlags())
-      << "Detach called when floaty is disabled by flags.";
+  CHECK(GlicEnabling::IsLiveAndFloatyEnabledForProfile(profile_))
+      << "Detach called when floaty is disabled by provider or flags.";
   instance_metrics_.OnDetach();
   auto show_options =
       ShowOptions::ForFloating(tab.GetHandle(), interaction_mode_);
@@ -929,6 +937,7 @@ void GlicInstanceImpl::OnResponseStopped(mojom::ResponseStopCause cause) {
 
 void GlicInstanceImpl::OnInteractionModeChange(mojom::WebClientMode new_mode) {
   interaction_mode_ = new_mode;
+  instance_metrics_.SetWebClientMode(new_mode);
   sharing_manager_coordinator_.UpdateState(GetPanelState()->kind,
                                            interaction_mode_);
   ContextAccessIndicatorChanged(host().IsContextAccessIndicatorEnabled());
@@ -1228,7 +1237,7 @@ glic::mojom::ConversationInfoPtr GlicInstanceImpl::GetConversationInfo() const {
 // The floating UI is a more deliberate user choice, and we don't want a
 // tab switch to unexpectedly close the floating UI.
 bool GlicInstanceImpl::ShouldDoAutomaticActivation() const {
-  if (is_in_show_) {
+  if (is_in_show_ || IsAnyBrowserLockedFullscreen()) {
     return false;
   }
   return !active_embedder_key_.has_value() ||
@@ -1316,15 +1325,13 @@ void GlicInstanceImpl::DeactivateCurrentEmbedder() {
 
 GlicUiEmbedder* GlicInstanceImpl::CreateActiveEmbedder(ShowOptions& options) {
   return std::visit(
-      absl::Overload{
-          [&](const SidePanelShowOptions& opts) {
-            return CreateActiveEmbedderForSidePanel(opts);
-          },
-          [&](const FloatingShowOptions& opts) {
-            CHECK(base::FeatureList::IsEnabled(features::kGlicLiveMode));
-            return CreateActiveEmbedderForFloaty(opts.initial_bounds,
-                                                 opts.source_tab);
-          }},
+      absl::Overload{[&](const SidePanelShowOptions& opts) {
+                       return CreateActiveEmbedderForSidePanel(opts);
+                     },
+                     [&](const FloatingShowOptions& opts) {
+                       return CreateActiveEmbedderForFloaty(opts.initial_bounds,
+                                                            opts.source_tab);
+                     }},
       options.embedder_options);
 }
 
@@ -1340,7 +1347,7 @@ GlicUiEmbedder* GlicInstanceImpl::CreateActiveEmbedderForSidePanel(
 GlicUiEmbedder* GlicInstanceImpl::CreateActiveEmbedderForFloaty(
     const gfx::Rect& initial_bounds,
     tabs::TabInterface::Handle source_tab) {
-  CHECK(GlicEnabling::IsLiveAndFloatyEnabledByFlags());
+  CHECK(GlicEnabling::IsLiveAndFloatyEnabledForProfile(profile_));
   if (coordinator_delegate_) {
     coordinator_delegate_->OnWillCreateFloaty();
   }
@@ -1474,6 +1481,10 @@ void GlicInstanceImpl::OnBoundTabDestroyed(tabs::TabInterface* tab) {
   instance_metrics_.OnBoundTabDestroyed(tab, IsActiveEmbedder(key));
   OnEmbedderClosed(key);
   if (active_embedder_key_ == key) {
+    // Closing the tab Glic was showing in counts as leaving it.
+    if (BrowserWindowInterface* window = tab->GetBrowserWindowInterface()) {
+      OnUserLeftPanel(*window);
+    }
     host_.SetDelegate(&empty_embedder_delegate_);
     ClearActiveEmbedderAndNotifyVisibilityChange();
   }
@@ -1730,6 +1741,12 @@ void GlicInstanceImpl::MaybeInitializeHiddenClient(
   NotifyPanelWillOpen(invocation_source, std::nullopt, fre_override);
 }
 
+void GlicInstanceImpl::OnUserLeftPanel(BrowserWindowInterface& window) {
+  if (coordinator_delegate_) {
+    coordinator_delegate_->OnUserLeftPanel(window);
+  }
+}
+
 void GlicInstanceImpl::DidCloseFor(EmbedderKey key,
                                    EmbedderCloseReason reason) {
   TRACE_EVENT("glic", "GlicInstanceImpl::DidCloseFor", "reason", reason);
@@ -1810,32 +1827,36 @@ mojom::PanelState GlicInstanceImpl::ComputePanelState() {
   return panel_state;
 }
 
+tabs::TabInterface* GlicInstanceImpl::FindForegroundTabToActivate() const {
+  for (const auto& [key, entry] : embedders_) {
+    tabs::TabInterface* tab = GetTabFromEmbedderKey(key);
+    if (!tab || !entry.embedder || !tab->IsActivated()) {
+      continue;
+    }
+    // Note that this will only happen for a fully showing panel, not peek.
+    auto* coordinator = GlicSidePanelCoordinator::GetForTab(tab);
+    if (coordinator &&
+        coordinator->state() == GlicSidePanelCoordinator::State::kShown) {
+      return tab;
+    }
+  }
+  return nullptr;
+}
+
 // If no embedder is active, finds an embedder associated with an active
 // tab and activates it. Note: The order is not guaranteed to be MRU.
 void GlicInstanceImpl::MaybeActivateForegroundEmbedder() {
   if (active_embedder_key_.has_value()) {
     return;
   }
-  for (auto const& [key, entry] : embedders_) {
-    if (auto* sp_key = std::get_if<SidePanelEmbedderKey>(&key)) {
-      tabs::TabInterface& tab = sp_key->tab.get();
-      if (entry.embedder && tab.IsActivated()) {
-        auto* coordinator = GlicSidePanelCoordinator::GetForTab(&tab);
-        if (coordinator &&
-            coordinator->state() == GlicSidePanelCoordinator::State::kShown) {
-          // Note that this will only happen for a fully showing panel, not
-          // peek.
-          SidePanelShowOptions side_panel_options{tab};
-          side_panel_options.open_trigger = SidePanelOpenTrigger::kTabChanged;
-          ShowOptions show_options{side_panel_options};
-          show_options.invocation_source =
-              mojom::InvocationSource::kReshowInactive;
-          show_options.propagate_to_group = false;
-          Show(show_options);
-          return;
-        }
-      }
-    }
+  if (tabs::TabInterface* tab = FindForegroundTabToActivate()) {
+    SidePanelShowOptions side_panel_options{*tab};
+    side_panel_options.open_trigger = SidePanelOpenTrigger::kTabChanged;
+    ShowOptions show_options{side_panel_options};
+    show_options.invocation_source = mojom::InvocationSource::kReshowInactive;
+    show_options.propagate_to_group = false;
+    Show(show_options);
+    return;
   }
 
   OnAllEmbeddersInactive();
@@ -2050,14 +2071,14 @@ void GlicInstanceImpl::OnWebClientCleared() {
   NotifyPanelWillOpen(mojom::InvocationSource::kDefaultValue, std::nullopt);
 }
 
-void GlicInstanceImpl::CloseAllEmbedders() {
+void GlicInstanceImpl::CloseAllEmbedders(const CloseOptions& options) {
   // Copy the keys before iterating because Close() might modify `embedders_`.
   std::vector<EmbedderKey> keys;
   for (auto& [key, entry] : embedders_) {
     keys.push_back(key);
   }
   for (const auto& key : keys) {
-    Close(key);
+    Close(key, options);
   }
 }
 
@@ -2142,6 +2163,11 @@ tabs::TabInterface* GlicInstanceImpl::GetActiveEmbedderTabForTesting() {
     return nullptr;
   }
   return GetTabFromEmbedderKey(active_embedder_key_.value());
+}
+
+void GlicInstanceImpl::SetActiveEmbedderForTesting(
+    std::optional<EmbedderKey> new_key) {
+  SetActiveEmbedderAndNotifyVisibilityChange(new_key);
 }
 
 std::string GlicInstanceImpl::DescribeForTesting() {

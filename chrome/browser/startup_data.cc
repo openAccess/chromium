@@ -15,6 +15,7 @@
 #include "chrome/browser/metrics/chrome_feature_list_creator.h"
 #include "chrome/browser/prefs/profile_pref_store_manager.h"
 #include "chrome/common/channel_info.h"
+#include "components/metrics/content/gpu_metrics_provider.h"
 #include "components/metrics/cpu_metrics_provider.h"
 #include "components/metrics/delegating_provider.h"
 #include "components/metrics/early_metrics_guard.h"
@@ -24,8 +25,13 @@
 #include "components/metrics/install_date_provider.h"
 #include "components/metrics/metrics_log.h"
 #include "components/metrics/persistent_system_profile.h"
+#include "components/metrics/ui/screen_info_metrics_provider.h"
 #include "components/metrics/version_utils.h"
 #include "third_party/metrics_proto/system_profile.pb.h"
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
+#include "components/metrics/motherboard_metrics_provider.h"
+#endif
 
 #if BUILDFLAG(IS_ANDROID)
 #include "base/files/file_util.h"
@@ -109,7 +115,8 @@ void StartupData::RecordCoreSystemProfile() {
     // phase, you can check
     // `metrics::EarlyMetricsGuard::IsEarlyMetricsRecordingActive()` in your
     // ProvideSystemProfileMetrics() implementation to safely early-return.
-    metrics::EarlyMetricsGuard guard;
+    metrics::EarlyMetricsGuard guard(
+        chrome_feature_list_creator()->local_state());
     base::ScopedDisallowBlocking disallow_blocking;
 
     metrics::DelegatingProvider delegating_provider;
@@ -137,6 +144,19 @@ void StartupData::RecordCoreSystemProfile() {
     // Register InstallDateProvider.
     register_early_provider(std::make_unique<metrics::InstallDateProvider>(
         chrome_feature_list_creator()->local_state()));
+
+    // Register GPUMetricsProvider.
+    register_early_provider(std::make_unique<metrics::GPUMetricsProvider>());
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
+    // Register MotherboardMetricsProvider.
+    register_early_provider(
+        std::make_unique<metrics::MotherboardMetricsProvider>());
+#endif
+
+    // Register ScreenInfoMetricsProvider.
+    register_early_provider(
+        std::make_unique<metrics::ScreenInfoMetricsProvider>());
 
     delegating_provider.ProvideSystemProfileMetricsWithLogCreationTime(
         base::TimeTicks(), &system_profile);
@@ -189,14 +209,14 @@ base::FilePath StartupData::GetProfileBaseNameForStartup(
     const PrefService& local_state,
     const base::CommandLine& command_line,
     const base::FilePath& user_data_dir) {
-  // Only the flag may start a non-Default profile, the same as
+  // Only AndroidMultiprofile may start a non-Default profile, the same as
   // ProfileManager::GetInitialProfileDir(), which opens this profile first.
-  if (!profiles::IsAndroidMultiprofileStartupDataEnabled()) {
+  if (!profiles::IsMultipleProfilesEnabled()) {
     return base::FilePath::FromASCII(chrome::kInitialProfile);
   }
 
-  base::FilePath command_line_profile = profiles::GetProfileDirFromCommandLine(
-      command_line, user_data_dir, local_state);
+  base::FilePath command_line_profile =
+      profiles::GetProfileDirFromCommandLine(command_line, user_data_dir);
   if (!command_line_profile.empty()) {
     return command_line_profile;
   }

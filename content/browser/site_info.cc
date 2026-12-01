@@ -69,16 +69,6 @@ std::optional<GURL> GetWebUIProcessLockURL(const GURL& url) {
     return std::nullopt;
   }
 
-#if !BUILDFLAG(IS_ANDROID)
-  if (features::kInitialWebUIUseSeparateProcess.Get() &&
-      GetContentClient()->browser()->IsInitialWebUIURL(url)) {
-    // If initial WebUIs need to use a different process separate from other
-    // WebUIs, use their own site URL for the process lock instead of the
-    // shared host.
-    return std::nullopt;
-  }
-#endif
-
   std::optional<std::string_view> lock_host =
       WebUIConfigMap::GetInstance().GetProcessLockHost(url);
   if (!lock_host.has_value()) {
@@ -611,6 +601,10 @@ bool SiteInfo::IsGuest() const {
   return is_guest_;
 }
 
+bool SiteInfo::IsErrorPage() const {
+  return site_url_ == GetErrorPageSiteAndLockURL();
+}
+
 bool SiteInfo::IsWebUI() const {
   return std::ranges::contains(URLDataManagerBackend::GetWebUISchemes(),
                                site_url_.scheme());
@@ -859,7 +853,8 @@ bool SiteInfo::ShouldUseProcessPerSite(BrowserContext* browser_context) const {
   // Returns true if we should use the process-per-site model.  This will be
   // the case if the --process-per-site switch is specified, or in
   // process-per-site-instance for particular sites (e.g., NTP). Note that
-  // --single-process is handled in ShouldTryToUseExistingProcessHost.
+  // --single-process is handled in
+  // `RenderProcessHost::IsProcessLimitReached()`.
   const base::CommandLine& command_line =
       *base::CommandLine::ForCurrentProcess();
   if (command_line.HasSwitch(switches::kProcessPerSite)) {
@@ -869,7 +864,7 @@ bool SiteInfo::ShouldUseProcessPerSite(BrowserContext* browser_context) const {
   // Error pages should use process-per-site model, as it is useful to
   // consolidate them to minimize resource usage and there is no security
   // drawback to combining them all in the same process.
-  if (is_error_page()) {
+  if (IsErrorPage()) {
     return true;
   }
 
@@ -913,10 +908,6 @@ void SiteInfo::WriteIntoTrace(perfetto::TracedValue context) const {
   dict.Add("is_guest", is_guest_);
   dict.Add("is_fenced", is_fenced_);
   dict.Add("shard", SiteShardToString(shard_));
-}
-
-bool SiteInfo::is_error_page() const {
-  return site_url_ == GetErrorPageSiteAndLockURL();
 }
 
 // static
@@ -1003,12 +994,18 @@ AgentClusterKey SiteInfo::GetAgentClusterKeyForURL(
       url_info.oac_header_request.value_or(
           isolation_context.default_isolation_state());
 
-  // We want to skip process-isolation if this is an ad URL without an explicit
-  // header.
+  // Skip process isolation for an ad URL without an explicit OAC header.
+  // `is_ad_tagged_for_site_keying` is only set after checking
+  // AreAdsExcludedFromOriginKeyedProcesses(), or from an existing site-keyed by
+  // default lock when PerformJailAndCitadelChecks() recomputes the expected
+  // ProcessLock. We explicitly do not re-evaluate
+  // AreAdsExcludedFromOriginKeyedProcesses() here, since its policy inputs can
+  // change mid-session after the decision or lock was established. Check the
+  // feature last, since it activates the field trial.
   if (url_info.is_ad_tagged_for_site_keying &&
-      base::FeatureList::IsEnabled(features::kExcludeAdsFromOriginIsolation) &&
       !url_info.oac_header_request.has_value() &&
-      oac_isolation_state.is_origin_agent_cluster()) {
+      oac_isolation_state.is_origin_agent_cluster() &&
+      base::FeatureList::IsEnabled(features::kExcludeAdsFromOriginIsolation)) {
     oac_isolation_state =
         OriginAgentClusterIsolationState::CreateForOriginAgentCluster(
             /*had_oac_request=*/false,

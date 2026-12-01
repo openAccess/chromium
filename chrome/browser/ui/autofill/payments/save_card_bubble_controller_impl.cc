@@ -172,17 +172,22 @@ void SaveCardBubbleControllerImpl::OfferUploadSave(
   }
 
   // Don't show the bubble if it's already visible or cannot be shown.
-  if (!GetAutofillBubbleHandler()) {
-    return;
+  std::optional<autofill_metrics::SaveCardPromptOffer> not_shown_reason;
+  if (bubble_view()) {
+    not_shown_reason =
+        autofill_metrics::SaveCardPromptOffer::kNotShownAnotherPromptShowing;
+  } else if (!MaySetUpBubble()) {
+    not_shown_reason =
+        autofill_metrics::SaveCardPromptOffer::kNotShownAnotherPromptQueued;
+  } else if (!GetAutofillBubbleHandler()) {
+    not_shown_reason = autofill_metrics::SaveCardPromptOffer::
+        kNotShownBubbleHandlerUnavailable;
   }
-  if (bubble_view() || !MaySetUpBubble()) {
+  if (not_shown_reason) {
     if (options.card_save_type == payments::PaymentsAutofillClient::
                                       CardSaveType::kCardholderNameUpdateOnly) {
       autofill_metrics::LogCardholderNameUpdateFlowPromptOffer(
-          bubble_view() ? autofill_metrics::SaveCardPromptOffer::
-                              kNotShownAnotherPromptShowing
-                        : autofill_metrics::SaveCardPromptOffer::
-                              kNotShownAnotherPromptQueued);
+          *not_shown_reason);
     }
     return;
   }
@@ -365,9 +370,7 @@ std::u16string SaveCardBubbleControllerImpl::GetExplanatoryMessage() const {
 
   if (current_bubble_type_ == PaymentsBubbleType::kUploadCvcSave) {
     return l10n_util::GetStringUTF16(
-        base::FeatureList::IsEnabled(features::kAutofillEnableWalletBranding)
-            ? IDS_AUTOFILL_SAVE_CVC_TO_WALLET_PROMPT_EXPLANATION_UPLOAD
-            : IDS_AUTOFILL_SAVE_CVC_PROMPT_EXPLANATION_UPLOAD);
+        IDS_AUTOFILL_SAVE_CVC_TO_WALLET_PROMPT_EXPLANATION_UPLOAD);
   }
 
   if (current_bubble_type_ == PaymentsBubbleType::kUploadCardholderNameUpdate ||
@@ -385,12 +388,9 @@ std::u16string SaveCardBubbleControllerImpl::GetExplanatoryMessage() const {
   }
 
   return l10n_util::GetStringUTF16(
-      base::FeatureList::IsEnabled(features::kAutofillEnableWalletBranding)
-          ? (base::FeatureList::IsEnabled(
-                 features::kAutofillEnableWalletBrandingV2)
-                 ? IDS_AUTOFILL_SAVE_CARD_PROMPT_UPLOAD_TO_WALLET_V2_EXPLANATION
-                 : IDS_AUTOFILL_SAVE_CARD_PROMPT_UPLOAD_TO_WALLET_EXPLANATION_SECURITY)
-          : IDS_AUTOFILL_SAVE_CARD_PROMPT_UPLOAD_EXPLANATION_SECURITY);
+      base::FeatureList::IsEnabled(features::kAutofillEnableWalletBrandingV2)
+          ? IDS_AUTOFILL_SAVE_CARD_PROMPT_UPLOAD_TO_WALLET_V2_EXPLANATION
+          : IDS_AUTOFILL_SAVE_CARD_PROMPT_UPLOAD_TO_WALLET_EXPLANATION_SECURITY);
 }
 
 std::u16string SaveCardBubbleControllerImpl::GetAcceptButtonText() const {
@@ -865,16 +865,17 @@ SaveCardBubbleControllerImpl::GetPageActionTooltipText() {
 }
 #endif  // !BUILDFLAG(IS_ANDROID)
 
-void SaveCardBubbleControllerImpl::DoShowBubble() {
+AutofillBubbleBase* SaveCardBubbleControllerImpl::DoShowBubble() {
   if (!IsWebContentsActive()) {
-    return;
+    return nullptr;
   }
 
   AutofillBubbleHandler* autofill_bubble_handler = GetAutofillBubbleHandler();
   CHECK(autofill_bubble_handler);
+  AutofillBubbleBase* bubble = nullptr;
   if (current_bubble_type_ == PaymentsBubbleType::kUploadComplete) {
-    SetBubbleView(*autofill_bubble_handler->ShowSaveCardConfirmationBubble(
-        web_contents(), this));
+    bubble = autofill_bubble_handler->ShowSaveCardConfirmationBubble(
+        web_contents(), this);
     // Auto close confirmation bubble when card saved is successful.
     if (confirmation_ui_params_->is_success) {
       auto_close_confirmation_timer_.Start(
@@ -883,17 +884,17 @@ void SaveCardBubbleControllerImpl::DoShowBubble() {
                          weak_ptr_factory_.GetWeakPtr()));
     }
   } else {
-    SetBubbleView(*autofill_bubble_handler->ShowSaveCreditCardBubble(
-        web_contents(), this, is_triggered_by_user_gesture_));
+    bubble = autofill_bubble_handler->ShowSaveCreditCardBubble(
+        web_contents(), this, is_triggered_by_user_gesture_);
   }
-  CHECK(bubble_view());
+  CHECK(bubble);
 
   // Do not log metrics for re-shows triggered by link clicks.
   // TODO(issuetracker.google.com/316391673): Determine whether we should log
   // metrics when using `was_url_opened_`.
   if (was_url_opened_) {
     was_url_opened_ = false;
-    return;
+    return bubble;
   }
 
   switch (current_bubble_type_) {
@@ -941,6 +942,7 @@ void SaveCardBubbleControllerImpl::DoShowBubble() {
     case PaymentsBubbleType::kInactive:
       NOTREACHED();
   }
+  return bubble;
 }
 
 bool SaveCardBubbleControllerImpl::CanBeReshown() const {

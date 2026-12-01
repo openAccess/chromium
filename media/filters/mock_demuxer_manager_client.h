@@ -46,7 +46,7 @@ class MockDemuxerManagerClient : public DemuxerManager::Client {
   MOCK_METHOD(void, OnProgress, (), (override));
   MOCK_METHOD(void, OnError, (PipelineStatus), (override));
   MOCK_METHOD(void, StopForDemuxerReset, (), (override));
-  MOCK_METHOD(void, RestartForHls, (), (override));
+  MOCK_METHOD(void, RestartForDemuxerChange, (bool is_hls), (override));
 #if BUILDFLAG(ENABLE_HLS_DEMUXER)
   MOCK_METHOD(base::SequenceBound<HlsDataSourceProvider>,
               GetHlsDataSourceProvider,
@@ -56,7 +56,6 @@ class MockDemuxerManagerClient : public DemuxerManager::Client {
   MOCK_METHOD(bool, CouldPlayIfEnoughData, (), (override));
   MOCK_METHOD(void, MakeDemuxerThreadDumper, (Demuxer*), (override));
   MOCK_METHOD(double, CurrentTime, (), (const, override));
-  MOCK_METHOD(void, UpdateLoadedUrl, (const GURL&), (override));
   MOCK_METHOD(void, DemuxerRequestsSeek, (base::TimeDelta), (override));
 };
 

@@ -4,7 +4,12 @@
 
 #include "chrome/browser/ui/webui/ash/settings/pages/os_settings_sections.h"
 
+#include <memory>
+#include <utility>
+
 #include "ash/constants/ash_features.h"
+#include "base/check.h"
+#include "base/functional/callback.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/webui/ash/settings/pages/a11y/accessibility_section.h"
 #include "chrome/browser/ui/webui/ash/settings/pages/about/about_section.h"
@@ -37,6 +42,7 @@ using ::chromeos::settings::mojom::Section;
 OsSettingsSections::OsSettingsSections(
     PrefService* local_state,
     const ApplicationLocaleStorage* application_locale_storage,
+    MetricsServiceGetter metrics_service_getter,
     policy::BrowserPolicyConnectorAsh* browser_policy_connector_ash,
     system::TimeZoneResolverManager* timezone_resolver_manager,
     scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
@@ -48,8 +54,9 @@ OsSettingsSections::OsSettingsSections(
     ArcAppListPrefs* arc_app_list_prefs,
     signin::IdentityManager* identity_manager,
     CupsPrintersManager* printers_manager,
-    apps::AppServiceProxy* app_service_proxy,
+    apps::AppService* app_service,
     eche_app::EcheAppManager* eche_app_manager) {
+  CHECK(metrics_service_getter);
   CHECK(url_loader_factory);
 
   auto* prefs = profile->GetPrefs();
@@ -83,13 +90,14 @@ OsSettingsSections::OsSettingsSections(
              std::make_unique<PersonalizationSection>(
                  profile, search_tag_registry, prefs));
 
-  AddSection(mojom::Section::kApps, std::make_unique<AppsSection>(
-                                        profile, search_tag_registry, prefs,
-                                        arc_app_list_prefs, app_service_proxy));
+  AddSection(mojom::Section::kApps,
+             std::make_unique<AppsSection>(profile, search_tag_registry, prefs,
+                                           arc_app_list_prefs, app_service));
 
   AddSection(
       mojom::Section::kPrivacyAndSecurity,
       std::make_unique<PrivacySection>(local_state, application_locale_storage,
+                                       std::move(metrics_service_getter),
                                        profile, search_tag_registry, prefs));
 
   AddSection(

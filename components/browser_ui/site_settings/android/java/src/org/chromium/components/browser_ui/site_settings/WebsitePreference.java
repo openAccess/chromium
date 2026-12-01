@@ -136,18 +136,6 @@ class WebsitePreference extends ChromeImageViewPreference {
     }
 
     protected @Nullable String buildSummary() {
-        if (mSiteSettingsDelegate.isRelatedWebsiteSetsDataAccessEnabled()
-                && mSite.getRwsCookieInfo() != null) {
-            var rwsInfo = mSite.getRwsCookieInfo();
-            return getContext()
-                    .getResources()
-                    .getQuantityString(
-                            R.plurals.allsites_rws_list_summary,
-                            rwsInfo.getMembersCount(),
-                            Integer.toString(rwsInfo.getMembersCount()),
-                            rwsInfo.getOwner());
-        }
-
         if (hasSubPage()) {
             int numberSites =
                     assumeNonNull(
@@ -221,7 +209,7 @@ class WebsitePreference extends ChromeImageViewPreference {
                     R.drawable.ic_expand_more_horizontal_black_24dp,
                     getContext()
                             .getString(
-                                    R.string.webstorage_delete_data_content_description,
+                                    R.string.website_settings_site_more_options_a11y_label,
                                     buildTitle()),
                     (OnClickListener)
                             view -> {

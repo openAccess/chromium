@@ -4,12 +4,16 @@
 
 #import "ios/chrome/browser/credential_exchange/model/credential_exporter.h"
 
+#import <optional>
+#import <vector>
+
 #import "base/test/scoped_feature_list.h"
 #import "base/test/task_environment.h"
 #import "components/password_manager/core/browser/password_form.h"
 #import "components/password_manager/core/browser/password_store/password_form_converters.h"
 #import "components/password_manager/core/browser/ui/credential_ui_entry.h"
 #import "components/sync/protocol/webauthn_credential_specifics.pb.h"
+#import "components/trusted_vault/trusted_vault_key_and_version.h"
 #import "components/webauthn/core/browser/passkey_model_utils.h"
 #import "ios/chrome/browser/credential_exchange/model/credential_exchange_passkey.h"
 #import "ios/chrome/browser/credential_exchange/model/credential_exchange_password.h"
@@ -30,6 +34,11 @@ std::vector<uint8_t> GetTrustedVaultKey() {
   return {1, 2, 3, 4, 5};
 }
 
+trusted_vault::TrustedVaultKeyAndVersion GetTrustedVaultKeyAndVersion() {
+  return trusted_vault::TrustedVaultKeyAndVersion(GetTrustedVaultKey(),
+                                                  /*version=*/1);
+}
+
 NSData* ToNSData(const std::string& str) {
   return [NSData dataWithBytes:str.data() length:str.size()];
 }
@@ -46,9 +55,14 @@ password_manager::StoredCredential CreateStoredCredential() {
   return cred;
 }
 
+std::vector<uint8_t> GetWrongTrustedVaultKey() {
+  return {9, 8, 7, 6, 5};
+}
+
 struct PasskeyOptions {
   bool include_hmac_secret = false;
   bool include_large_blob = false;
+  std::optional<int32_t> key_version = std::nullopt;
 };
 
 sync_pb::WebauthnCredentialSpecifics CreatePasskeySpecifics(
@@ -60,6 +74,9 @@ sync_pb::WebauthnCredentialSpecifics CreatePasskeySpecifics(
   passkey.set_user_name("userName");
   passkey.set_user_display_name("userDisplayName");
   passkey.set_creation_time(123456789000);
+  if (options.key_version.has_value()) {
+    passkey.set_key_version(*options.key_version);
+  }
   std::vector<uint8_t> private_key = {'p', 'r', 'i', 'v', 'a', 't',
                                       'e', '_', 'k', 'e', 'y'};
   sync_pb::WebauthnCredentialSpecifics_Encrypted encrypted;
@@ -177,7 +194,7 @@ TEST_F(CredentialExporterTest, ExportsPasskeys) {
 
     [exporter startExportWithPasswords:{}
                               passkeys:{CreatePasskeySpecifics({})}
-                      trustedVaultKeys:{GetTrustedVaultKey()}
+                      trustedVaultKeys:{GetTrustedVaultKeyAndVersion()}
                              userEmail:kUserEmail];
 
     [mockExportManager verify];
@@ -207,7 +224,7 @@ TEST_F(CredentialExporterTest, ExportsPasskeysWithHmacSecret) {
     [exporter startExportWithPasswords:{}
                               passkeys:{CreatePasskeySpecifics(
                                            {.include_hmac_secret = true})}
-                      trustedVaultKeys:{GetTrustedVaultKey()}
+                      trustedVaultKeys:{GetTrustedVaultKeyAndVersion()}
                              userEmail:kUserEmail];
 
     [mockExportManager verify];
@@ -238,7 +255,7 @@ TEST_F(CredentialExporterTest, ExportsPasskeysWithLargeBlob) {
     [exporter startExportWithPasswords:{}
                               passkeys:{CreatePasskeySpecifics(
                                            {.include_large_blob = true})}
-                      trustedVaultKeys:{GetTrustedVaultKey()}
+                      trustedVaultKeys:{GetTrustedVaultKeyAndVersion()}
                              userEmail:kUserEmail];
 
     [mockExportManager verify];
@@ -278,10 +295,105 @@ TEST_F(CredentialExporterFidoExtensionsDisabledTest,
                               passkeys:{CreatePasskeySpecifics(
                                            {.include_hmac_secret = true,
                                             .include_large_blob = true})}
-                      trustedVaultKeys:{GetTrustedVaultKey()}
+                      trustedVaultKeys:{GetTrustedVaultKeyAndVersion()}
                              userEmail:kUserEmail];
 
     [mockExportManager verify];
+  }
+}
+
+TEST_F(CredentialExporterTest, ExportsPasskeysWithMatchingKeyVersion) {
+  if (!@available(iOS 26, *)) {
+    GTEST_SKIP() << "CredentialExportManager is only available on iOS 26+";
+  } else {
+    CredentialExportManager* mock_export_manager =
+        OCMClassMock([CredentialExportManager class]);
+    OCMStub([((id)mock_export_manager) alloc]).andReturn(mock_export_manager);
+    CredentialExporter* exporter =
+        [[CredentialExporter alloc] initWithWindow:window_
+                                          delegate:mock_delegate_];
+
+    OCMExpect([mock_export_manager
+        startExportWithPasswords:@[]
+                        passkeys:@[ CreateCredentialExchangePasskey() ]
+                          window:window_
+                       userEmail:kUserEmail
+                    exporterName:[OCMArg any]]);
+
+    [exporter
+        startExportWithPasswords:{}
+                        passkeys:{CreatePasskeySpecifics({.key_version = 2})}
+                trustedVaultKeys:{trusted_vault::TrustedVaultKeyAndVersion(
+                                      GetWrongTrustedVaultKey(), /*version=*/1),
+                                  trusted_vault::TrustedVaultKeyAndVersion(
+                                      GetTrustedVaultKey(), /*version=*/2),
+                                  trusted_vault::TrustedVaultKeyAndVersion(
+                                      GetWrongTrustedVaultKey(), /*version=*/3)}
+                       userEmail:kUserEmail];
+
+    EXPECT_OCMOCK_VERIFY((OCMockObject*)mock_export_manager);
+  }
+}
+
+TEST_F(CredentialExporterTest, SkipsPasskeysWithMismatchedKeyVersion) {
+  if (!@available(iOS 26, *)) {
+    GTEST_SKIP() << "CredentialExportManager is only available on iOS 26+";
+  } else {
+    CredentialExportManager* mock_export_manager =
+        OCMClassMock([CredentialExportManager class]);
+    OCMStub([((id)mock_export_manager) alloc]).andReturn(mock_export_manager);
+    CredentialExporter* exporter =
+        [[CredentialExporter alloc] initWithWindow:window_
+                                          delegate:mock_delegate_];
+
+    OCMExpect([mock_export_manager startExportWithPasswords:@[]
+                                                   passkeys:@[]
+                                                     window:window_
+                                                  userEmail:kUserEmail
+                                               exporterName:[OCMArg any]]);
+
+    [exporter
+        startExportWithPasswords:{}
+                        passkeys:{CreatePasskeySpecifics({.key_version = 2})}
+                trustedVaultKeys:{trusted_vault::TrustedVaultKeyAndVersion(
+                                      GetTrustedVaultKey(), /*version=*/1),
+                                  trusted_vault::TrustedVaultKeyAndVersion(
+                                      GetWrongTrustedVaultKey(), /*version=*/2)}
+                       userEmail:kUserEmail];
+
+    EXPECT_OCMOCK_VERIFY((OCMockObject*)mock_export_manager);
+  }
+}
+
+TEST_F(CredentialExporterTest,
+       ExportsLegacyPasskeysWithoutKeyVersionUsingMultipleKeys) {
+  if (!@available(iOS 26, *)) {
+    GTEST_SKIP() << "CredentialExportManager is only available on iOS 26+";
+  } else {
+    CredentialExportManager* mock_export_manager =
+        OCMClassMock([CredentialExportManager class]);
+    OCMStub([((id)mock_export_manager) alloc]).andReturn(mock_export_manager);
+    CredentialExporter* exporter =
+        [[CredentialExporter alloc] initWithWindow:window_
+                                          delegate:mock_delegate_];
+
+    OCMExpect([mock_export_manager
+        startExportWithPasswords:@[]
+                        passkeys:@[ CreateCredentialExchangePasskey() ]
+                          window:window_
+                       userEmail:kUserEmail
+                    exporterName:[OCMArg any]]);
+
+    [exporter
+        startExportWithPasswords:{}
+                        passkeys:{CreatePasskeySpecifics({})}
+                trustedVaultKeys:{trusted_vault::TrustedVaultKeyAndVersion(
+                                      GetTrustedVaultKey(), /*version=*/1),
+                                  trusted_vault::TrustedVaultKeyAndVersion(
+                                      GetWrongTrustedVaultKey(), /*version=*/2)}
+                       userEmail:kUserEmail];
+
+    EXPECT_OCMOCK_VERIFY((OCMockObject*)mock_export_manager);
   }
 }
 

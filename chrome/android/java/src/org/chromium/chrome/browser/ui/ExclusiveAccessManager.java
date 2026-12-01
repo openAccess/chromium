@@ -5,6 +5,9 @@
 package org.chromium.chrome.browser.ui;
 
 import android.os.Bundle;
+import android.view.KeyEvent;
+
+import androidx.annotation.VisibleForTesting;
 
 import org.jni_zero.JniPtr;
 import org.jni_zero.JniType;
@@ -21,10 +24,11 @@ import org.chromium.build.annotations.MonotonicNonNull;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.ActivityTabProvider;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.fullscreen.FullscreenManager;
 import org.chromium.chrome.browser.fullscreen.FullscreenOptions;
+import org.chromium.chrome.browser.fullscreen.ImmersiveModeMetrics.ImmersiveModeExitReason;
 import org.chromium.chrome.browser.tab.Tab;
-import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelObserver;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateManager;
@@ -49,7 +53,9 @@ public class ExclusiveAccessManager
     @JniType("::ExclusiveAccessManagerAndroid")
     interface NativeExclusiveAccessManagerAndroid extends JniTypeToken {}
 
-    private static final String LATEST_FULLSCREEN_OPTIONS = "latest_fullscreen_options";
+    @VisibleForTesting
+    public static final String LATEST_FULLSCREEN_OPTIONS = "latest_fullscreen_options";
+
     private @Nullable JniUniquePtr<NativeExclusiveAccessManagerAndroid>
             mExclusiveAccessManagerAndroidNativePointer;
     private final FullscreenManager mFullscreenManager;
@@ -89,9 +95,7 @@ public class ExclusiveAccessManager
                     @Override
                     public void willCloseTabs(
                             List<Tab> tabs, boolean isAllTabs, boolean allowUndo) {
-                        if (mExclusiveAccessManagerAndroidNativePointer == null) {
-                            return;
-                        }
+                        assert mExclusiveAccessManagerAndroidNativePointer != null;
                         mLatestFullscreenOptions = null;
                         for (Tab tab : tabs) {
                             ExclusiveAccessManagerJni.get()
@@ -120,16 +124,23 @@ public class ExclusiveAccessManager
                 ExclusiveAccessManagerJni.get()
                         .init(this, windowAndroid, mFullscreenManager, activityTabProvider);
 
-        for (TabModel model : modelSelector.getModels()) {
-            model.addObserver(mTabModelObserver);
-        }
+        modelSelector.addObserverToAllModels(mTabModelObserver);
 
         if (mPendingFullscreen) {
-            Tab tab = mTabModelSelector.getCurrentTab();
-            // There always should be an active tab and fullscreen options  available if
-            // mPendingFullscreen is on
-            assert tab != null;
+            // Fullscreen options are always available if mPendingFullscreen is on.
             assert mLatestFullscreenOptions != null;
+            Tab tab = mTabModelSelector.getCurrentTab();
+            if (tab == null) {
+                // The current tab can be missing when the Activity adds it to the tab model
+                // asynchronously, e.g. an off-the-record Custom Tab defers tab creation until
+                // its cookies are restored. Fullscreen is not re-entered in that case. Drop the
+                // options as nothing was entered: keeping them would de-duplicate the next
+                // identical request in enterFullscreenModeForTab() and save them again in
+                // saveFullscreenState().
+                mLatestFullscreenOptions = null;
+                mPendingFullscreen = false;
+                return;
+            }
             final @Nullable WebContents webContents = tab.getWebContents();
             // Right now we only allow non native pages to go fullscreen via this API. This is
             // caused by the native side which always requires WebContents to be present. This
@@ -238,7 +249,8 @@ public class ExclusiveAccessManager
     }
 
     /**
-     * Toggles browser-initiated fullscreen mode (e.g. from the 3-dot app menu button).
+     * Toggles browser-initiated fullscreen mode (e.g. from the 3-dot app menu button or F11
+     * keyboard shortcut).
      *
      * @param userInitiated whether the toggle was directly initiated by the user.
      */
@@ -246,9 +258,34 @@ public class ExclusiveAccessManager
         if (mExclusiveAccessManagerAndroidNativePointer == null) {
             return;
         }
+        // Start tracking a Browser immersive mode session when entering Browser immersive mode;
+        // when exiting, default to OTHER if no specific exit reason (e.g. KEYBOARD_SHORTCUT) was
+        // already set, so the native ExitFullscreen callback does not misattribute it to
+        // PRESS_AND_HOLD_ESCAPE.
+        boolean isExiting = mFullscreenManager.getPersistentFullscreenMode();
+        if (!isExiting) {
+            mFullscreenManager.onEnterBrowserImmersiveMode();
+        } else {
+            mLatestFullscreenOptions = null;
+            mFullscreenManager.setPendingBrowserImmersiveExitReasonIfUnset(
+                    ImmersiveModeExitReason.OTHER);
+        }
         ExclusiveAccessManagerJni.get()
                 .toggleBrowserFullscreenMode(
                         mExclusiveAccessManagerAndroidNativePointer, userInitiated);
+        if (isExiting) {
+            mFullscreenManager.clearPendingBrowserImmersiveExitReason();
+        }
+    }
+
+    /** Exits exclusive access in response to a back-press / back-swipe gesture. */
+    void exitExclusiveAccessFromBackPress() {
+        if (mExclusiveAccessManagerAndroidNativePointer == null) {
+            return;
+        }
+        mFullscreenManager.setPendingBrowserImmersiveExitReasonIfUnset(
+                ImmersiveModeExitReason.BACK_PRESS);
+        exitExclusiveAccess();
     }
 
     /** Force exit of all exclusive access controllers */
@@ -257,8 +294,11 @@ public class ExclusiveAccessManager
             return;
         }
         mLatestFullscreenOptions = null;
+        mFullscreenManager.setPendingBrowserImmersiveExitReasonIfUnset(
+                ImmersiveModeExitReason.OTHER);
         ExclusiveAccessManagerJni.get()
                 .exitExclusiveAccess(mExclusiveAccessManagerAndroidNativePointer);
+        mFullscreenManager.clearPendingBrowserImmersiveExitReason();
         // Re-check exclusive access state: e.g. when in nested fullscreen (tab fullscreen on top
         // of browser immersive mode), exiting once only exits tab fullscreen while
         // browser immersive mode remains active.
@@ -275,12 +315,25 @@ public class ExclusiveAccessManager
             return;
         }
         mLatestFullscreenOptions = null;
+        // Default to OTHER if a caller (e.g. desktop windowing or activity hidden) has not already
+        // set a specific exit reason (for example, TabHidingType.TAB_SWITCHER_SHOWN), so the
+        // native ExitFullscreen callback does not misattribute the exit to PRESS_AND_HOLD_ESCAPE.
+        mFullscreenManager.setPendingBrowserImmersiveExitReasonIfUnset(
+                ImmersiveModeExitReason.OTHER);
         ExclusiveAccessManagerJni.get()
                 .exitAllExclusiveAccess(mExclusiveAccessManagerAndroidNativePointer);
+        mFullscreenManager.clearPendingBrowserImmersiveExitReason();
         // Unlike single-step exitExclusiveAccess() (where browser immersive mode may remain active
         // after exiting nested tab fullscreen), exitAllExclusiveAccess() tears down all exclusive
         // access layers at once, so no exclusive access remains active.
         mExclusiveAccessState.set(false);
+    }
+
+    /** Hides the fullscreen exit notice when the activity enters picture-in-picture. */
+    public void hideExclusiveAccessBubble() {
+        if (mExclusiveAccessManagerAndroidNativePointer == null) return;
+        ExclusiveAccessManagerJni.get()
+                .hideExclusiveAccessBubble(mExclusiveAccessManagerAndroidNativePointer);
     }
 
     /** Checks if any of the fullscreen, keyboard lock or pointer lock is on */
@@ -332,6 +385,50 @@ public class ExclusiveAccessManager
             // Re-check exclusive access state when the Escape key was consumed (e.g. when in
             // nested fullscreen, pressing Esc once exits tab fullscreen back to browser immersive
             // mode, so exclusive access remains active).
+            mExclusiveAccessState.set(hasExclusiveAccess());
+        }
+        return handled;
+    }
+
+    /**
+     * Pre-handles an Android Escape {@link KeyEvent} when no {@link
+     * org.chromium.components.embedder_support.view.ContentView} is focused (e.g. on NTP or native
+     * pages), forwarding Escape press/release events to native {@link
+     * ExclusiveAccessManagerAndroid} so long-pressing Esc still exits immersive mode.
+     *
+     * @param event The Android key event to inspect.
+     * @return {@code true} if the event was consumed.
+     */
+    public boolean preHandleEscapeKeyEvent(KeyEvent event) {
+        if (!ChromeFeatureList.sAndroidZoomImmersive.isEnabled()
+                || mExclusiveAccessManagerAndroidNativePointer == null
+                || event.getKeyCode() != KeyEvent.KEYCODE_ESCAPE) {
+            return false;
+        }
+        int action = event.getAction();
+        // Since this method only handles the Esc key, we only care about key up and down.
+        if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) {
+            return false;
+        }
+        boolean isKeyDown = action == KeyEvent.ACTION_DOWN;
+        // Skip key-down when no exclusive access mode is active so non-fullscreen Esc presses
+        // (e.g. on NTP/omnibox) do not cross JNI or start hold timers. Key-up is still forwarded
+        // so any running timer is stopped if exclusive access exited mid-hold.
+        if (isKeyDown && !mExclusiveAccessState.get()) {
+            return false;
+        }
+        // Skip auto-repeat key-down events: native starts the long-press timer on the initial
+        // key-down and stops it on key-up.
+        if (isKeyDown && event.getRepeatCount() > 0) {
+            return false;
+        }
+        boolean handled =
+                ExclusiveAccessManagerJni.get()
+                        .preHandleEscapeKeyEvent(
+                                mExclusiveAccessManagerAndroidNativePointer,
+                                /* isKeyDown= */ isKeyDown,
+                                /* metaState= */ event.getMetaState());
+        if (handled) {
             mExclusiveAccessState.set(hasExclusiveAccess());
         }
         return handled;
@@ -455,6 +552,8 @@ public class ExclusiveAccessManager
             // When the window transitions into desktop windowing mode, exit all fullscreen layers
             // (both tab fullscreen and browser immersive mode) so browser immersive mode does not
             // remain active inside a desktop window.
+            mFullscreenManager.setPendingBrowserImmersiveExitReasonIfUnset(
+                    ImmersiveModeExitReason.DESKTOP_WINDOWING_MODE_CHANGED);
             exitAllExclusiveAccess();
         }
     }
@@ -462,15 +561,14 @@ public class ExclusiveAccessManager
     /** Cleanup function which should be called when owning object is destroyed. */
     @Override
     public void destroy() {
+        if (mTabModelSelector != null) {
+            mTabModelSelector.removeObserverFromAllModels(mTabModelObserver);
+            mTabModelSelector = null;
+        }
+        if (mDesktopWindowStateManager != null) mDesktopWindowStateManager.removeObserver(this);
         if (mExclusiveAccessManagerAndroidNativePointer != null) {
             mExclusiveAccessManagerAndroidNativePointer.destroy();
             mExclusiveAccessManagerAndroidNativePointer = null;
-        }
-        if (mDesktopWindowStateManager != null) mDesktopWindowStateManager.removeObserver(this);
-        if (mTabModelSelector != null) {
-            for (TabModel model : mTabModelSelector.getModels()) {
-                model.removeObserver(mTabModelObserver);
-            }
         }
     }
 
@@ -505,6 +603,9 @@ public class ExclusiveAccessManager
         boolean preHandleKeyboardEvent(
                 JniPtr<NativeExclusiveAccessManagerAndroid> self, long nativeKeyEvent);
 
+        boolean preHandleEscapeKeyEvent(
+                JniPtr<NativeExclusiveAccessManagerAndroid> self, boolean isKeyDown, int metaState);
+
         void requestKeyboardLock(
                 JniPtr<NativeExclusiveAccessManagerAndroid> self,
                 WebContents webContents,
@@ -528,6 +629,8 @@ public class ExclusiveAccessManager
         void exitExclusiveAccess(JniPtr<NativeExclusiveAccessManagerAndroid> self);
 
         void exitAllExclusiveAccess(JniPtr<NativeExclusiveAccessManagerAndroid> self);
+
+        void hideExclusiveAccessBubble(JniPtr<NativeExclusiveAccessManagerAndroid> self);
 
         boolean hasExclusiveAccess(JniPtr<NativeExclusiveAccessManagerAndroid> self);
 

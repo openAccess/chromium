@@ -103,6 +103,8 @@ class BottomSheetCoordinator
     /** The view that contains the sheet. */
     private ViewGroup mSheetContainer;
 
+    private @Nullable BottomSheetContainerDelegate mSheetContainerDelegate;
+
     /** The height of the screen in the previous layout pass. */
     private int mPreviousScreenHeight;
 
@@ -223,6 +225,7 @@ class BottomSheetCoordinator
             mContainerLayoutChangeListener = null;
         }
         mMediator.destroy();
+        mSheetContainerDelegate = null;
         endAnimations();
     }
 
@@ -276,7 +279,9 @@ class BottomSheetCoordinator
         mMediator.setEdgeToEdgeBottomInsetSupplier(edgeToEdgeBottomInsetSupplier);
         mMediator.setKeyboardInsetSupplier(mInsetObserver.getSupplierForKeyboardInset());
         mSheetContainer = (ViewGroup) mView.getParent();
-        mMediator.setContainerBottomMarginApplier(this::applyContainerBottomMargin);
+        BottomSheetContainerDelegate delegate = new BottomSheetContainerDelegate(mSheetContainer);
+        mSheetContainerDelegate = delegate;
+        mMediator.setSheetContainerDelegate(delegate);
         onAppHeaderHeightChanged(appHeaderHeight);
         setBottomMargin(bottomMargin);
 
@@ -1061,24 +1066,11 @@ class BottomSheetCoordinator
         return mMediator.isSheetOpen();
     }
 
-    private void updateContainerClipping(boolean isPopup) {
-        if (mSheetContainer == null) return;
-        // Container child clipping must always remain false so both mobile top-shadow
-        // translations and popup glow can render past bounds without being sliced.
-        mSheetContainer.setClipChildren(false);
-        mSheetContainer.setClipToPadding(!isPopup);
-        if (mSheetContainer.getParent() instanceof ViewGroup parent) {
-            parent.setClipChildren(!isPopup);
-            parent.setClipToPadding(!isPopup);
-        }
-    }
-
     private void updateSheetLayoutMode(@SheetLayoutMode int mode) {
         mMediator.setSheetLayoutMode(mode);
         boolean isPopup = mode == SheetLayoutMode.DESKTOP_POPUP;
         mMediator.updateContainerBottomMargin();
         mMediator.updateCloseButton(isPopup, getCurrentSheetContent());
-        updateContainerClipping(isPopup);
     }
 
     /**
@@ -1484,7 +1476,17 @@ class BottomSheetCoordinator
     }
 
     void setBottomMargin(@Px int bottomMargin) {
+        @Px int previousEdgeToEdgeBottomInset = getEdgeToEdgeBottomInset();
         mMediator.setBottomMargin(bottomMargin);
+        if (getCurrentSheetContent() == null
+                || getEdgeToEdgeBottomInset() == previousEdgeToEdgeBottomInset) {
+            return;
+        }
+        // The edge-to-edge bottom inset only applies while the container has no bottom margin.
+        // Apply the content padding that depends on it now, before the layout pass that resizes
+        // the container. Padding changed from a layout callback during that pass would not be laid
+        // out, leaving the bottom of the content clipped (crbug.com/572884371).
+        updateContentContainerHeight();
     }
 
     void onSheetBackgroundColorOverrideChanged() {
@@ -1555,6 +1557,9 @@ class BottomSheetCoordinator
 
     void setSheetContainerForTesting(ViewGroup sheetContainer) {
         mSheetContainer = sheetContainer;
+        if (mSheetContainerDelegate != null) {
+            mSheetContainerDelegate.setSheetContainerForTesting(sheetContainer); // IN-TEST
+        }
         mMediator.setSheetContainerDimensions(
                 sheetContainer.getWidth(), sheetContainer.getHeight());
     }
@@ -1576,6 +1581,11 @@ class BottomSheetCoordinator
             }
             endAnimations();
         }
+    }
+
+    /** Seeks the running settle animation to {@code fraction} without ending it. */
+    void setSettleAnimationFractionForTesting(float fraction) {
+        assumeNonNull(mSettleAnimator).setCurrentFraction(fraction);
     }
 
     /**
@@ -1609,12 +1619,6 @@ class BottomSheetCoordinator
         return mMediator.getStateBeforeKeyboardShownForTesting();
     }
 
-    private void applyContainerBottomMargin(@Px int bottomMargin) {
-        MarginLayoutParams layoutParams = (MarginLayoutParams) mSheetContainer.getLayoutParams();
-        layoutParams.bottomMargin = bottomMargin;
-        mSheetContainer.setLayoutParams(layoutParams);
-    }
-
     /**
      * Returns the projected height of the sheet's content container in pixels for the current
      * target IME state, or 0 if no sheet content is currently shown in HALF or FULL state.
@@ -1634,6 +1638,13 @@ class BottomSheetCoordinator
         @Px
         int topInset =
                 insets != null ? insets.getInsets(WindowInsetsCompat.Type.statusBars()).top : 0;
+        if (mSheetContainer.isAttachedToWindow() && mSheetContainer.isLaidOut()) {
+            int[] containerLoc = new int[2];
+            int[] decorLoc = new int[2];
+            mSheetContainer.getLocationInWindow(containerLoc);
+            decorView.getLocationInWindow(decorLoc);
+            topInset = Math.max(containerLoc[1] - decorLoc[1], mTopInset);
+        }
 
         return mMediator.getProjectedContentHeightForIme(
                 insets, decorHeight, topInset, mAppHeaderHeight, getHandlebarHeight());

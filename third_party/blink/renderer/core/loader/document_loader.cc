@@ -54,10 +54,12 @@
 #include "net/storage_access_api/status.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "services/network/public/cpp/client_hints.h"
+#include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/header_util.h"
 #include "services/network/public/cpp/no_vary_search_header_parser.h"
 #include "services/network/public/cpp/permissions_policy/permissions_policy_declaration.h"
 #include "services/network/public/cpp/web_sandbox_flags.h"
+#include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
 #include "services/network/public/mojom/timing_allow_origin.mojom-blink.h"
 #include "services/network/public/mojom/url_response_head.mojom-shared.h"
 #include "services/network/public/mojom/web_sandbox_flags.mojom-blink.h"
@@ -65,7 +67,6 @@
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/loader/javascript_framework_detection.h"
 #include "third_party/blink/public/common/loader/loading_behavior_flag.h"
-#include "third_party/blink/public/common/metrics/accept_language_and_content_language_usage.h"
 #include "third_party/blink/public/common/navigation/commit_url.h"
 #include "third_party/blink/public/common/scheme_registry.h"
 #include "third_party/blink/public/mojom/commit_result/commit_result.mojom-blink.h"
@@ -961,7 +962,7 @@ void DocumentLoader::DispatchLinkHeaderPreloads(
       GetResponse().HttpHeaderField(http_names::kLink),
       GetResponse().CurrentRequestUrl(), *frame_, frame_->GetDocument(), mode,
       viewport, nullptr /* alternate_resource_info */,
-      nullptr /* recursive_prefetch_token */);
+      nullptr /* recursive_prefetch_token */, nullptr /* initiator_world */);
 }
 
 void DocumentLoader::DispatchLcppFontPreloads(
@@ -982,11 +983,11 @@ void DocumentLoader::DispatchLcppFontPreloads(
     fonts_link.Append(font.GetString());
     fonts_link.Append(">; rel=\"preload\"; as=\"font\"");
   }
-  PreloadHelper::LoadLinksFromHeader(fonts_link.ToString(),
-                                     GetResponse().CurrentRequestUrl(), *frame_,
-                                     frame_->GetDocument(), mode, viewport,
-                                     nullptr /* alternate_resource_info */,
-                                     nullptr /* recursive_prefetch_token */);
+  PreloadHelper::LoadLinksFromHeader(
+      fonts_link, GetResponse().CurrentRequestUrl(), *frame_,
+      frame_->GetDocument(), mode, viewport,
+      nullptr /* alternate_resource_info */,
+      nullptr /* recursive_prefetch_token */, nullptr /* initiator_world */);
 }
 
 void DocumentLoader::DidChangePerformanceTiming() {
@@ -1078,25 +1079,23 @@ void DocumentLoader::RunURLAndHistoryUpdateSteps(
     FirePopstate fire_popstate,
     bool should_skip_screenshot,
     UserNavigationInvolvement involvement,
+    bool has_transient_user_activation,
     PerformanceTimelineEntryIdInfo interaction_id,
     bool is_browser_initiated,
     bool is_synchronously_committed,
     const SecurityOrigin* initiator_origin) {
-  // Unless the caller has explicitly provided an initiator (e.g. when
+  // Unless the caller has explicitly provided an initiator origin (e.g. when
   // committing an intercepted navigate event that was started by a different
-  // frame), use the security origin of this frame since callers of this
-  // method must already have performed same origin checks.
-  // is_browser_initiated is false and is_synchronously_committed is true
-  // because anything invoking this algorithm is a renderer-initiated navigation
-  // in this process.
+  // frame), use the security origin of this frame since direct callers of this
+  // method are same-origin synchronous updates in this frame.
   UpdateForSameDocumentNavigation(
       new_url, history_item, same_document_navigation_type, std::move(data),
       type, fire_popstate,
       initiator_origin ? initiator_origin
                        : frame_->DomWindow()->GetSecurityOrigin(),
       is_browser_initiated, is_synchronously_committed,
-      LocalFrame::HasTransientUserActivation(frame_), involvement,
-      /*has_ua_visual_transition*/ false, should_skip_screenshot,
+      has_transient_user_activation, involvement,
+      /*has_ua_visual_transition=*/false, should_skip_screenshot,
       interaction_id);
 }
 
@@ -1218,20 +1217,20 @@ void DocumentLoader::UpdateForSameDocumentNavigation(
     // Apply a heuristic to mitigate inaccurate stack tagging caused by common
     // API monkey patches (e.g., pushState or replaceState). This ensures the
     // execution is attributed to the true originator of the call.
-    AdTracker::MonkeyPatchableApi monkey_patchable_api =
-        AdTracker::MonkeyPatchableApi::kNone;
+    AdTracker::MonkeyPatchableApiSet monkey_patchable_apis;
     if (same_document_navigation_type ==
         mojom::blink::SameDocumentNavigationType::kHistoryApi) {
       if (type == WebFrameLoadType::kStandard) {
-        monkey_patchable_api = AdTracker::MonkeyPatchableApi::kHistoryPushState;
+        monkey_patchable_apis = {
+            AdTracker::MonkeyPatchableApi::kHistoryPushState};
       } else if (type == WebFrameLoadType::kReplaceCurrentItem) {
-        monkey_patchable_api =
-            AdTracker::MonkeyPatchableApi::kHistoryReplaceState;
+        monkey_patchable_apis = {
+            AdTracker::MonkeyPatchableApi::kHistoryReplaceState};
       }
     }
 
     caused_by_ad = ad_tracker->IsAdScriptInStack(
-        /*ignore_monkey_patch=*/monkey_patchable_api);
+        /*ignore_monkey_patches=*/monkey_patchable_apis);
   }
 
   if (frame_->DomWindow() &&
@@ -1243,6 +1242,8 @@ void DocumentLoader::UpdateForSameDocumentNavigation(
         .SetFromAd(caused_by_ad)
         .Record(frame_->DomWindow()->UkmRecorder());
   }
+
+  GetFrameLoader().ApplyAutoplayFlags(/*is_within_same_document=*/true);
 
   GetLocalFrameClient().DidFinishSameDocumentNavigation(
       commit_type, is_synchronously_committed, same_document_navigation_type,
@@ -1350,25 +1351,30 @@ void DocumentLoader::SetHistoryItemStateForCommit(
     return;
   }
 
+  WebHistoryCommitType history_commit_type = LoadTypeToCommitType(load_type);
+  bool is_same_origin_inert_commit =
+      history_commit_type == kWebHistoryInertCommit &&
+      SecurityOrigin::Create(old_item->Url())
+          ->CanAccess(SecurityOrigin::Create(history_item_->Url()).get());
+
   // The navigation API key corresponds to a "slot" in the back/forward list,
   // and should be shared for all replacing navigations so long as the
   // navigation isn't cross-origin.
-  WebHistoryCommitType history_commit_type = LoadTypeToCommitType(load_type);
-  if (history_commit_type == kWebHistoryInertCommit &&
-      SecurityOrigin::Create(old_item->Url())
-          ->CanAccess(SecurityOrigin::Create(history_item_->Url()).get())) {
+  if (is_same_origin_inert_commit) {
     history_item_->SetNavigationApiKey(old_item->GetNavigationApiKey());
   }
 
   // The navigation API id corresponds to a "session history entry", and so
-  // should be carried over across reloads.
-  if (IsReloadLoadType(load_type))
+  // should be carried over across same-origin reloads.
+  if (IsReloadLoadType(load_type) && is_same_origin_inert_commit) {
     history_item_->SetNavigationApiId(old_item->GetNavigationApiId());
+  }
 
   // The navigation API's state is stickier than the legacy History state. It
-  // always propagates by default to a same-document navigation.
+  // always propagates by default to a same-document navigation, and across
+  // same-origin reloads.
   if (navigation_type == HistoryNavigationType::kFragment ||
-      IsReloadLoadType(load_type)) {
+      (IsReloadLoadType(load_type) && is_same_origin_inert_commit)) {
     history_item_->SetNavigationApiState(old_item->GetNavigationApiState());
   }
 
@@ -1875,6 +1881,7 @@ mojom::CommitResult DocumentLoader::CommitSameDocumentNavigation(
     params->source_element = source_element;
     params->destination_item = history_item;
     params->initiator_origin = initiator_origin;
+    params->has_transient_user_activation = has_transient_user_activation;
     params->is_browser_initiated = is_browser_initiated;
     params->has_ua_visual_transition = has_ua_visual_transition;
     params->is_synchronously_committed_same_document =
@@ -2216,7 +2223,7 @@ void DocumentLoader::StartLoadingInternal() {
       response_.CurrentRequestUrl(), *GetFrame(), nullptr,
       PreloadHelper::LoadLinksFromHeaderMode::kDocumentBeforeCommit,
       nullptr /* viewport_description */, nullptr /* alternate_resource_info */,
-      nullptr /* recursive_prefetch_token */);
+      nullptr /* recursive_prefetch_token */, nullptr /* initiator_world */);
   GetFrameLoader().Progress().IncrementProgress(main_resource_identifier_,
                                                 response_);
   probe::DidReceiveResourceResponse(probe::ToCoreProbeSink(GetFrame()),
@@ -2487,6 +2494,7 @@ void DocumentLoader::DidCommitNavigation() {
   probe::DidCommitLoad(frame_, this);
 
   frame_->GetPage()->DidCommitLoad(frame_);
+  GetFrameLoader().ApplyAutoplayFlags(/*is_within_same_document=*/false);
 }
 
 Frame* DocumentLoader::CalculateOwnerFrame() {
@@ -2955,7 +2963,6 @@ void DocumentLoader::InitializeWindow(Document* owner_document) {
         owner_document->domWindow()->GetAgent()->GetAgentClusterKey();
   }
 
-  bool inherited_has_storage_access = false;
   // In some rare cases, we'll re-use a LocalDOMWindow for a new Document. For
   // example, when a script calls window.open("..."), the browser gives
   // JavaScript a window synchronously but kicks off the load in the window
@@ -2969,17 +2976,6 @@ void DocumentLoader::InitializeWindow(Document* owner_document) {
     auto* agent =
         GetWindowAgentForAgentClusterKey(frame_.Get(), agent_cluster_key);
     frame_->SetDOMWindow(MakeGarbageCollected<LocalDOMWindow>(*frame_, agent));
-
-    frame_->DomWindow()->SetStorageAccessApiStatus(storage_access_api_status_);
-    inherited_has_storage_access = [this]() -> bool {
-      switch (storage_access_api_status_) {
-        case net::StorageAccessApiStatus::kNone:
-          return false;
-        case net::StorageAccessApiStatus::kAccessViaAPI:
-          return true;
-      }
-      NOTREACHED();
-    }();
   } else {
     if (frame_->GetSettings()->GetShouldReuseGlobalForUnownedMainFrame() &&
         frame_->IsMainFrame()) {
@@ -3048,9 +3044,6 @@ void DocumentLoader::InitializeWindow(Document* owner_document) {
   content_security_notifier_ =
       HeapMojoRemote<mojom::blink::ContentSecurityNotifier>(
           frame_->DomWindow());
-
-  base::UmaHistogramBoolean("API.StorageAccess.DocumentInheritedStorageAccess",
-                            inherited_has_storage_access);
 
   frame_->DomWindow()->SetInitiatorStateToken(initiator_state_token_);
 
@@ -3288,6 +3281,25 @@ void DocumentLoader::CommitNavigation() {
         response_.HttpHeaderField(http_names::kDocumentPolicyReportOnly));
   }
 
+  if (base::FeatureList::IsEnabled(
+          network::features::kEnforceStorageAccessApiRestrictions) &&
+      !frame_->DomWindow()->IsFeatureEnabled(
+          network::mojom::blink::PermissionsPolicyFeature::kStorageAccessAPI)) {
+    storage_access_api_status_ = net::StorageAccessApiStatus::kNone;
+  }
+  frame_->DomWindow()->SetStorageAccessApiStatus(storage_access_api_status_);
+  bool inherited_has_storage_access = false;
+  switch (storage_access_api_status_) {
+    case net::StorageAccessApiStatus::kNone:
+      inherited_has_storage_access = false;
+      break;
+    case net::StorageAccessApiStatus::kAccessViaAPI:
+      inherited_has_storage_access = true;
+      break;
+  }
+  base::UmaHistogramBoolean("API.StorageAccess.DocumentInheritedStorageAccess",
+                            inherited_has_storage_access);
+
   navigation_scroll_allowed_ = !frame_->DomWindow()->IsFeatureEnabled(
       mojom::blink::DocumentPolicyFeature::kForceLoadAtTop);
 
@@ -3430,13 +3442,6 @@ void DocumentLoader::CommitNavigation() {
   // will use stale values from HTMLParserOption.
   DidCommitNavigation();
 
-  // This must be called after DidInstallNewDocument which sets the content
-  // language for the document.
-  if (url_.ProtocolIsInHttpFamily()) {
-    RecordAcceptLanguageAndContentLanguageMetric();
-    RecordParentAndChildContentLanguageMetric();
-  }
-
   bool is_same_origin_initiator = IsSameOriginInitiator();
 
   // No requestor origin means it's browser-initiated (which includes *all*
@@ -3520,6 +3525,7 @@ void DocumentLoader::CommitNavigation() {
     if (commit_reason_ == CommitReason::kInitialization) {
       // There's no observers yet so nothing to notify.
     } else if (IsJavaScriptURLOrXSLTCommitOrDiscard()) {
+      frame_->GetLocalFrameHostRemote().DidCommitDocumentReplacement();
       GetLocalFrameClient().DidCommitDocumentReplacementNavigation(this);
     } else {
       GetLocalFrameClient().DispatchDidCommitLoad(
@@ -3527,6 +3533,10 @@ void DocumentLoader::CommitNavigation() {
           previous_window != frame_->DomWindow(),
           security_init.PermissionsPolicyHeader(),
           document_policy_.feature_state);
+      if (frame_->IsMainFrame()) {
+        frame_->GetPage()->GetChromeClient().UpdateEncoding(
+            frame_->GetDocument()->EncodingName());
+      }
     }
     // TODO(dgozman): make DidCreateScriptContext notification call currently
     // triggered by installing new document happen here, after commit.
@@ -3735,77 +3745,6 @@ void DocumentLoader::CountDeprecation(mojom::WebFeature feature) {
 
 void DocumentLoader::CountWebDXFeature(mojom::blink::WebDXFeature feature) {
   return use_counter_.CountWebDXFeature(feature, GetFrame());
-}
-
-void DocumentLoader::RecordAcceptLanguageAndContentLanguageMetric() {
-  // Get document Content-Language value, which has been set as the top-most
-  // content language value from http head.
-  constexpr const char language_histogram_name[] =
-      "LanguageUsage.AcceptLanguageAndContentLanguageUsage";
-
-  const AtomicString& content_language =
-      frame_->GetDocument()->ContentLanguage();
-  if (!content_language) {
-    base::UmaHistogramEnumeration(
-        language_histogram_name,
-        AcceptLanguageAndContentLanguageUsage::kContentLanguageEmpty);
-    return;
-  }
-
-  if (content_language == "*") {
-    base::UmaHistogramEnumeration(
-        language_histogram_name,
-        AcceptLanguageAndContentLanguageUsage::kContentLanguageWildcard);
-    return;
-  }
-
-  // Get Accept-Language header value from Prefs
-  bool is_accept_language_dirty =
-      frame_->DomWindow()->navigator()->IsLanguagesDirty();
-  const Vector<String>& accept_languages =
-      frame_->DomWindow()->navigator()->languages();
-
-  // Match content languages and accept languages list:
-  // 1. If any value in content languages matches the top-most accept languages
-  // 2. If there are any overlap between content languages and accept languages
-  if (accept_languages.front() == content_language) {
-    base::UmaHistogramEnumeration(
-        language_histogram_name,
-        AcceptLanguageAndContentLanguageUsage::
-            kContentLanguageMatchesPrimaryAcceptLanguage);
-  }
-
-  if (std::ranges::contains(accept_languages, content_language)) {
-    base::UmaHistogramEnumeration(language_histogram_name,
-                                  AcceptLanguageAndContentLanguageUsage::
-                                      kContentLanguageMatchesAnyAcceptLanguage);
-  }
-
-  // navigator()->languages() is a potential update operation, it could set
-  // |is_dirty_language| to false which causes future override operations
-  // can't update the accep_language list. We should reset the language to
-  // dirty if accept language is dirty before we read from Prefs.
-  if (is_accept_language_dirty) {
-    frame_->DomWindow()->navigator()->SetLanguagesDirty();
-  }
-}
-
-void DocumentLoader::RecordParentAndChildContentLanguageMetric() {
-  // Check child frame and parent frame content language value.
-  if (auto* parent = DynamicTo<LocalFrame>(frame_->Tree().Parent())) {
-    const AtomicString& content_language =
-        frame_->GetDocument()->ContentLanguage();
-
-    const AtomicString& parent_content_language =
-        parent->GetDocument()->ContentLanguage();
-
-    if (parent_content_language != content_language) {
-      base::UmaHistogramEnumeration(
-          "LanguageUsage.AcceptLanguageAndContentLanguageUsage",
-          AcceptLanguageAndContentLanguageUsage::
-              kContentLanguageSubframeDiffers);
-    }
-  }
 }
 
 void DocumentLoader::RecordUseCountersForCommit() {

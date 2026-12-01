@@ -28,6 +28,7 @@
 #include "chrome/browser/contextual_tasks/contextual_tasks_ui_service.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_ui_service_factory.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_utils.h"
+#include "chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h"
 #include "chrome/browser/contextual_tasks/mock_contextual_tasks_page.h"
 #include "chrome/browser/contextual_tasks/mock_contextual_tasks_panel_controller.h"
 #include "chrome/browser/contextual_tasks/mock_contextual_tasks_ui_service.h"
@@ -40,7 +41,6 @@
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #if !BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"  // nogncheck
 #include "chrome/browser/ui/actions/chrome_actions.h"    // nogncheck
 #include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.h"  // nogncheck
@@ -48,6 +48,7 @@
 #include "components/feature_engagement/public/feature_constants.h"
 #include "third_party/lens_server_proto/search_communication.pb.h"
 #include "ui/actions/actions.h"  // nogncheck
+#include "ui/base/pointer/touch_ui_controller.h"
 #endif
 #include "chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.h"
 #include "chrome/browser/ui/webui/webui_embedding_context.h"
@@ -146,6 +147,10 @@ class MockContextualTasksComposeboxHandler
               GetSelectedTabIds,
               (),
               (const, override));
+  MOCK_METHOD(void,
+              AddFileContextFromBytes,
+              (std::string, std::string, std::string),
+              (override));
 };
 
 class MockTaskInfoDelegate : public TaskInfoDelegate {
@@ -261,6 +266,10 @@ class FakeContextualTasksPermissionController
     last_clicked_is_mouse_interaction = is_mouse_interaction;
     last_clicked_state_token = state_token;
   }
+  void OnChipMousePressed(
+      toolbar_ui_api::mojom::LhsChipIdentifier identifier) override {
+    last_mouse_pressed_ = identifier;
+  }
   void OnChipPointerEntered(
       toolbar_ui_api::mojom::LhsChipIdentifier identifier) override {
     last_pointer_entered_ = identifier;
@@ -281,8 +290,12 @@ class FakeContextualTasksPermissionController
   bool last_clicked_is_mouse_interaction = false;
   uint32_t last_clicked_state_token = 0;
 
-  std::optional<toolbar_ui_api::mojom::LhsChipIdentifier>
-  last_pointer_entered() const {
+  std::optional<toolbar_ui_api::mojom::LhsChipIdentifier> last_mouse_pressed()
+      const {
+    return last_mouse_pressed_;
+  }
+  std::optional<toolbar_ui_api::mojom::LhsChipIdentifier> last_pointer_entered()
+      const {
     return last_pointer_entered_;
   }
   std::optional<toolbar_ui_api::mojom::LhsChipIdentifier>
@@ -291,6 +304,7 @@ class FakeContextualTasksPermissionController
   }
 
  private:
+  std::optional<toolbar_ui_api::mojom::LhsChipIdentifier> last_mouse_pressed_;
   std::optional<toolbar_ui_api::mojom::LhsChipIdentifier> last_pointer_entered_;
   std::optional<toolbar_ui_api::mojom::LhsChipIdentifier> last_pointer_exited_;
 };
@@ -320,6 +334,10 @@ class MockToolbarPage : public contextual_tasks_toolbar::mojom::Page {
               (const std::string& full_name, const std::string& email),
               (override));
   MOCK_METHOD(void, SetSignedInAccountCount, (uint32_t count), (override));
+  MOCK_METHOD(void,
+              OnLayoutConstantsVersionChanged,
+              (uint32_t version),
+              (override));
 
   mojo::PendingRemote<contextual_tasks_toolbar::mojom::Page>
   BindAndGetRemote() {
@@ -1529,6 +1547,57 @@ TEST_F(ContextualTasksUiTest, SetComposeboxHandler) {
   controller.SetComposeboxHandler(nullptr);
 }
 
+TEST_F(ContextualTasksUiTest, AddImageContextFromBytes_Immediate) {
+  content::TestWebUI web_ui;
+  web_ui.set_web_contents(embedded_web_contents_.get());
+  ContextualTasksUI controller(&web_ui);
+
+  auto handler = std::make_unique<MockContextualTasksComposeboxHandler>();
+  auto* handler_ptr = handler.get();
+  controller.SetComposeboxHandler(handler_ptr);
+
+  EXPECT_CALL(*handler_ptr,
+              AddFileContextFromBytes("image.png", "image/png", "bytes"))
+      .Times(1);
+  controller.AddImageContextFromBytes("image.png", "image/png", "bytes");
+
+  EXPECT_EQ(ContextualTasksWebContentsUserData::FromWebContents(
+                embedded_web_contents_.get()),
+            nullptr);
+
+  controller.SetComposeboxHandler(nullptr);
+}
+
+TEST_F(ContextualTasksUiTest, AddImageContextFromBytes_Queued) {
+  content::TestWebUI web_ui;
+  web_ui.set_web_contents(embedded_web_contents_.get());
+  ContextualTasksUI controller(&web_ui);
+
+  auto handler = std::make_unique<MockContextualTasksComposeboxHandler>();
+  auto* handler_ptr = handler.get();
+  EXPECT_CALL(*handler_ptr,
+              AddFileContextFromBytes(testing::_, testing::_, testing::_))
+      .Times(0);
+
+  controller.AddImageContextFromBytes("image.png", "image/png", "bytes");
+  testing::Mock::VerifyAndClearExpectations(handler_ptr);
+
+  EXPECT_CALL(*handler_ptr,
+              AddFileContextFromBytes("image.png", "image/png", "bytes"))
+      .Times(1);
+  controller.SetComposeboxHandler(handler_ptr);
+  testing::Mock::VerifyAndClearExpectations(handler_ptr);
+
+  // Drained once; subsequent handler attachment must not replay it.
+  EXPECT_CALL(*handler_ptr,
+              AddFileContextFromBytes(testing::_, testing::_, testing::_))
+      .Times(0);
+  controller.SetComposeboxHandler(nullptr);
+  controller.SetComposeboxHandler(handler_ptr);
+
+  controller.SetComposeboxHandler(nullptr);
+}
+
 TEST_F(ContextualTasksUiTest, CreatePageHandler_PushesTaskDetailsToPage) {
   base::Uuid task_id = base::Uuid::GenerateRandomV4();
   GURL url(chrome::kChromeUIContextualTasksURL);
@@ -2112,16 +2181,54 @@ TEST_F(ContextualTasksUiTest, ContextualTasksToolbarUIServiceBindTest) {
   EXPECT_TRUE(fake_controller.last_clicked_is_mouse_interaction);
   EXPECT_EQ(fake_controller.last_clicked_state_token, 42u);
 
+  remote->OnChipMousePressed(
+      toolbar_ui_api::mojom::LhsChipIdentifier::kPermissionIndicator);
   remote->OnChipPointerEntered(
       toolbar_ui_api::mojom::LhsChipIdentifier::kPermissionRequest);
   remote->OnChipPointerExited(
       toolbar_ui_api::mojom::LhsChipIdentifier::kPermissionIndicator);
   remote.FlushForTesting();
+  EXPECT_EQ(fake_controller.last_mouse_pressed(),
+            toolbar_ui_api::mojom::LhsChipIdentifier::kPermissionIndicator);
   EXPECT_EQ(fake_controller.last_pointer_entered(),
             toolbar_ui_api::mojom::LhsChipIdentifier::kPermissionRequest);
   EXPECT_EQ(fake_controller.last_pointer_exited(),
             toolbar_ui_api::mojom::LhsChipIdentifier::kPermissionIndicator);
 }
+
+#if !BUILDFLAG(IS_ANDROID)
+TEST_F(ContextualTasksUiTest,
+       TouchUiChangeUpdatesToolbarLayoutConstantsVersion) {
+  ui::TouchUiController::TouchUiScoperForTesting touch_scoper(
+      /*touch_ui_enabled=*/false);
+
+  content::TestWebUI web_ui;
+  web_ui.set_web_contents(embedded_web_contents_.get());
+  ContextualTasksUI controller(&web_ui);
+
+  testing::NiceMock<MockContextualTasksToolbarPage> toolbar_page;
+  mojo::PendingRemote<contextual_tasks_toolbar::mojom::PageHandler>
+      handler_remote;
+  controller.CreatePageHandler(toolbar_page.BindAndGetRemote(),
+                               handler_remote.InitWithNewPipeAndPassReceiver());
+  toolbar_page.FlushForTesting();
+
+  EXPECT_CALL(toolbar_page, OnLayoutConstantsVersionChanged(1u)).Times(1);
+  touch_scoper.UpdateState(/*enabled=*/true);
+  toolbar_page.FlushForTesting();
+
+  // Rebinding a new toolbar `Page` remote pushes the current non-zero version.
+  testing::NiceMock<MockContextualTasksToolbarPage> rebound_toolbar_page;
+  mojo::PendingRemote<contextual_tasks_toolbar::mojom::PageHandler>
+      rebound_handler_remote;
+  EXPECT_CALL(rebound_toolbar_page, OnLayoutConstantsVersionChanged(1u))
+      .Times(1);
+  controller.CreatePageHandler(
+      rebound_toolbar_page.BindAndGetRemote(),
+      rebound_handler_remote.InitWithNewPipeAndPassReceiver());
+  rebound_toolbar_page.FlushForTesting();
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 TEST_F(ContextualTasksUiTest, SetThreadTitle_DispatchesToToolbarPage) {
   content::TestWebUI web_ui;
@@ -3709,6 +3816,19 @@ TEST_F(ContextualTasksUiTest, OpenFeedbackUi_NoBrowser_SafeNoOp) {
   base_ui->OpenFeedbackUi();
 }
 
+TEST_F(ContextualTasksUiTest, OpenDogfoodFeedback_NoBrowser_SafeNoOp) {
+  content::TestWebUI web_ui;
+  web_ui.set_web_contents(embedded_web_contents_.get());
+  ContextualTasksUIConfig config;
+  std::unique_ptr<content::WebUIController> controller =
+      config.CreateWebUIController(&web_ui, GURL("chrome://contextual-tasks"));
+  ASSERT_TRUE(controller);
+  auto* base_ui = static_cast<ContextualTasksUIBase*>(controller.get());
+  ASSERT_NE(base_ui, nullptr);
+
+  base_ui->OpenDogfoodFeedback();
+}
+
 TEST_F(ContextualTasksUiTest, MoveTaskUiToNewTab_NoBrowser_SafeNoOp) {
   content::TestWebUI web_ui;
   web_ui.set_web_contents(embedded_web_contents_.get());
@@ -5048,6 +5168,8 @@ TEST_F(ContextualTasksUiTest,
 #endif  // !BUILDFLAG(IS_ANDROID)
 
 TEST_F(ContextualTasksUiTest, ProfileIndicator_SignedOutInitially) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   content::TestWebUI web_ui;
   web_ui.set_web_contents(embedded_web_contents_.get());
   TestContextualTasksUIBase controller(&web_ui);
@@ -5071,6 +5193,8 @@ TEST_F(ContextualTasksUiTest, ProfileIndicator_SignedOutInitially) {
 }
 
 TEST_F(ContextualTasksUiTest, ProfileIndicator_WebSignedInWithoutExtendedInfo) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   AccountInfo account_info =
       identity_test_env()->MakeAccountAvailable("user@example.com");
   identity_test_env()->SetCookieAccounts(
@@ -5099,6 +5223,8 @@ TEST_F(ContextualTasksUiTest, ProfileIndicator_WebSignedInWithoutExtendedInfo) {
 }
 
 TEST_F(ContextualTasksUiTest, ProfileIndicator_HiddenUntilCookieJarIsFresh) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   AccountInfo account_info =
       identity_test_env()->MakeAccountAvailable("user@example.com");
   identity_test_env()->SetCookieAccounts(
@@ -5138,6 +5264,8 @@ TEST_F(ContextualTasksUiTest, ProfileIndicator_HiddenUntilCookieJarIsFresh) {
 }
 
 TEST_F(ContextualTasksUiTest, ProfileIndicator_WebSignedInWithExtendedInfo) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   AccountInfo account_info =
       identity_test_env()->MakeAccountAvailable("user@example.com");
   SkBitmap bitmap;
@@ -5175,6 +5303,8 @@ TEST_F(ContextualTasksUiTest, ProfileIndicator_WebSignedInWithExtendedInfo) {
 }
 
 TEST_F(ContextualTasksUiTest, AccountInfo_WebSignedInWithFullName) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   AccountInfo account_info =
       identity_test_env()->MakeAccountAvailable("user@example.com");
   account_info =
@@ -5210,6 +5340,8 @@ TEST_F(ContextualTasksUiTest, AccountInfo_WebSignedInWithFullName) {
 }
 
 TEST_F(ContextualTasksUiTest, SignedInAccountCount_MultipleWebAccounts) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   AccountInfo account_info1 =
       identity_test_env()->MakeAccountAvailable("user1@example.com");
   AccountInfo account_info2 =
@@ -5239,6 +5371,8 @@ TEST_F(ContextualTasksUiTest, SignedInAccountCount_MultipleWebAccounts) {
 }
 
 TEST_F(ContextualTasksUiTest, SignedInAccountCount_ZeroWhenSignedOut) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   content::TestWebUI web_ui;
   web_ui.set_web_contents(embedded_web_contents_.get());
   TestContextualTasksUIBase controller(&web_ui);
@@ -5279,6 +5413,8 @@ TEST_F(ContextualTasksUiTest,
 }
 
 TEST_F(ContextualTasksUiTest, AccountInfo_EmptyWhenSignedOut) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   content::TestWebUI web_ui;
   web_ui.set_web_contents(embedded_web_contents_.get());
   TestContextualTasksUIBase controller(&web_ui);
@@ -5305,6 +5441,8 @@ TEST_F(ContextualTasksUiTest, AccountInfo_EmptyWhenSignedOut) {
 }
 
 TEST_F(ContextualTasksUiTest, AccountInfo_EmptyWhenSignedInToChrome) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   AccountInfo account_info = identity_test_env()->MakePrimaryAccountAvailable(
       "user@example.com", signin::ConsentLevel::kSignin);
   identity_test_env()->SetCookieAccounts(
@@ -5336,6 +5474,8 @@ TEST_F(ContextualTasksUiTest, AccountInfo_EmptyWhenSignedInToChrome) {
 }
 
 TEST_F(ContextualTasksUiTest, ProfileIndicator_HiddenWhenSignedInToChrome) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   AccountInfo account_info = identity_test_env()->MakePrimaryAccountAvailable(
       "user@example.com", signin::ConsentLevel::kSignin);
   SkBitmap bitmap;
@@ -5371,6 +5511,8 @@ TEST_F(ContextualTasksUiTest, ProfileIndicator_HiddenWhenSignedInToChrome) {
 
 TEST_F(ContextualTasksUiTest,
        ProfileIndicator_UpdateProfileIndicatorPushesAvatarUrl) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   content::TestWebUI web_ui;
   web_ui.set_web_contents(embedded_web_contents_.get());
   TestContextualTasksUIBase controller(&web_ui);
@@ -5449,6 +5591,8 @@ TEST_F(ContextualTasksUiTest,
 }
 
 TEST_F(ContextualTasksUiTest, ProfileIndicator_LoadTimeDataPopulated) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   // Signed-out test.
   base::DictValue signed_out_dict =
       ContextualTasksUIBase::GetContextualTasksLoadTimeData(profile_);
@@ -5493,6 +5637,43 @@ TEST_F(ContextualTasksUiTest, ProfileIndicator_LoadTimeDataPopulated) {
       chrome_signed_in_dict.FindString("profileAvatarUrl");
   ASSERT_TRUE(chrome_signed_in_avatar_url);
   EXPECT_EQ(*chrome_signed_in_avatar_url, "");
+}
+
+TEST_F(ContextualTasksUiTest,
+       ProfileIndicator_DisabledWhenSidePanelRearchitectureOff) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      kContextualTasksSidePanelRearchitecture);
+
+  AccountInfo account_info =
+      identity_test_env()->MakeAccountAvailable("user@example.com");
+  identity_test_env()->SetCookieAccounts(
+      {{std::string(account_info.GetEmail()), account_info.GetGaiaId()}});
+
+  base::DictValue dict =
+      ContextualTasksUIBase::GetContextualTasksLoadTimeData(profile_);
+  const std::string* avatar_url = dict.FindString("profileAvatarUrl");
+  ASSERT_TRUE(avatar_url);
+  EXPECT_EQ(*avatar_url, "");
+
+  content::TestWebUI web_ui;
+  web_ui.set_web_contents(embedded_web_contents_.get());
+  TestContextualTasksUIBase controller(&web_ui);
+
+  mojo::Remote<contextual_tasks_toolbar::mojom::PageHandlerFactory>
+      factory_remote;
+  controller.BindInterface(factory_remote.BindNewPipeAndPassReceiver());
+
+  testing::NiceMock<MockContextualTasksToolbarPage> mock_page;
+  EXPECT_CALL(mock_page, SetProfileAvatarUrl(_)).Times(0);
+  EXPECT_CALL(mock_page, SetAccountInfo(_, _)).Times(0);
+  EXPECT_CALL(mock_page, SetSignedInAccountCount(_)).Times(0);
+
+  mojo::Remote<contextual_tasks_toolbar::mojom::PageHandler> page_handler;
+  factory_remote->CreatePageHandler(mock_page.BindAndGetRemote(),
+                                    page_handler.BindNewPipeAndPassReceiver());
+  controller.UpdateProfileIndicator(GURL("https://google.com/search"));
+  mock_page.FlushForTesting();
 }
 
 TEST_F(ContextualTasksUiTest, ProfileIndicator_IncognitoSignedOutInitially) {
@@ -5680,6 +5861,8 @@ TEST_F(ContextualTasksUiTest,
 
 TEST_F(ContextualTasksUiTest,
        ProfileIndicator_UpdatesWhenExtendedAccountInfoArrivesLater) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   identity_test_env()->EnableRemovalOfExtendedAccountInfo();
 
   content::TestWebUI web_ui;
@@ -5758,6 +5941,8 @@ TEST_F(ContextualTasksUiTest,
 
 TEST_F(ContextualTasksUiTest,
        ProfileIndicator_UpdatesWhenPrimaryAccountChanges) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   AccountInfo account_info =
       identity_test_env()->MakeAccountAvailable("user@example.com");
   account_info =
@@ -5818,6 +6003,61 @@ TEST_F(ContextualTasksUiTest,
   EXPECT_EQ(last_full_name, "");
   EXPECT_EQ(last_email, "");
   EXPECT_EQ(last_account_count, 0u);
+}
+
+TEST_F(ContextualTasksUiTest,
+       GetDogfoodFeedbackLoadTimeData_DisabledByDefault) {
+  base::DictValue dict =
+      ContextualTasksUIBase::GetDogfoodFeedbackLoadTimeData();
+  EXPECT_EQ(dict.FindBool("contextualTasksDogfoodFeedbackEnabled"), false);
+  const std::string* attribute =
+      dict.FindString("contextualTasksDogfoodFeedbackAttribute");
+  ASSERT_TRUE(attribute);
+  EXPECT_EQ(*attribute, "");
+  ASSERT_NE(dict.FindString("dogfoodFeedbackTooltip"), nullptr);
+  EXPECT_EQ(*dict.FindString("dogfoodFeedbackTooltip"),
+            "Submit Contextual Tasks Dogfood Feedback");
+}
+
+TEST_F(ContextualTasksUiTest, GetDogfoodFeedbackLoadTimeData_ParamEnabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeatureWithParameters(
+      kContextualTasks, {{"ContextualTasks_DogfoodFeedback", "true"}});
+
+  base::DictValue dict =
+      ContextualTasksUIBase::GetDogfoodFeedbackLoadTimeData();
+  const std::string* attribute =
+      dict.FindString("contextualTasksDogfoodFeedbackAttribute");
+  ASSERT_TRUE(attribute);
+  // The dogfood feedback form can only be opened on desktop.
+#if BUILDFLAG(IS_ANDROID)
+  EXPECT_EQ(dict.FindBool("contextualTasksDogfoodFeedbackEnabled"), false);
+  EXPECT_EQ(*attribute, "");
+#else
+  EXPECT_EQ(dict.FindBool("contextualTasksDogfoodFeedbackEnabled"), true);
+  EXPECT_EQ(*attribute, "dogfood-feedback-enabled");
+#endif
+}
+
+TEST_F(ContextualTasksUiTest,
+       GetContextualTasksLoadTimeData_IncludesDogfoodFeedback) {
+  // Read by the top toolbar in both WebUI hosts.
+  base::DictValue toolbar_dict =
+      ContextualTasksUIBase::GetContextualTasksLoadTimeData(profile_);
+  EXPECT_TRUE(toolbar_dict.FindBool("contextualTasksDogfoodFeedbackEnabled")
+                  .has_value());
+  EXPECT_NE(toolbar_dict.FindString("dogfoodFeedbackTooltip"), nullptr);
+
+  // Also served to the extension, whose tab_picker.html and tab_picker.js use
+  // these keys in template replacements.
+  base::DictValue extension_dict =
+      ContextualTasksUI::GetContextualTasksLoadTimeData(profile_);
+  EXPECT_TRUE(extension_dict.FindBool("contextualTasksDogfoodFeedbackEnabled")
+                  .has_value());
+  EXPECT_NE(extension_dict.FindString("dogfoodFeedbackTooltip"), nullptr);
+  EXPECT_NE(
+      extension_dict.FindString("contextualTasksDogfoodFeedbackAttribute"),
+      nullptr);
 }
 
 #if !BUILDFLAG(IS_ANDROID)
@@ -6130,6 +6370,33 @@ TEST_F(ContextualTasksUiTest,
   auto state = future.Take();
   ASSERT_TRUE(state);
   EXPECT_TRUE(state->is_contextual_tasks_enabled);
+}
+
+TEST_F(ContextualTasksUiTest, IsWebUIEnabled_OffTheRecord) {
+  ContextualTasksUIConfig config;
+  Profile* otr_profile =
+      profile_->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+  ASSERT_TRUE(otr_profile);
+
+#if BUILDFLAG(IS_ANDROID)
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitWithFeatures({kContextualTasksSidePanel},
+                                         {kAllowSignedOutUserInDesktopAndroid});
+    EXPECT_TRUE(config.IsWebUIEnabled(profile_));
+    EXPECT_FALSE(config.IsWebUIEnabled(otr_profile));
+  }
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitWithFeatures(
+        {kContextualTasksSidePanel, kAllowSignedOutUserInDesktopAndroid}, {});
+    EXPECT_TRUE(config.IsWebUIEnabled(profile_));
+    EXPECT_TRUE(config.IsWebUIEnabled(otr_profile));
+  }
+#else
+  EXPECT_TRUE(config.IsWebUIEnabled(profile_));
+  EXPECT_TRUE(config.IsWebUIEnabled(otr_profile));
+#endif
 }
 
 }  // namespace contextual_tasks

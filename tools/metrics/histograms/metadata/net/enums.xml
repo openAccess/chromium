@@ -76,11 +76,6 @@ chromium-metrics-reviews@google.com.
   <int value="4" label="Not QUIC, destination different from origin"/>
 </enum>
 
-<enum name="BooleanBroken">
-  <int value="0" label="Not Broken"/>
-  <int value="1" label="Broken"/>
-</enum>
-
 <enum name="BooleanCoalesced">
   <int value="0" label="not coalesced"/>
   <int value="1" label="coalesced"/>
@@ -109,15 +104,6 @@ chromium-metrics-reviews@google.com.
 <enum name="BooleanTooMany">
   <int value="0" label="Correct"/>
   <int value="1" label="Too many"/>
-</enum>
-
-<enum name="BrokenAlternateProtocolLocation">
-  <int value="0" label="HTTP_STREAM_FACTORY_JOB"/>
-  <int value="1" label="QUIC_SESSION_POOL"/>
-  <int value="2" label="HTTP_STREAM_FACTORY_JOB_ALT"/>
-  <int value="3" label="HTTP_STREAM_FACTORY_JOB_MAIN"/>
-  <int value="4" label="QUIC_HTTP_STREAM"/>
-  <int value="5" label="HTTP_NETWORK_TRANSACTION"/>
 </enum>
 
 <enum name="CacheAccessStatus">
@@ -1264,6 +1250,20 @@ historical analysis. -->
 
 <!-- LINT.ThenChange(//services/network/accept_ch_frame_interceptor.h:NeedsObserverCheckReason) -->
 
+<!-- LINT.IfChange(NegotiateCnameValidationResult) -->
+
+<enum name="NegotiateCnameValidationResult">
+  <int value="0" label="Same host"/>
+  <int value="1" label="Allowed different host"/>
+  <int value="2" label="Allowed with clamped delegation"/>
+  <int value="3" label="Allowed Windows dotless intranet"/>
+  <int value="4" label="Invalid canonical host"/>
+  <int value="5" label="Missing preferences"/>
+  <int value="6" label="Disallowed by server allowlist"/>
+</enum>
+
+<!-- LINT.ThenChange(//net/http/http_auth_handler_negotiate.h:NegotiateCnameValidationResult) -->
+
 <enum name="NegotiatedHttpDatagramVersion">
   <int value="0" label="Not supported"/>
   <int value="1" label="draft-04"/>
@@ -1274,6 +1274,22 @@ historical analysis. -->
   <int value="0" label="draft-02"/>
   <int value="1" label="draft-07"/>
 </enum>
+
+<!-- LINT.IfChange(NegotiateTargetHostValidationResult) -->
+
+<enum name="NegotiateTargetHostValidationResult">
+  <int value="0" label="Same host"/>
+  <int value="1" label="Allowed different host"/>
+  <int value="2" label="Principal query failed"/>
+  <int value="3" label="Non-HTTP service principal"/>
+  <int value="4" label="Unparsable host"/>
+  <int value="5" label="Missing preferences"/>
+  <int value="6" label="Disallowed by server allowlist"/>
+  <int value="7" label="Disallowed by delegate allowlist"/>
+  <int value="8" label="Allowed with clamped delegation"/>
+</enum>
+
+<!-- LINT.ThenChange(//net/http/http_auth_handler_negotiate.h:NegotiateTargetHostValidationResult) -->
 
 <enum name="NetCertificateNameNormalization">
   <int value="0" label="Error parsing certificate chain"/>
@@ -3870,6 +3886,16 @@ Called by update_net_trust_anchors.py.-->
 </enum>
 
 <!-- LINT.ThenChange(//net/disk_cache/sql/sql_shared_cache_index_database.h:SqlSharedCacheIndexDatabaseResult) -->
+
+<!-- LINT.IfChange(SSLClientCertSignResult) -->
+
+<enum name="SSLClientCertSignResult">
+  <int value="0" label="Success"/>
+  <int value="1" label="Failed"/>
+  <int value="2" label="Empty signature"/>
+</enum>
+
+<!-- LINT.ThenChange(//net/socket/ssl_client_socket_impl.h:SSLClientCertSignResult) -->
 
 <!-- LINT.IfChange(SSLConnectJobOutcome) -->
 

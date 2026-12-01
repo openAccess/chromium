@@ -8,6 +8,7 @@
 #include <initializer_list>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -1281,6 +1282,19 @@ TEST_F(AILanguageModelTest, DisconnectErrorInvalidConstraint) {
             blink::mojom::ModelStreamingResponseStatus::kErrorInvalidRequest);
 }
 
+TEST_F(AILanguageModelTest, DisconnectErrorContextWindowExceeded) {
+  auto session = CreateSession();
+  fake_broker_->settings().set_execute_error(
+      on_device_model::mojom::GenerateError::kContextWindowExceeded);
+  AITestUtils::TestStreamingResponder responder;
+  session->Prompt(MakeInput("foo"), nullptr, std::nullopt,
+                  responder.BindRemote());
+  EXPECT_FALSE(responder.WaitForCompletion());
+  EXPECT_EQ(responder.error_status(),
+            blink::mojom::ModelStreamingResponseStatus::
+                kErrorResponseExceedsRemainingContext);
+}
+
 TEST_F(AILanguageModelTest, Destroy) {
   auto session = CreateSession();
   base::RunLoop run_loop;
@@ -1578,6 +1592,53 @@ TEST_F(AILanguageModelTest, QueuesOperations) {
           std::move(fork_future.value().language_model));
   EXPECT_THAT(Prompt(*fork_model, MakeInput("fork")),
               ElementsAreArray({"UfooEM", "UbarEM", "UforkEM"}));
+}
+
+TEST_F(AILanguageModelTest, ConcurrentInterleavedPromptsAcrossSessions) {
+  auto options1 = blink::mojom::AILanguageModelCreateOptions::New();
+  options1->initial_prompts.push_back(MakePrompt(Role::kSystem, "s1"));
+  auto session1 = CreateSession(std::move(options1));
+
+  auto options2 = blink::mojom::AILanguageModelCreateOptions::New();
+  options2->initial_prompts.push_back(MakePrompt(Role::kSystem, "s2"));
+  auto session2 = CreateSession(std::move(options2));
+
+  fake_broker_->settings().set_append_delay(base::Seconds(2));
+  fake_broker_->settings().set_execute_delay(base::Seconds(3));
+
+  AITestUtils::TestStreamingResponder responder1a;
+  AITestUtils::TestStreamingResponder responder1b;
+  session1->Prompt(MakeInput("one"), nullptr, /*thinking_effort=*/std::nullopt,
+                   responder1a.BindRemote());
+  session1->Prompt(MakeInput("two"), nullptr, /*thinking_effort=*/std::nullopt,
+                   responder1b.BindRemote());
+
+  // Advance partway through `session1`'s in-flight append before starting
+  // `session2` so both sessions execute concurrently.
+  task_environment()->FastForwardBy(base::Seconds(1));
+
+  AITestUtils::TestStreamingResponder responder2a;
+  AITestUtils::TestStreamingResponder responder2b;
+  session2->Prompt(MakeInput("alpha"), nullptr,
+                   /*thinking_effort=*/std::nullopt, responder2a.BindRemote());
+  session2->Prompt(MakeInput("beta"), nullptr, /*thinking_effort=*/std::nullopt,
+                   responder2b.BindRemote());
+
+  task_environment()->FastForwardBy(base::Seconds(10));
+
+  EXPECT_TRUE(responder1a.WaitForCompletion());
+  EXPECT_THAT(responder1a.responses(), ElementsAreArray({"Ss1E", "UoneEM"}));
+
+  EXPECT_TRUE(responder1b.WaitForCompletion());
+  EXPECT_THAT(responder1b.responses(),
+              ElementsAreArray({"Ss1E", "UoneEM", "UtwoEM"}));
+
+  EXPECT_TRUE(responder2a.WaitForCompletion());
+  EXPECT_THAT(responder2a.responses(), ElementsAreArray({"Ss2E", "UalphaEM"}));
+
+  EXPECT_TRUE(responder2b.WaitForCompletion());
+  EXPECT_THAT(responder2b.responses(),
+              ElementsAreArray({"Ss2E", "UalphaEM", "UbetaEM"}));
 }
 
 TEST_F(AILanguageModelTest, Constraint) {
@@ -2138,6 +2199,43 @@ class AILanguageModelOpenLoopToolTest : public AILanguageModelTest {
   // Helper to disable tool call simulation.
   void DisableToolCallSimulation() {
     fake_broker_->settings().simulated_tool_calls.clear();
+  }
+
+  static constexpr char kYesOrNoSchema[] =
+      R"({"type":"string","enum":["yes","no"]})";
+  static constexpr char kYesNoRegex[] = "(yes|no)";
+
+  mojo::Remote<blink::mojom::AILanguageModel> CreateWeatherSession() {
+    std::vector<blink::mojom::AILanguageModelToolDeclarationPtr> tools;
+    tools.push_back(CreateWeatherTool());
+    return CreateSessionWithToolsAndSystemPrompt(std::move(tools));
+  }
+
+  void ExpectWeatherToolAndConstraintInResponse(
+      const std::string& response,
+      std::string_view expected_constraint) {
+    EXPECT_THAT(response, testing::HasSubstr("Hint: constrained_decoding "));
+    EXPECT_THAT(response, testing::HasSubstr(base::StrCat(
+                              {"Constraint: ", expected_constraint})));
+    EXPECT_THAT(response, testing::HasSubstr("<tool name=get_weather>"));
+  }
+
+  void ExpectWeatherToolPromptsWithJsonSchemaAndRegex(
+      blink::mojom::AILanguageModel& session) {
+    ExpectWeatherToolAndConstraintInResponse(
+        base::JoinString(
+            Prompt(session, MakeInput("Weather json"),
+                   on_device_model::mojom::ResponseConstraint::NewJsonSchema(
+                       kYesOrNoSchema)),
+            ""),
+        base::StrCat({"json ", kYesOrNoSchema}));
+    ExpectWeatherToolAndConstraintInResponse(
+        base::JoinString(
+            Prompt(session, MakeInput("Weather regex"),
+                   on_device_model::mojom::ResponseConstraint::NewRegex(
+                       kYesNoRegex)),
+            ""),
+        base::StrCat({"regex ", kYesNoRegex}));
   }
 
   base::test::ScopedFeatureList scoped_feature_list_;
@@ -2736,6 +2834,188 @@ TEST_F(AILanguageModelOpenLoopToolTest, RejectToolResponseWithoutCapability) {
             blink::mojom::ModelStreamingResponseStatus::kErrorInvalidRequest);
 }
 
+// Verify tool schemas with property names colliding with JSON Schema keywords
+// (including nested `items.properties`) survive `AILanguageModel` to
+// `FakeOnDeviceSession`.
+TEST_F(AILanguageModelOpenLoopToolTest,
+       ToolSchemaWithJsonSchemaKeywordsSurvivesToService) {
+  auto schema = base::JSONReader::ReadDict(R"({
+    "type": "object",
+    "properties": {
+      "type": {
+        "type": "string",
+        "description": "Record kind",
+        "nullable": true
+      },
+      "description": {
+        "type": "string",
+        "description": "Summary text"
+      },
+      "properties": {
+        "type": "object",
+        "properties": {
+          "required": {
+            "type": "boolean"
+          },
+          "nullable": {
+            "type": "boolean"
+          }
+        },
+        "required": ["required"]
+      },
+      "required": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "properties": {
+              "type": "string",
+              "nullable": true
+            },
+            "required": {
+              "type": "boolean"
+            },
+            "nullable": {
+              "type": "boolean"
+            }
+          },
+          "required": ["type", "description"]
+        }
+      },
+      "nullable": {
+        "type": "boolean"
+      }
+    },
+    "required": ["type", "description", "properties", "required", "nullable"]
+  })",
+                                           base::JSON_PARSE_RFC);
+  ASSERT_TRUE(schema);
+  base::DictValue expected_schema = schema->Clone();
+
+  auto tool = blink::mojom::AILanguageModelToolDeclaration::New();
+  tool->name = "describe_schema";
+  tool->description = "Inspect JSON schema fields";
+  tool->input_schema = std::move(*schema);
+
+  std::vector<blink::mojom::AILanguageModelToolDeclarationPtr> tools;
+  tools.push_back(std::move(tool));
+  auto session = CreateSessionWithToolsAndSystemPrompt(std::move(tools));
+
+  std::string response =
+      base::JoinString(Prompt(*session, MakeInput("Test")), "");
+  EXPECT_THAT(response, testing::HasSubstr("<tool name=describe_schema>"));
+
+  const auto& recorded_decls =
+      fake_broker_->settings().recorded_tool_declarations;
+  ASSERT_EQ(recorded_decls.size(), 1u);
+  const auto& recorded_decl = *recorded_decls[0];
+  EXPECT_EQ(recorded_decl.name, "describe_schema");
+  EXPECT_EQ(recorded_decl.description, "Inspect JSON schema fields");
+  EXPECT_EQ(recorded_decl.input_schema, expected_schema);
+
+  const base::DictValue* items_properties =
+      recorded_decl.input_schema.FindDictByDottedPath(
+          "properties.required.items.properties");
+  ASSERT_TRUE(items_properties);
+  EXPECT_TRUE(items_properties->contains("type"));
+  EXPECT_TRUE(items_properties->contains("description"));
+  EXPECT_TRUE(items_properties->contains("properties"));
+  EXPECT_TRUE(items_properties->contains("required"));
+  EXPECT_TRUE(items_properties->contains("nullable"));
+}
+
+// Verify tools combined with JSON Schema and regex `ResponseConstraint`s are
+// forwarded cleanly to `FakeOnDeviceSession`.
+TEST_F(AILanguageModelOpenLoopToolTest,
+       ToolsWithJsonSchemaAndRegexConstraints) {
+  auto session = CreateWeatherSession();
+
+  ExpectWeatherToolPromptsWithJsonSchemaAndRegex(*session);
+
+  const auto& constraints = fake_broker_->settings().recorded_constraints;
+  ASSERT_EQ(constraints.size(), 2u);
+  ASSERT_TRUE(constraints[0]->is_json_schema());
+  EXPECT_EQ(constraints[0]->get_json_schema(), kYesOrNoSchema);
+  ASSERT_TRUE(constraints[1]->is_regex());
+  EXPECT_EQ(constraints[1]->get_regex(), kYesNoRegex);
+}
+
+// Verify tools combined with JSON Schema and regex `ResponseConstraint`s are
+// preserved across `Fork()`.
+TEST_F(AILanguageModelOpenLoopToolTest, ToolsAndConstraintsPreservedInFork) {
+  auto session = CreateWeatherSession();
+
+  ExpectWeatherToolAndConstraintInResponse(
+      base::JoinString(
+          Prompt(*session, MakeInput("Original"),
+                 on_device_model::mojom::ResponseConstraint::NewJsonSchema(
+                     kYesOrNoSchema)),
+          ""),
+      base::StrCat({"json ", kYesOrNoSchema}));
+
+  auto forked_session = Fork(*session);
+  ExpectWeatherToolPromptsWithJsonSchemaAndRegex(*forked_session);
+
+  const auto& constraints = fake_broker_->settings().recorded_constraints;
+  ASSERT_EQ(constraints.size(), 3u);
+  ASSERT_TRUE(constraints[0]->is_json_schema());
+  EXPECT_EQ(constraints[0]->get_json_schema(), kYesOrNoSchema);
+  ASSERT_TRUE(constraints[1]->is_json_schema());
+  EXPECT_EQ(constraints[1]->get_json_schema(), kYesOrNoSchema);
+  ASSERT_TRUE(constraints[2]->is_regex());
+  EXPECT_EQ(constraints[2]->get_regex(), kYesNoRegex);
+}
+
+// Verify tools combined with JSON Schema and regex `ResponseConstraint`s work
+// cleanly across context overflow and replay.
+TEST_F(AILanguageModelOpenLoopToolTest,
+       ToolsAndConstraintsPreservedAfterOverflow) {
+  auto session = CreateWeatherSession();
+
+  // Append two items so the overflow prompt evicts the first item while
+  // replaying the second non-initial item via `HandleOverflow()`, keeping the
+  // echoed context under the 1024-token default `max_output_tokens` cap.
+  Append(*session, MakeInput(std::string(2650, 'a')));
+  Append(*session, MakeInput(std::string(150, 'b')));
+
+  AITestUtils::TestStreamingResponder overflow_responder;
+  session->Prompt(
+      MakeInput(std::string(250, 'c')),
+      on_device_model::mojom::ResponseConstraint::NewJsonSchema(kYesOrNoSchema),
+      /*thinking_effort=*/std::nullopt, overflow_responder.BindRemote());
+  overflow_responder.WaitForContextOverflow();
+  EXPECT_TRUE(overflow_responder.WaitForCompletion());
+
+  std::string overflow_response =
+      base::JoinString(overflow_responder.responses(), "");
+  ExpectWeatherToolAndConstraintInResponse(
+      overflow_response, base::StrCat({"json ", kYesOrNoSchema}));
+  EXPECT_THAT(overflow_response,
+              testing::Not(testing::HasSubstr(std::string(2650, 'a'))));
+  EXPECT_THAT(overflow_response, testing::HasSubstr(std::string(150, 'b')));
+
+  ExpectWeatherToolAndConstraintInResponse(
+      base::JoinString(
+          Prompt(*session, MakeInput("Followup"),
+                 on_device_model::mojom::ResponseConstraint::NewRegex(
+                     kYesNoRegex)),
+          ""),
+      base::StrCat({"regex ", kYesNoRegex}));
+
+  const auto& constraints = fake_broker_->settings().recorded_constraints;
+  ASSERT_EQ(constraints.size(), 2u);
+  ASSERT_TRUE(constraints[0]->is_json_schema());
+  EXPECT_EQ(constraints[0]->get_json_schema(), kYesOrNoSchema);
+  ASSERT_TRUE(constraints[1]->is_regex());
+  EXPECT_EQ(constraints[1]->get_regex(), kYesNoRegex);
+}
+
 TEST_F(AILanguageModelTest, CanCreatePermissionsPolicyDisabled) {
   DisablePolicy(network::mojom::PermissionsPolicyFeature::kLanguageModel);
   mojo::test::BadMessageObserver observer;
@@ -2955,8 +3235,11 @@ blink::mojom::AILanguageModelCreateOptionsPtr MakeThoughtInputOptions() {
   return options;
 }
 
-TEST_F(AILanguageModelTest, RejectsUnimplementedThinkingMode) {
-  // Thinking options and thought inputs/outputs are rejected until supported.
+TEST_F(AILanguageModelTest, ThinkingModeRequiresFeature) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(blink::features::kAIPromptAPIThinkingMode);
+
+  // A thinking effort or thought inputs/outputs need the Thinking Mode feature.
   std::pair<const char*, blink::mojom::AILanguageModelCreateOptionsPtr>
       test_cases[] = {
           {"thinking_effort", MakeThinkingOptions(ThinkingEffort::kLow,
@@ -2996,7 +3279,7 @@ TEST_F(AILanguageModelTest, RejectsUnimplementedThinkingMode) {
   }
   auto session = CreateSession(std::move(none_options));
 
-  // Thought prompt content is rejected.
+  // Thought prompt content is also rejected when the feature is disabled.
   std::vector<blink::mojom::AILanguageModelPromptPtr> prompts;
   auto prompt = blink::mojom::AILanguageModelPrompt::New();
   prompt->role = Role::kAssistant;
@@ -3012,7 +3295,8 @@ TEST_F(AILanguageModelTest, RejectsUnimplementedThinkingMode) {
               blink::mojom::ModelStreamingResponseStatus::kErrorInvalidRequest);
   }
 
-  // Per prompt thinking effort other than kNone is rejected; kNone is allowed.
+  // Per prompt thinking effort other than `kNone` requires the feature; `kNone`
+  // is allowed.
   {
     AITestUtils::TestStreamingResponder responder;
     session->Prompt(MakeInput("foo"), /*constraint=*/nullptr,
@@ -3028,6 +3312,477 @@ TEST_F(AILanguageModelTest, RejectsUnimplementedThinkingMode) {
     EXPECT_TRUE(responder.WaitForCompletion());
     EXPECT_THAT(responder.responses(), ElementsAre("UfooEM"));
   }
+}
+
+TEST_F(AILanguageModelTest, ThoughtOutputsRequireFeatureParam) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(blink::features::kAIPromptAPIThinkingMode);
+  EnsureModelIsReady();
+
+  // Hidden thinking effort is allowed when only the base feature is enabled.
+  auto hidden_options =
+      MakeThinkingOptions(ThinkingEffort::kLow, /*include_thoughts=*/false);
+  {
+    TestFuture<blink::mojom::ModelAvailabilityCheckResult> availability;
+    GetAIManagerInterface()->CanCreateLanguageModel(hidden_options.Clone(),
+                                                    availability.GetCallback());
+    EXPECT_EQ(availability.Get(),
+              blink::mojom::ModelAvailabilityCheckResult::kAvailable);
+  }
+  auto hidden_session = CreateSession(std::move(hidden_options));
+  {
+    AITestUtils::TestStreamingResponder responder;
+    hidden_session->Prompt(MakeInput("foo"), /*constraint=*/nullptr,
+                           /*thinking_effort=*/std::nullopt,
+                           responder.BindRemote());
+    EXPECT_TRUE(responder.WaitForCompletion());
+    EXPECT_THAT(responder.thoughts(), testing::IsEmpty());
+    EXPECT_THAT(responder.responses(), ElementsAre("UfooEM"));
+  }
+
+  // Requesting thought outputs is rejected unless `enable_thought_outputs` is
+  // explicitly enabled, regardless of whether a thinking effort is set.
+  for (ThinkingEffort effort : {ThinkingEffort::kLow, ThinkingEffort::kNone}) {
+    SCOPED_TRACE(testing::Message() << effort);
+    auto visible_options =
+        MakeThinkingOptions(effort, /*include_thoughts=*/true);
+    TestFuture<blink::mojom::ModelAvailabilityCheckResult> availability;
+    GetAIManagerInterface()->CanCreateLanguageModel(visible_options.Clone(),
+                                                    availability.GetCallback());
+    EXPECT_EQ(availability.Get(), blink::mojom::ModelAvailabilityCheckResult::
+                                      kUnavailableModelAdaptationNotAvailable);
+
+    TestCreateLanguageModelClient client;
+    GetAIManagerRemote()->CreateLanguageModel(client.BindNewPipeAndPassRemote(),
+                                              std::move(visible_options),
+                                              /*monitor=*/mojo::NullRemote());
+    auto result = client.result().Take();
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().error,
+              blink::mojom::AIManagerCreateClientError::kUnableToCreateSession);
+  }
+}
+
+class AILanguageModelThinkingModeTest : public AILanguageModelTest {
+ public:
+  AILanguageModelThinkingModeTest() {
+    thinking_mode_feature_list_.InitAndEnableFeatureWithParameters(
+        blink::features::kAIPromptAPIThinkingMode,
+        {{"enable_thought_outputs", "true"}});
+  }
+
+ protected:
+  void SetTokenLimits(uint32_t max_context_tokens, uint32_t max_output_tokens) {
+    auto solution = CreateSolution();
+    solution.mutable_feature()->mutable_input_config()->set_max_context_tokens(
+        max_context_tokens);
+    solution.mutable_feature()->mutable_output_config()->set_max_output_tokens(
+        max_output_tokens);
+    SetSolutionConfig(std::move(solution));
+  }
+
+  // Prompts `model` with "foo" and returns the streamed thoughts.
+  std::vector<std::string> PromptAndGetThoughts(
+      blink::mojom::AILanguageModel& model,
+      std::optional<ThinkingEffort> thinking_effort = std::nullopt) {
+    AITestUtils::TestStreamingResponder responder;
+    model.Prompt(MakeInput("foo"), /*constraint=*/nullptr, thinking_effort,
+                 responder.BindRemote());
+    EXPECT_TRUE(responder.WaitForCompletion());
+    return responder.thoughts();
+  }
+
+ private:
+  base::test::ScopedFeatureList thinking_mode_feature_list_;
+};
+
+TEST_F(AILanguageModelThinkingModeTest, CanCreateWithThinkingOptions) {
+  EnsureModelIsReady();
+  std::pair<const char*, blink::mojom::AILanguageModelCreateOptionsPtr>
+      test_cases[] = {
+          {"thinking_effort", MakeThinkingOptions(ThinkingEffort::kLow,
+                                                  /*include_thoughts=*/false)},
+          {"thought_outputs", MakeThinkingOptions(ThinkingEffort::kNone,
+                                                  /*include_thoughts=*/true)},
+          {"thought_inputs", MakeThoughtInputOptions()},
+      };
+  for (auto& [name, options] : test_cases) {
+    SCOPED_TRACE(name);
+    TestFuture<blink::mojom::ModelAvailabilityCheckResult> availability;
+    GetAIManagerInterface()->CanCreateLanguageModel(std::move(options),
+                                                    availability.GetCallback());
+    EXPECT_EQ(availability.Get(),
+              blink::mojom::ModelAvailabilityCheckResult::kAvailable);
+  }
+}
+
+TEST_F(AILanguageModelThinkingModeTest, EffortAndThoughtVisibility) {
+  // Leave room for the default budgets and the answer.
+  SetTokenLimits(/*max_context_tokens=*/4096, /*max_output_tokens=*/4096);
+
+  const struct {
+    ThinkingEffort effort;
+    bool include_thoughts;
+    std::vector<std::string> expected_thoughts;
+  } kTestCases[] = {
+      {ThinkingEffort::kNone, true, {}},
+      {ThinkingEffort::kLow, true, {"Thinking (budget=512)"}},
+      {ThinkingEffort::kMedium, true, {"Thinking (budget=1024)"}},
+      {ThinkingEffort::kHigh, true, {"Thinking (budget=2048)"}},
+      // Thoughts are dropped unless the session expects them.
+      {ThinkingEffort::kHigh, false, {}},
+  };
+  for (const auto& test_case : kTestCases) {
+    SCOPED_TRACE(testing::Message() << test_case.effort << " include_thoughts="
+                                    << test_case.include_thoughts);
+    auto session = CreateSession(
+        MakeThinkingOptions(test_case.effort, test_case.include_thoughts));
+    AITestUtils::TestStreamingResponder responder;
+    session->Prompt(MakeInput("foo"), /*constraint=*/nullptr,
+                    /*thinking_effort=*/std::nullopt, responder.BindRemote());
+    EXPECT_TRUE(responder.WaitForCompletion());
+    EXPECT_EQ(responder.thoughts(), test_case.expected_thoughts);
+    EXPECT_THAT(responder.responses(), ElementsAre("UfooEM"));
+  }
+}
+
+TEST_F(AILanguageModelThinkingModeTest, FeatureParamsSetBudgets) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      blink::features::kAIPromptAPIThinkingMode,
+      {{"enable_thought_outputs", "true"},
+       {"thinking_effort_low_tokens", "3"},
+       {"thinking_effort_medium_tokens", "6"},
+       {"thinking_effort_high_tokens", "11"}});
+  const std::pair<ThinkingEffort, const char*> kTestCases[] = {
+      {ThinkingEffort::kLow, "Thinking (budget=3)"},
+      {ThinkingEffort::kMedium, "Thinking (budget=6)"},
+      {ThinkingEffort::kHigh, "Thinking (budget=11)"}};
+  for (const auto& [effort, expected_thought] : kTestCases) {
+    SCOPED_TRACE(testing::Message() << effort);
+    auto session =
+        CreateSession(MakeThinkingOptions(effort, /*include_thoughts=*/true));
+    EXPECT_THAT(PromptAndGetThoughts(*session), ElementsAre(expected_thought));
+  }
+}
+
+TEST_F(AILanguageModelThinkingModeTest, ManifestThinkingPresets) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      blink::features::kAIPromptAPIThinkingMode,
+      {{"enable_thought_outputs", "true"},
+       {"thinking_effort_low_tokens", "3"},
+       {"thinking_effort_medium_tokens", "6"},
+       {"thinking_effort_high_tokens", "11"}});
+
+  // Configure custom thinking presets in manifest metadata:
+  // * LOW sets an explicit budget (overrides the feature param default).
+  // * MEDIUM leaves `token_budget` unset (falls back to the feature param
+  //   default).
+  // * HIGH is omitted (falls back to the feature param default).
+  SetSolutionConfig([&]() {
+    auto solution = CreateSolution();
+    solution.mutable_feature()->mutable_input_config()->set_max_context_tokens(
+        4096);
+    solution.mutable_feature()->mutable_output_config()->set_max_output_tokens(
+        4096);
+    optimization_guide::proto::PromptApiMetadata metadata;
+
+    auto* preset_low = metadata.add_thinking_presets();
+    preset_low->set_effort(
+        optimization_guide::proto::PROMPT_API_THINKING_EFFORT_LOW);
+    preset_low->set_token_budget(128);
+
+    auto* preset_medium = metadata.add_thinking_presets();
+    preset_medium->set_effort(
+        optimization_guide::proto::PROMPT_API_THINKING_EFFORT_MEDIUM);
+
+    *solution.mutable_feature()->mutable_feature_metadata() =
+        optimization_guide::AnyWrapProto(metadata);
+    return solution;
+  }());
+
+  static constexpr std::pair<ThinkingEffort, const char*> kTestCases[] = {
+      {ThinkingEffort::kLow, "Thinking (budget=128)"},
+      {ThinkingEffort::kMedium, "Thinking (budget=6)"},
+      {ThinkingEffort::kHigh, "Thinking (budget=11)"}};
+  for (const auto& [effort, expected_thought] : kTestCases) {
+    SCOPED_TRACE(testing::Message() << effort);
+    auto session =
+        CreateSession(MakeThinkingOptions(effort, /*include_thoughts=*/true));
+    EXPECT_THAT(PromptAndGetThoughts(*session), ElementsAre(expected_thought));
+  }
+
+  // Non positive preset budgets turn thinking off, and large preset budgets are
+  // clamped to reserve answer tokens.
+  SetSolutionConfig([&]() {
+    auto solution = CreateSolution();
+    solution.mutable_feature()->mutable_input_config()->set_max_context_tokens(
+        4096);
+    solution.mutable_feature()->mutable_output_config()->set_max_output_tokens(
+        1024);
+    optimization_guide::proto::PromptApiMetadata metadata;
+
+    auto* preset_low = metadata.add_thinking_presets();
+    preset_low->set_effort(
+        optimization_guide::proto::PROMPT_API_THINKING_EFFORT_LOW);
+    preset_low->set_token_budget(0);
+
+    auto* preset_medium = metadata.add_thinking_presets();
+    preset_medium->set_effort(
+        optimization_guide::proto::PROMPT_API_THINKING_EFFORT_MEDIUM);
+    preset_medium->set_token_budget(-5);
+
+    auto* preset_high = metadata.add_thinking_presets();
+    preset_high->set_effort(
+        optimization_guide::proto::PROMPT_API_THINKING_EFFORT_HIGH);
+    preset_high->set_token_budget(8192);
+
+    *solution.mutable_feature()->mutable_feature_metadata() =
+        optimization_guide::AnyWrapProto(metadata);
+    return solution;
+  }());
+
+  for (ThinkingEffort effort :
+       {ThinkingEffort::kLow, ThinkingEffort::kMedium}) {
+    SCOPED_TRACE(testing::Message() << effort);
+    auto session =
+        CreateSession(MakeThinkingOptions(effort, /*include_thoughts=*/true));
+    EXPECT_THAT(PromptAndGetThoughts(*session), testing::IsEmpty());
+  }
+  {
+    auto session = CreateSession(
+        MakeThinkingOptions(ThinkingEffort::kHigh, /*include_thoughts=*/true));
+    EXPECT_THAT(PromptAndGetThoughts(*session),
+                ElementsAre("Thinking (budget=768)"));
+  }
+}
+
+TEST_F(AILanguageModelThinkingModeTest, NonPositiveBudgetTurnsThinkingOff) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      blink::features::kAIPromptAPIThinkingMode,
+      {{"enable_thought_outputs", "true"},
+       {"thinking_effort_low_tokens", "0"},
+       {"thinking_effort_high_tokens", "-1"}});
+  for (ThinkingEffort effort : {ThinkingEffort::kLow, ThinkingEffort::kHigh}) {
+    SCOPED_TRACE(testing::Message() << effort);
+    auto session =
+        CreateSession(MakeThinkingOptions(effort, /*include_thoughts=*/true));
+    EXPECT_THAT(PromptAndGetThoughts(*session), testing::IsEmpty());
+  }
+}
+
+TEST_F(AILanguageModelThinkingModeTest, SmallOutputLimitClampsBudget) {
+  SetTokenLimits(/*max_context_tokens=*/4096, /*max_output_tokens=*/300);
+  // With fewer than 512 output tokens, half of them are kept for the answer,
+  // so the high budget, 2048, is clamped to 150.
+  auto session = CreateSession(
+      MakeThinkingOptions(ThinkingEffort::kHigh, /*include_thoughts=*/true));
+  EXPECT_THAT(PromptAndGetThoughts(*session),
+              ElementsAre("Thinking (budget=150)"));
+}
+
+TEST_F(AILanguageModelThinkingModeTest, SmallContextClampsBudget) {
+  SetTokenLimits(/*max_context_tokens=*/1030, /*max_output_tokens=*/4096);
+  // The prompt ("UfooEM", 6 tokens) leaves 1024 context tokens, fewer than
+  // the 1123 output tokens (1023 plus the output buffer of 100), so the
+  // context clamps the high budget, 2048, to leave 256 answer tokens
+  // (1024 - 256 = 768).
+  auto session = CreateSession(
+      MakeThinkingOptions(ThinkingEffort::kHigh, /*include_thoughts=*/true));
+  EXPECT_THAT(PromptAndGetThoughts(*session),
+              ElementsAre("Thinking (budget=768)"));
+}
+
+TEST_F(AILanguageModelThinkingModeTest, PromptOverridesThinkingEffort) {
+  // Small budgets that fit the test context.
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      blink::features::kAIPromptAPIThinkingMode,
+      {{"enable_thought_outputs", "true"},
+       {"thinking_effort_medium_tokens", "6"},
+       {"thinking_effort_high_tokens", "11"}});
+  auto session = CreateSession(
+      MakeThinkingOptions(ThinkingEffort::kMedium, /*include_thoughts=*/true));
+  // A prompt can raise the session effort or turn thinking off, for that
+  // prompt only.
+  const struct {
+    const char* name;
+    std::optional<ThinkingEffort> effort;
+    std::vector<std::string> expected_thoughts;
+  } kTestCases[] = {
+      {"default_first", std::nullopt, {"Thinking (budget=6)"}},
+      {"override_high", ThinkingEffort::kHigh, {"Thinking (budget=11)"}},
+      {"override_none", ThinkingEffort::kNone, {}},
+      {"default_again", std::nullopt, {"Thinking (budget=6)"}},
+  };
+  for (const auto& test_case : kTestCases) {
+    SCOPED_TRACE(test_case.name);
+    EXPECT_EQ(PromptAndGetThoughts(*session, test_case.effort),
+              test_case.expected_thoughts);
+  }
+}
+
+TEST_F(AILanguageModelThinkingModeTest, StripsInputThoughts) {
+  auto session = CreateSession();
+
+  std::vector<blink::mojom::AILanguageModelPromptPtr> prompts;
+  auto thought_only_prompt = blink::mojom::AILanguageModelPrompt::New();
+  thought_only_prompt->role = Role::kAssistant;
+  thought_only_prompt->content.push_back(
+      blink::mojom::AILanguageModelPromptContent::NewThought("thought only"));
+  prompts.push_back(std::move(thought_only_prompt));
+  prompts.push_back(MakePrompt(Role::kUser, "next"));
+
+  auto assistant_prompt = blink::mojom::AILanguageModelPrompt::New();
+  assistant_prompt->role = Role::kAssistant;
+  assistant_prompt->content.push_back(
+      blink::mojom::AILanguageModelPromptContent::NewThought("saved thought"));
+  assistant_prompt->content.push_back(
+      blink::mojom::AILanguageModelPromptContent::NewText("visible answer"));
+  prompts.push_back(std::move(assistant_prompt));
+  prompts.push_back(MakePrompt(Role::kUser, "follow up"));
+
+  EXPECT_THAT(Prompt(*session, std::move(prompts)),
+              ElementsAre("MEUnextEMvisible answerEUfollow upEM"));
+}
+
+TEST_F(AILanguageModelThinkingModeTest, RejectsNonAssistantInputThoughts) {
+  auto session = CreateSession();
+
+  for (Role role : {Role::kUser, Role::kSystem}) {
+    SCOPED_TRACE(testing::Message() << role);
+    std::vector<blink::mojom::AILanguageModelPromptPtr> prompts;
+    auto prompt = blink::mojom::AILanguageModelPrompt::New();
+    prompt->role = role;
+    prompt->content.push_back(
+        blink::mojom::AILanguageModelPromptContent::NewThought("thought"));
+    prompts.push_back(std::move(prompt));
+
+    AITestUtils::TestStreamingResponder responder;
+    session->Prompt(std::move(prompts), /*constraint=*/nullptr,
+                    /*thinking_effort=*/std::nullopt, responder.BindRemote());
+    EXPECT_FALSE(responder.WaitForCompletion());
+    EXPECT_EQ(responder.error_status(),
+              blink::mojom::ModelStreamingResponseStatus::kErrorInvalidRequest);
+  }
+}
+
+TEST_F(AILanguageModelThinkingModeTest, InstanceInfo) {
+  constexpr auto kThought = blink::mojom::AILanguageModelPromptType::kThought;
+
+  // Thought inputs are accepted, but thought outputs need to be expected.
+  {
+    TestCreateLanguageModelClient client;
+    GetAIManagerRemote()->CreateLanguageModel(
+        client.BindNewPipeAndPassRemote(),
+        blink::mojom::AILanguageModelCreateOptions::New(),
+        /*monitor=*/mojo::NullRemote());
+    auto result = client.result().Take();
+    ASSERT_OK(result);
+    const auto& info = *result.value().info;
+    EXPECT_THAT(info.input_types,
+                testing::Optional(testing::Contains(kThought)));
+    EXPECT_THAT(info.output_types,
+                testing::Optional(testing::Not(testing::Contains(kThought))));
+    EXPECT_EQ(info.thinking_effort, ThinkingEffort::kNone);
+  }
+
+  // A fork keeps the thinking effort and the thought outputs.
+  auto session = CreateSession(
+      MakeThinkingOptions(ThinkingEffort::kLow, /*include_thoughts=*/true));
+  TestCreateLanguageModelClient fork_client;
+  session->Fork(fork_client.BindNewPipeAndPassRemote());
+  auto fork_result = fork_client.result().Take();
+  ASSERT_OK(fork_result);
+  const auto& fork_info = *fork_result.value().info;
+  EXPECT_THAT(fork_info.output_types,
+              testing::Optional(testing::Contains(kThought)));
+  EXPECT_EQ(fork_info.thinking_effort, ThinkingEffort::kLow);
+}
+
+TEST_F(AILanguageModelThinkingModeTest, ThoughtsCountTowardMaxOutputTokens) {
+  SetTokenLimits(/*max_context_tokens=*/7200, /*max_output_tokens=*/1024);
+  // The 1010 character answer and the EOS token, 1011 output tokens, fit in
+  // `max_output_tokens` (1024) without thinking.
+  fake_broker_->settings().set_execute_result({std::string(1010, 'a')});
+  Prompt(*CreateSession(), MakeInput("foo"));
+
+  // The high budget, 2048, is clamped to leave 256 answer tokens within
+  // `max_output_tokens` (1024 - 256 = 768). The thought chunk and channel
+  // delimiter slack count toward `max_output_tokens`, even when the thoughts
+  // are hidden, so the output is too long.
+  const struct {
+    bool include_thoughts;
+    std::vector<std::string> expected_thoughts;
+  } kTestCases[] = {
+      {true, {"Thinking (budget=768)"}},
+      {false, {}},
+  };
+  for (const auto& test_case : kTestCases) {
+    SCOPED_TRACE(testing::Message()
+                 << "include_thoughts=" << test_case.include_thoughts);
+    auto session = CreateSession(
+        MakeThinkingOptions(ThinkingEffort::kHigh, test_case.include_thoughts));
+    AITestUtils::TestStreamingResponder responder;
+    session->Prompt(MakeInput("foo"), /*constraint=*/nullptr,
+                    /*thinking_effort=*/std::nullopt, responder.BindRemote());
+    EXPECT_FALSE(responder.WaitForCompletion());
+    EXPECT_EQ(responder.thoughts(), test_case.expected_thoughts);
+    EXPECT_EQ(responder.error_status(),
+              blink::mojom::ModelStreamingResponseStatus::
+                  kErrorResponseExceedsMaxTokens);
+  }
+}
+
+TEST_F(AILanguageModelThinkingModeTest, ThinkingEffortTelemetry) {
+  fake_broker_->settings().set_execute_result({"hi"});
+  base::HistogramTester histogram_tester;
+
+  // Default session: `Prompt()` records `kNone`; `Append()` and rejected
+  // prompts record nothing.
+  auto default_session = CreateSession();
+  Prompt(*default_session, MakeInput("foo"));
+  Append(*default_session, MakeInput("bar"));
+  {
+    AITestUtils::TestStreamingResponder rejected_responder;
+    default_session->Prompt(MakeInput(std::string(kTestMaxTokens + 1, 'a')),
+                            /*constraint=*/nullptr, ThinkingEffort::kLow,
+                            rejected_responder.BindRemote());
+    EXPECT_FALSE(rejected_responder.WaitForCompletion());
+    EXPECT_EQ(rejected_responder.error_status(),
+              blink::mojom::ModelStreamingResponseStatus::kErrorInputTooLarge);
+  }
+
+  // Session created with `kMedium`: `Prompt()` without override records
+  // `kMedium`, overrides record the overridden effort, `Fork()` preserves
+  // `kMedium`, and context overflow replay does not double count.
+  auto thinking_session = CreateSession(
+      MakeThinkingOptions(ThinkingEffort::kMedium, /*include_thoughts=*/false));
+  Prompt(*thinking_session, MakeInput("foo"));
+  PromptAndGetThoughts(*thinking_session, ThinkingEffort::kHigh);
+  PromptAndGetThoughts(*thinking_session, ThinkingEffort::kNone);
+  auto cloned_session = Fork(*thinking_session);
+  Prompt(*cloned_session, MakeInput("baz"));
+
+  AITestUtils::TestStreamingResponder overflow_responder;
+  thinking_session->Prompt(MakeInput(std::string(kTestMaxTokens - 20, 'a')),
+                           /*constraint=*/nullptr, ThinkingEffort::kLow,
+                           overflow_responder.BindRemote());
+  overflow_responder.WaitForContextOverflow();
+  EXPECT_TRUE(overflow_responder.WaitForCompletion());
+
+  histogram_tester.ExpectBucketCount("AI.Session.LanguageModel.ThinkingEffort",
+                                     ThinkingEffort::kNone, 2);
+  histogram_tester.ExpectBucketCount("AI.Session.LanguageModel.ThinkingEffort",
+                                     ThinkingEffort::kLow, 1);
+  histogram_tester.ExpectBucketCount("AI.Session.LanguageModel.ThinkingEffort",
+                                     ThinkingEffort::kMedium, 2);
+  histogram_tester.ExpectBucketCount("AI.Session.LanguageModel.ThinkingEffort",
+                                     ThinkingEffort::kHigh, 1);
+  histogram_tester.ExpectTotalCount("AI.Session.LanguageModel.ThinkingEffort",
+                                    6);
 }
 
 }  // namespace

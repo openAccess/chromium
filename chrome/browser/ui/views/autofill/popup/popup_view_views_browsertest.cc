@@ -223,15 +223,6 @@ Suggestion CreateBnplFootnoteSuggestion() {
   return bnpl_footnote;
 }
 
-Suggestion CreateAtMemoryFetchingSuggestion() {
-  Suggestion suggestion(l10n_util::GetStringUTF16(
-                            IDS_AUTOFILL_AT_MEMORY_SEARCH_AFFORDANCE_SUBTITLE),
-                        SuggestionType::kAtMemoryFetching);
-  suggestion.acceptability =
-      Suggestion::Acceptability::kSelectableButUnacceptable;
-  return suggestion;
-}
-
 class PopupViewViewsBrowsertestBase
     : public PopupPixelTest<PopupViewViews, MockAutofillPopupController> {
  public:
@@ -496,8 +487,7 @@ IN_PROC_BROWSER_TEST_P(PopupViewViewsBrowsertest, SearchBarViewProvided) {
   controller().set_suggestions({SuggestionType::kAddressEntry});
   ShowAndVerifyUi(
       /*popup_has_parent=*/false,
-      AutofillPopupView::SearchBarConfig{.placeholders = {u"Search"},
-                                         .initial_value = {},
+      AutofillPopupView::SearchBarConfig{.placeholder = u"Search",
                                          .no_results_message = u""});
 }
 
@@ -506,8 +496,7 @@ IN_PROC_BROWSER_TEST_P(PopupViewViewsBrowsertest,
   controller().set_suggestions({100, SuggestionType::kAddressEntry});
   ShowAndVerifyUi(
       /*popup_has_parent=*/false,
-      AutofillPopupView::SearchBarConfig{.placeholders = {u"Search"},
-                                         .initial_value = {},
+      AutofillPopupView::SearchBarConfig{.placeholder = u"Search",
                                          .no_results_message = u""});
 }
 
@@ -519,8 +508,7 @@ IN_PROC_BROWSER_TEST_P(PopupViewViewsBrowsertest,
   ON_CALL(controller(), HasFilteredOutSuggestions).WillByDefault(Return(true));
   ShowAndVerifyUi(
       /*popup_has_parent=*/false, AutofillPopupView::SearchBarConfig{
-                                      .placeholders = {u"Search"},
-                                      .initial_value = {},
+                                      .placeholder = u"Search",
                                       .no_results_message = u"No suggestions"});
 }
 
@@ -536,15 +524,6 @@ IN_PROC_BROWSER_TEST_P(PopupViewViewsBrowsertest,
       {CreateBnplEntrySuggestion(), CreateBnplFootnoteSuggestion()});
   PrepareFocusFootnote(true);
   ShowAndVerifyUi();
-}
-
-IN_PROC_BROWSER_TEST_P(PopupViewViewsBrowsertest, InvokeUi_AtMemoryFetching) {
-  PrepareSuggestions({CreateAtMemoryFetchingSuggestion()});
-  ShowAndVerifyUi(
-      /*popup_has_parent=*/false,
-      AutofillPopupView::SearchBarConfig{.placeholders = {u"Find and fill"},
-                                         .initial_value = {},
-                                         .no_results_message = u""});
 }
 
 IN_PROC_BROWSER_TEST_P(PopupViewViewsBrowsertest,
@@ -566,23 +545,6 @@ IN_PROC_BROWSER_TEST_P(PopupViewViewsBrowsertest,
 }
 
 IN_PROC_BROWSER_TEST_P(PopupViewViewsBrowsertest,
-                       InvokeUi_AtMemory_PersonalContextNotice) {
-  ON_CALL(controller(), GetMainFillingProduct())
-      .WillByDefault(Return(FillingProduct::kAtMemory));
-  Suggestion search_result(u"Passport number",
-                           SuggestionType::kAtMemorySearchResult);
-  Suggestion notice_suggestion(SuggestionType::kPersonalContextNotice);
-  PrepareSuggestions({std::move(search_result),
-                      Suggestion(SuggestionType::kSeparator),
-                      std::move(notice_suggestion)});
-  ShowAndVerifyUi(
-      /*popup_has_parent=*/false,
-      AutofillPopupView::SearchBarConfig{.placeholders = {u"Find and fill"},
-                                         .initial_value = {},
-                                         .no_results_message = u""});
-}
-
-IN_PROC_BROWSER_TEST_P(PopupViewViewsBrowsertest,
                        InvokeUi_SuggestionNoticeIsTheOnlySuggestion) {
   ON_CALL(controller(), GetMainFillingProduct())
       .WillByDefault(Return(FillingProduct::kAutofillAi));
@@ -599,6 +561,7 @@ IN_PROC_BROWSER_TEST_P(PopupViewViewsBrowsertest, InvokeUi_AutofillAi_SubMenu) {
   source_attribution.payload = Suggestion::AutofillAiPayload(
       autofill::EntityInstance::EntityId("test-guid"),
       {Suggestion::PersonalContextSourceCitation(
+          Suggestion::PersonalContextSourceCitation::SourceType::kPhotos,
           GURL("https://photos.google.com/test"), gfx::Range(40, 43),
           u"Photos source 1")});
 
@@ -627,6 +590,7 @@ IN_PROC_BROWSER_TEST_P(PopupViewViewsBrowsertest,
   source_attribution.payload = Suggestion::AutofillAiPayload(
       autofill::EntityInstance::EntityId("test-guid"),
       {Suggestion::PersonalContextSourceCitation(
+          Suggestion::PersonalContextSourceCitation::SourceType::kPhotos,
           GURL("https://photos.google.com/test"), gfx::Range(40, 43),
           u"Photos source 1")});
 

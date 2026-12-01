@@ -447,7 +447,7 @@ def _performance_browser_tests(
       '--ui-test-action-timeout=60000',
       '--ui-test-action-max-timeout=60000',
       '--test-launcher-timeout=60000',
-      '--gtest_filter=*/TabCapturePerformanceTest.*',
+      '--gtest_filter=*TabCapturePerformanceTest.*',
       *flags,
     ),
     estimated_runtime=estimated_runtime,
@@ -652,19 +652,24 @@ def _browser_startup_crossbench(
   #    third_party/crossbench.
   INITIAL_WEBUI_FEATURES = (
     "BypassOutdatedSurfaceActivation,"
+    "DeferBackgroundTabLoadsWhileVisiblePageLoads,"
     "DeferHistoryBackendInit,"
     "DeferLayoutDuringBrowserStartup,"
     "DeferSessionStorageScavengingOnStartup,"
     "DeferSpellcheckInitialization,"
     "GpuPersistentCacheAsyncInitialize,"
+    "GtkCacheNavButtonIcons,"
     "GtkPrefetchNavButtonIcons,"
     "InitialWebUI,"
+    "InitialWebUIChromeOptimizations,"
     "InitialWebUISurfaceSync:deadline_in_frames/12000/"
     "renderer_commit_delay_ms/100000,"
     "InitialWebUIWithoutExtensions,"
     "InitialWebUIWithoutSpellCheckForNtp,"
     "InitialWebUIWithoutTranslateForNtp,"
     "LazyKeyedServiceInstantiation,"
+    "MacDeferInputContextUntilFirstPaint,"
+    "MacPumpTasksBeforeFinishLaunching,"
     "OmniboxAimPopupDeferCreation,"
     "OmniboxWebUIPopupDeferCreation,"
     "OnlyUseWindowResizeHelperOnResize,"
@@ -672,8 +677,11 @@ def _browser_startup_crossbench(
     "PerDependencyDeadlines,"
     "PrioritizeCompositorTaskRunnerOnStartup,"
     "PrioritizeResizeTaskRunnerOnStartup,"
+    "PrioritizeWebUINavigationURLLoader,"
     "SendGPUChannelEarly,"
     "SkipIPCChannelPausingForNonGuests,"
+    "TopChromeWebUIPrerendering:TopChromeWebUIPrerenderingAtStartup/false/"
+    "TopChromeWebUIPrerenderingUnbound/true,"
     "TopChromeWebUISharedRenderer,"
     "WebUIBackForwardButton,"
     "WebUIBundledCodeCache,"
@@ -684,9 +692,11 @@ def _browser_startup_crossbench(
     "WebUIReloadButtonKeepVisibleUntilPaint/true/"
     "WebUIReloadButtonPrewarmWebUI/true/"
     "WebUIReloadButtonPrewarmWebUIPreNavigate/true/"
+    "WebUIReloadButtonProfilePrewarming/true/"
     "WebUIReloadButtonRestartUnresponsive/true/"
     "WebUIReloadButtonRestartUnresponsiveRenderersTimeout/5s,"
     "WebUISplitTabsButton,"
+    "WebUISyncDataPipeWrite,"
     "WebUIToolbarFrameEvictionOptOut,"
     "WebiumMetricsMapping:config/"
     "CjsKOUV2ZW50TGF0ZW5jeS5HZXN0dXJlU2Nyb2xsVXBkYXRlLlRvdWNoc2NyZWVuLlRvdGFs"
@@ -981,12 +991,38 @@ def _crossbench_shell_embedder(
   )
 
 
+@_register('js_bridge.embedder.crossbench')
+def _crossbench_js_bridge_embedder(
+  estimated_runtime: int = 2550, flags: tuple[str, ...] = ()
+):
+  return CrossbenchConfig(
+    'js_bridge.embedder.crossbench',
+    'embedder',
+    estimated_runtime=estimated_runtime,
+    flags=flags,
+    auto_enable_field_trials=False,
+  )
+
+
 @_register('notification.embedder.crossbench')
 def _crossbench_notification_embedder(
   estimated_runtime: int = 900, flags: tuple[str, ...] = ()
 ):
   return CrossbenchConfig(
     'notification.embedder.crossbench',
+    'embedder',
+    estimated_runtime=estimated_runtime,
+    flags=flags,
+    auto_enable_field_trials=False,
+  )
+
+
+@_register('p90.embedder.crossbench')
+def _crossbench_p90_embedder(
+  estimated_runtime: int = 900, flags: tuple[str, ...] = ()
+):
+  return CrossbenchConfig(
+    'p90.embedder.crossbench',
     'embedder',
     estimated_runtime=estimated_runtime,
     flags=flags,
@@ -1271,12 +1307,6 @@ PLATFORM_INFO = {
     'is_fyi': False,
     'pinpoint_only': True,
   },
-  'android-pixel-fold-perf': {
-    'description': 'Android U',
-    'num_shards': 8,
-    'platform_os': 'android',
-    'is_fyi': False,
-  },
   'android-pixel-tangor-perf': {
     'description': 'Android U',
     'num_shards': 8,
@@ -1296,18 +1326,6 @@ PLATFORM_INFO = {
     'is_fyi': False,
   },
   'android-pixel9-perf': {
-    'description': 'Android B',
-    'num_shards': 4,
-    'platform_os': 'android',
-    'is_fyi': False,
-  },
-  'android-pixel9-pro-perf': {
-    'description': 'Android B',
-    'num_shards': 4,
-    'platform_os': 'android',
-    'is_fyi': False,
-  },
-  'android-pixel9-pro-xl-perf': {
     'description': 'Android B',
     'num_shards': 4,
     'platform_os': 'android',
@@ -1348,6 +1366,12 @@ PLATFORM_INFO = {
     'description': 'Android B',
     'num_shards': 1,
     'platform_os': 'android',
+    'is_fyi': False,
+  },
+  'ios-iphone15pro-perf': {
+    'description': 'iPhone 15 Pro (iPhone16,1), iOS 26',
+    'num_shards': 1,
+    'platform_os': 'ios',
     'is_fyi': False,
   },
   'fuchsia-perf-nsn': {

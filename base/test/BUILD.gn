@@ -42,7 +42,7 @@ rust_static_library("task_environment") {
   crate_root = "task_environment.rs"
   cxx_bindings = [ "task_environment.rs" ]
   allow_unsafe = true
-  deps = [
+  cxx_deps = [
     ":task_environment_shim",
     "//base",
   ]
@@ -54,10 +54,10 @@ rust_static_library("scoped_feature_list") {
   crate_root = "scoped_feature_list.rs"
   cxx_bindings = [ "scoped_feature_list.rs" ]
   allow_unsafe = true
-  deps = [
+  deps = [ "//base:feature" ]
+  cxx_deps = [
     ":scoped_feature_list_shim",
     "//base",
-    "//base:feature",
     "//base/allocator/partition_allocator:raw_ptr",
   ]
 }
@@ -68,7 +68,7 @@ rust_static_library("histogram_tester") {
   crate_root = "metrics/histogram_tester.rs"
   cxx_bindings = [ "metrics/histogram_tester.rs" ]
   allow_unsafe = true
-  deps = [
+  cxx_deps = [
     ":histogram_tester_shim",
     ":test_support",
     "//base",
@@ -101,6 +101,27 @@ source_set("scoped_feature_list_shim") {
   ]
 }
 
+source_set("dump_without_crashing_tester_shim") {
+  testonly = true
+  sources = [
+    "dump_without_crashing_tester_rust_shim.cc",
+    "dump_without_crashing_tester_rust_shim.h",
+  ]
+  deps = [ "//base" ]
+}
+
+rust_static_library("dump_without_crashing_tester") {
+  testonly = true
+  sources = [ "dump_without_crashing_tester.rs" ]
+  crate_root = "dump_without_crashing_tester.rs"
+  cxx_bindings = [ "dump_without_crashing_tester.rs" ]
+  allow_unsafe = true
+  cxx_deps = [
+    ":dump_without_crashing_tester_shim",
+    "//base",
+  ]
+}
+
 source_set("histogram_tester_shim") {
   testonly = true
   sources = [
@@ -116,6 +137,7 @@ source_set("histogram_tester_shim") {
 group("test_support_rust") {
   testonly = true
   public_deps = [
+    ":dump_without_crashing_tester",
     ":histogram_tester",
     ":scoped_feature_list",
     ":task_environment",
@@ -125,8 +147,6 @@ group("test_support_rust") {
 static_library("test_support") {
   testonly = true
   sources = [
-    "../memory/mock_memory_pressure_listener.cc",
-    "../memory/mock_memory_pressure_listener.h",
     "../memory_coordinator/mock_memory_consumer.cc",
     "../memory_coordinator/mock_memory_consumer.h",
     "../memory_coordinator/scoped_memory_pressure_level_override.cc",
@@ -798,101 +818,14 @@ if (!is_component_build && is_mac) {
 }
 
 if (is_android) {
-  android_library("public_transit_java") {
+  java_group("public_transit_java") {
     testonly = true
-
-    deps = [
-      "//base:base_java",
-      "//base:base_java_test_support",
-      "//build/android:build_java",
-      "//third_party/android_deps:com_google_errorprone_error_prone_annotations_java",
-      "//third_party/android_deps:espresso_java",
-      "//third_party/android_deps:guava_android_java",
-      "//third_party/androidx:androidx_annotation_annotation_java",
-      "//third_party/androidx:androidx_core_core_java",
-      "//third_party/androidx:androidx_fragment_fragment_java",
-      "//third_party/androidx:androidx_test_monitor_java",
-      "//third_party/androidx:androidx_test_uiautomator_uiautomator_java",
-      "//third_party/hamcrest:hamcrest_java",
-      "//third_party/junit",
-    ]
-
-    sources = [
-      "android/javatests/src/org/chromium/base/test/transit/ActivityElement.java",
-      "android/javatests/src/org/chromium/base/test/transit/BaseElements.java",
-      "android/javatests/src/org/chromium/base/test/transit/BatchedPublicTransitRule.java",
-      "android/javatests/src/org/chromium/base/test/transit/CallbackCondition.java",
-      "android/javatests/src/org/chromium/base/test/transit/Condition.java",
-      "android/javatests/src/org/chromium/base/test/transit/ConditionStatus.java",
-      "android/javatests/src/org/chromium/base/test/transit/ConditionStatusWithResult.java",
-      "android/javatests/src/org/chromium/base/test/transit/ConditionWaiter.java",
-      "android/javatests/src/org/chromium/base/test/transit/ConditionWithResult.java",
-      "android/javatests/src/org/chromium/base/test/transit/ConditionalState.java",
-      "android/javatests/src/org/chromium/base/test/transit/DisplayedCondition.java",
-      "android/javatests/src/org/chromium/base/test/transit/DisplayedPortion.java",
-      "android/javatests/src/org/chromium/base/test/transit/Element.java",
-      "android/javatests/src/org/chromium/base/test/transit/ElementFactory.java",
-      "android/javatests/src/org/chromium/base/test/transit/Elements.java",
-      "android/javatests/src/org/chromium/base/test/transit/EntryPointSentinelStation.java",
-      "android/javatests/src/org/chromium/base/test/transit/Facility.java",
-      "android/javatests/src/org/chromium/base/test/transit/FragmentElement.java",
-      "android/javatests/src/org/chromium/base/test/transit/InstrumentationThreadCondition.java",
-      "android/javatests/src/org/chromium/base/test/transit/InternalViewFinder.java",
-      "android/javatests/src/org/chromium/base/test/transit/LogicalElement.java",
-      "android/javatests/src/org/chromium/base/test/transit/MoreViewConditions.java",
-      "android/javatests/src/org/chromium/base/test/transit/MoreViewMatchers.java",
-      "android/javatests/src/org/chromium/base/test/transit/NotDisplayedAnymoreCondition.java",
-      "android/javatests/src/org/chromium/base/test/transit/OptionalViewElement.java",
-      "android/javatests/src/org/chromium/base/test/transit/Outcome.java",
-      "android/javatests/src/org/chromium/base/test/transit/PayloadCallbackCondition.java",
-      "android/javatests/src/org/chromium/base/test/transit/PublicTransitConfig.java",
-      "android/javatests/src/org/chromium/base/test/transit/RootSpec.java",
-      "android/javatests/src/org/chromium/base/test/transit/ScrollableFacility.java",
-      "android/javatests/src/org/chromium/base/test/transit/SimpleConditions.java",
-      "android/javatests/src/org/chromium/base/test/transit/State.java",
-      "android/javatests/src/org/chromium/base/test/transit/Station.java",
-      "android/javatests/src/org/chromium/base/test/transit/StatusStore.java",
-      "android/javatests/src/org/chromium/base/test/transit/TrafficControl.java",
-      "android/javatests/src/org/chromium/base/test/transit/TransitAsserts.java",
-      "android/javatests/src/org/chromium/base/test/transit/Transition.java",
-      "android/javatests/src/org/chromium/base/test/transit/TravelException.java",
-      "android/javatests/src/org/chromium/base/test/transit/Triggers.java",
-      "android/javatests/src/org/chromium/base/test/transit/Trip.java",
-      "android/javatests/src/org/chromium/base/test/transit/TripBuilder.java",
-      "android/javatests/src/org/chromium/base/test/transit/UiThreadCondition.java",
-      "android/javatests/src/org/chromium/base/test/transit/ViewAndRoot.java",
-      "android/javatests/src/org/chromium/base/test/transit/ViewConditions.java",
-      "android/javatests/src/org/chromium/base/test/transit/ViewElement.java",
-      "android/javatests/src/org/chromium/base/test/transit/ViewElementMatchesCondition.java",
-      "android/javatests/src/org/chromium/base/test/transit/ViewFinder.java",
-      "android/javatests/src/org/chromium/base/test/transit/ViewInterface.java",
-      "android/javatests/src/org/chromium/base/test/transit/ViewPresence.java",
-      "android/javatests/src/org/chromium/base/test/transit/ViewSettled.java",
-      "android/javatests/src/org/chromium/base/test/transit/ViewSpec.java",
-    ]
+    deps = [ "//base/test/android/javatests/src/org/chromium/base/test/transit:public_transit_java" ]
   }
 
-  robolectric_library("public_transit_robolectric_tests_java") {
-    deps = [
-      ":public_transit_java",
-      "//base:base_java_test_support",
-      "//base:base_junit_test_support",
-      "//base:callback_java",
-      "//base:log_java",
-      "//third_party/android_deps:com_google_errorprone_error_prone_annotations_java",
-      "//third_party/google-truth:google_truth_java",
-      "//third_party/junit",
-    ]
-
-    sources = [
-      "android/javatests/src/org/chromium/base/test/transit/ConditionsSummaryUnitTest.java",
-      "android/javatests/src/org/chromium/base/test/transit/DefaultFacilitiesUnitTest.java",
-      "android/javatests/src/org/chromium/base/test/transit/ElementFactoryUnitTest.java",
-      "android/javatests/src/org/chromium/base/test/transit/HopOnOffUnitTest.java",
-      "android/javatests/src/org/chromium/base/test/transit/ParentStateUnitTest.java",
-      "android/javatests/src/org/chromium/base/test/transit/PublicTransitUnitTestRule.java",
-      "android/javatests/src/org/chromium/base/test/transit/TransitionTimeoutUnitTest.java",
-    ]
+  java_group("public_transit_robolectric_tests_java") {
+    testonly = true
+    deps = [ "//base/test/android/javatests/src/org/chromium/base/test/transit:public_transit_robolectric_tests_java" ]
   }
 }
 

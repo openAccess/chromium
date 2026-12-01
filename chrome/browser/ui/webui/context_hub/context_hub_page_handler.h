@@ -22,6 +22,8 @@
 #include "build/build_config.h"
 #include "chrome/browser/context_hub/context_hub_service.h"
 #include "chrome/browser/context_hub/topics/topics_feedback_exporter.h"
+#include "chrome/browser/launchpad/launchpad_service.h"
+#include "chrome/browser/launchpad/launchpad_task.h"
 #include "chrome/browser/ui/webui/context_hub/context_hub.mojom.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
@@ -52,7 +54,8 @@ class ContextHubPageHandler
 #if !BUILDFLAG(IS_ANDROID)
       public context_hub::SkillRecordingService::Observer,
 #endif
-      public context_hub::ContextHubService::Observer {
+      public context_hub::ContextHubService::Observer,
+      public launchpad::LaunchpadService::Observer {
  public:
   class TabProvider {
    public:
@@ -107,6 +110,9 @@ class ContextHubPageHandler
       const std::optional<std::string>& note,
       const std::optional<std::string>& collection) override;
   void OnMemoryBankEntriesDeleted(const std::vector<int64_t>& ids) override;
+  void OnAutoTabGroupsPreferencesChanged(
+      const std::string& effective_text,
+      browser::context_hub::mojom::PreferencesChangeSource source) override;
 
   // browser::context_hub::mojom::PageHandler:
   void GenerateFirstPartyAutoTodos(
@@ -162,6 +168,11 @@ class ContextHubPageHandler
       ReplaceTabGroupsCallback callback) override;
   void ClearTabGroupChatHistory(
       ClearTabGroupChatHistoryCallback callback) override;
+  void GetAutoTabGroupsPreferences(
+      GetAutoTabGroupsPreferencesCallback callback) override;
+  void SetAutoTabGroupsPreferences(
+      const std::string& text,
+      SetAutoTabGroupsPreferencesCallback callback) override;
   void AskGeminiWithContext(const std::string& user_command,
                             const std::vector<int64_t>& memory_bank_entry_ids,
                             bool save_to_history,
@@ -223,8 +234,18 @@ class ContextHubPageHandler
       SetBrowseMemoryBanksShortcutCallback callback) override;
   void StartSkillRecording() override;
   void StopSkillRecording(StopSkillRecordingCallback callback) override;
+  void GenerateSkillFromRecording(
+      GenerateSkillFromRecordingCallback callback) override;
+  void GenerateTasks(GenerateTasksCallback callback) override;
+  void GetTasks(GetTasksCallback callback) override;
 
  private:
+  // launchpad::LaunchpadService::Observer:
+  void OnTasksChanged(
+      base::span<const launchpad::LaunchpadTask> tasks) override;
+  void OnTasksGenerationStateChanged(
+      const launchpad::TasksGenerationMetadata& metadata) override;
+
 #if !BUILDFLAG(IS_ANDROID)
   // context_hub::SkillRecordingService::Observer:
   void OnTranscriptUpdate(const std::string& text,
@@ -251,6 +272,12 @@ class ContextHubPageHandler
   void OnCopyAttachmentsToClipboardWritten(
       CopyAttachmentsToClipboardCallback callback,
       std::vector<std::pair<std::string, base::FilePath>> written_files);
+
+  // Opens the Glic side panel in a new conversation pre-populated with
+  // `skill_instructions` when Skills and Glic are enabled, then resolves
+  // `callback`.
+  void OnSkillGeneratedForGlic(GenerateSkillFromRecordingCallback callback,
+                               std::optional<std::string> skill_instructions);
 #endif
 
   mojo::Remote<browser::context_hub::mojom::Page> page_;
@@ -258,6 +285,9 @@ class ContextHubPageHandler
   base::ScopedObservation<context_hub::ContextHubService,
                           context_hub::ContextHubService::Observer>
       service_observation_{this};
+  base::ScopedObservation<launchpad::LaunchpadService,
+                          launchpad::LaunchpadService::Observer>
+      launchpad_service_observation_{this};
 #if !BUILDFLAG(IS_ANDROID)
   base::ScopedObservation<context_hub::SkillRecordingService,
                           context_hub::SkillRecordingService::Observer>

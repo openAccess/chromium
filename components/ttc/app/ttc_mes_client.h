@@ -17,10 +17,10 @@
 #include "base/values.h"
 #include "components/optimization_guide/core/model_execution/remote_model_executor.h"
 #include "components/optimization_guide/proto/features/streaming/ttc.pb.h"
+#include "components/ttc/app/public/page_context_types.h"
 #include "components/ttc/app/public/session_journal.h"
 #include "components/ttc/app/public/tool_types.h"
 #include "components/ttc/app/ttc_backend.h"
-#include "url/gurl.h"
 
 namespace ttc {
 
@@ -50,10 +50,7 @@ class TtcMesClient
   void SendToolSetUpdate(const std::vector<ToolDefinition>& tools) override;
   void SendAudioChunk(base::span<const int16_t> audio_data) override;
   void SendTextInput(const std::string& text) override;
-  void SendContextUpdate(
-      const GURL& url,
-      const std::string& title,
-      const optimization_guide::proto::AnnotatedPageContent& apc) override;
+  void SendContextUpdate(PageContextUpdate update) override;
   void ReportPlaybackStatus(base::TimeDelta playback_progress,
                             bool playback_complete,
                             int64_t generation_id) override;
@@ -85,15 +82,11 @@ class TtcMesClient
   void OnStreamingResult(
       optimization_guide::OptimizationGuideModelStreamingResult result);
   void OnSetupTimeout();
-  void HandleToolCall(const optimization_guide::proto::ToolCall& tool_call);
   // Passes the calls in `batch` to the observer together. If a call can't be
   // converted, it and the calls after it are answered with errors and left
   // out.
   void HandleToolCallBatch(
       const optimization_guide::proto::ToolCallBatch& batch);
-  // Returns a callback that sends the result of `tool_call` to the server.
-  ToolResponseCallback MakeToolResponseCallback(
-      const optimization_guide::proto::ToolCall& tool_call);
   void OnToolExecutionComplete(const std::string& call_id,
                                const std::string& tool_name,
                                ToolResponse response);

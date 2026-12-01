@@ -11,27 +11,34 @@
 
 #include "base/android/jni_android.h"
 #include "base/android/jni_string.h"
-#include "base/android/token_android.h"
 #include "base/check.h"
 #include "base/logging.h"
 #include "base/numerics/safe_conversions.h"
 #include "chrome/browser/android/tab_android.h"
 #include "chrome/browser/android/tab_group_android.h"
 #include "chrome/browser/profiles/profile.h"
+#include "components/split_tabs/android/split_tab_id_jni_conversion.h"
+#include "components/split_tabs/android/split_tab_visual_data_jni_conversion.h"
+#include "components/split_tabs/split_tab_id.h"
+#include "components/split_tabs/split_tab_visual_data.h"
+#include "components/tab_groups/android/tab_group_id_jni_conversion.h"
 #include "components/tab_groups/tab_group_color.h"
 #include "components/tab_groups/tab_group_id.h"
 #include "components/tab_groups/tab_group_visual_data.h"
 #include "components/tabs/public/pinned_tab_collection.h"
+#include "components/tabs/public/split_tab_collection.h"
+#include "components/tabs/public/split_tab_data.h"
 #include "components/tabs/public/tab_group.h"
 #include "components/tabs/public/tab_group_tab_collection.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/tabs/public/tab_strip_collection.h"
 #include "components/tabs/public/unpinned_tab_collection.h"
+#include "third_party/jni_zero/default_conversions.h"
 #include "ui/gfx/range/range.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
-// This JNI header is generated from TabCollectionTabModelImpl.java.
 #include "chrome/android/chrome_jni_headers/TabCollectionTabModelImpl_jni.h"
+#include "chrome/browser/tabmodel/jni_headers/SplitTabData_jni.h"
 
 using tab_groups::TabGroupColorId;
 using tab_groups::TabGroupId;
@@ -56,6 +63,17 @@ size_t ClampIfMovingToHigherIndex(const std::optional<size_t>& current_index,
              : new_index;
 }
 
+std::vector<TabAndroid*> GetTabsInSplit(
+    const SplitTabCollection& split_collection) {
+  std::vector<TabInterface*> tabs = split_collection.data()->ListTabs();
+  std::vector<TabAndroid*> android_tabs;
+  android_tabs.reserve(tabs.size());
+  for (TabInterface* tab : tabs) {
+    android_tabs.push_back(TabAndroid::FromTabInterface(tab));
+  }
+  return android_tabs;
+}
+
 }  // namespace
 
 TabCollectionTabModelImpl::TabCollectionTabModelImpl(Profile* profile)
@@ -67,10 +85,8 @@ TabCollectionTabModelImpl::~TabCollectionTabModelImpl() = default;
 int TabCollectionTabModelImpl::MoveTabRecursive(
     size_t current_index,
     size_t new_index,
-    const std::optional<base::Token>& token,
+    const std::optional<TabGroupId>& new_tab_group_id,
     bool new_is_pinned) {
-  std::optional<TabGroupId> new_tab_group_id =
-      tab_groups::TabGroupId::FromOptionalToken(token);
   new_index = GetSafeIndex(/*is_tab_group=*/false, current_index, new_index,
                            new_tab_group_id, new_is_pinned);
 
@@ -82,13 +98,10 @@ int TabCollectionTabModelImpl::MoveTabRecursive(
 int TabCollectionTabModelImpl::AddTabRecursive(
     TabAndroid* tab_android,
     size_t index,
-    const std::optional<base::Token>& token,
+    const std::optional<TabGroupId>& tab_group_id,
     bool is_attaching_group,
     bool is_pinned) {
   CHECK(tab_android);
-
-  std::optional<TabGroupId> tab_group_id =
-      tab_groups::TabGroupId::FromOptionalToken(token);
 
   index = GetSafeIndex(/*is_tab_group=*/false, /*current_index=*/std::nullopt,
                        index, tab_group_id, is_pinned);
@@ -108,18 +121,31 @@ int TabCollectionTabModelImpl::AddTabRecursive(
 }
 
 void TabCollectionTabModelImpl::RemoveTab(TabAndroid* tab) {
+  CHECK(tab);
+
+  // TabStripCollection requires SplitTabCollection instances to hold >= 2 tabs
+  // so if a tab is in SplitTabCollection, we should "unsplit" before removing
+  // the tab.
+  //
+  // Note that Java code may choose to explicitly "unsplit" before calling this
+  // function, but we want to keep the "unsplit" logic here to guarantee
+  // invariants in TabStripCollection.
+  if (std::optional<split_tabs::SplitTabId> split_id = tab->GetSplit()) {
+    tab_strip_collection_->Unsplit(*split_id);
+  }
+
   tab_strip_collection_->RemoveTab(tab);
 }
 
 void TabCollectionTabModelImpl::CreateTabGroup(
-    const base::Token& tab_group_id,
+    const TabGroupId& tab_group_id,
     const std::u16string& tab_group_title,
     int32_t j_color_id,
     bool is_collapsed) {
   TabGroupAndroid::Factory factory(profile_);
   std::unique_ptr<TabGroupTabCollection> group_collection =
       std::make_unique<TabGroupTabCollection>(
-          factory, TabGroupId::FromRawToken(tab_group_id),
+          factory, tab_group_id,
           TabGroupVisualData(tab_group_title,
                              static_cast<TabGroupColorId>(j_color_id),
                              is_collapsed));
@@ -127,10 +153,9 @@ void TabCollectionTabModelImpl::CreateTabGroup(
 }
 
 std::vector<TabAndroid*> TabCollectionTabModelImpl::GetTabsInGroup(
-    const base::Token& tab_group_id) const {
+    const TabGroupId& tab_group_id) const {
   TabGroupTabCollection* group_collection =
-      tab_strip_collection_->GetTabGroupCollection(
-          TabGroupId::FromRawToken(tab_group_id));
+      tab_strip_collection_->GetTabGroupCollection(tab_group_id);
 
   std::vector<TabAndroid*> tabs;
   if (!group_collection) {
@@ -146,10 +171,9 @@ std::vector<TabAndroid*> TabCollectionTabModelImpl::GetTabsInGroup(
 }
 
 int TabCollectionTabModelImpl::GetTabCountForGroup(
-    const base::Token& tab_group_id) const {
+    const TabGroupId& tab_group_id) const {
   TabGroupTabCollection* group_collection =
-      tab_strip_collection_->GetTabGroupCollection(
-          TabGroupId::FromRawToken(tab_group_id));
+      tab_strip_collection_->GetTabGroupCollection(tab_group_id);
 
   if (!group_collection) {
     return 0;
@@ -159,10 +183,9 @@ int TabCollectionTabModelImpl::GetTabCountForGroup(
 }
 
 bool TabCollectionTabModelImpl::TabGroupExists(
-    const base::Token& tab_group_id) const {
+    const TabGroupId& tab_group_id) const {
   TabGroupTabCollection* group_collection =
-      tab_strip_collection_->GetTabGroupCollection(
-          TabGroupId::FromRawToken(tab_group_id));
+      tab_strip_collection_->GetTabGroupCollection(tab_group_id);
   return group_collection;
 }
 
@@ -179,12 +202,11 @@ int TabCollectionTabModelImpl::GetTabGroupCount() const {
 
 int TabCollectionTabModelImpl::GetIndexOfTabInGroup(
     TabAndroid* tab_android,
-    const base::Token& tab_group_id) const {
+    const TabGroupId& tab_group_id) const {
   CHECK(tab_android);
 
   TabGroupTabCollection* group_collection =
-      tab_strip_collection_->GetTabGroupCollection(
-          TabGroupId::FromRawToken(tab_group_id));
+      tab_strip_collection_->GetTabGroupCollection(tab_group_id);
 
   if (!group_collection) {
     return kInvalidTabIndex;
@@ -194,9 +216,8 @@ int TabCollectionTabModelImpl::GetIndexOfTabInGroup(
   return index ? base::checked_cast<int>(*index) : kInvalidTabIndex;
 }
 
-int TabCollectionTabModelImpl::MoveTabGroupTo(const base::Token& token,
+int TabCollectionTabModelImpl::MoveTabGroupTo(const TabGroupId& tab_group_id,
                                               int to_index) {
-  TabGroupId tab_group_id = TabGroupId::FromRawToken(token);
   TabGroup* group = GetTabGroupChecked(tab_group_id);
   gfx::Range range = group->ListTabs();
   to_index =
@@ -230,11 +251,11 @@ int TabCollectionTabModelImpl::MoveTabGroupTo(const base::Token& token,
 }
 
 void TabCollectionTabModelImpl::UpdateTabGroupVisualData(
-    const base::Token& tab_group_id,
+    const TabGroupId& tab_group_id,
     const std::optional<std::u16string>& tab_group_title,
     const std::optional<int32_t>& j_color_id,
     const std::optional<bool>& is_collapsed) {
-  TabGroup* group = GetTabGroupChecked(TabGroupId::FromRawToken(tab_group_id));
+  TabGroup* group = GetTabGroupChecked(tab_group_id);
   const TabGroupVisualData* old_visual_data = group->visual_data();
   CHECK(old_visual_data);
 
@@ -247,58 +268,53 @@ void TabCollectionTabModelImpl::UpdateTabGroupVisualData(
 }
 
 std::u16string TabCollectionTabModelImpl::GetTabGroupTitle(
-    const base::Token& tab_group_id) const {
-  auto group_id = TabGroupId::FromRawToken(tab_group_id);
-  if (!HasTabGroup(group_id)) {
+    const TabGroupId& tab_group_id) const {
+  if (!HasTabGroup(tab_group_id)) {
     return std::u16string();
   }
   const TabGroupVisualData* visual_data =
-      GetTabGroupVisualDataChecked(group_id);
+      GetTabGroupVisualDataChecked(tab_group_id);
   return visual_data->title();
 }
 
 int32_t TabCollectionTabModelImpl::GetTabGroupColor(
-    const base::Token& tab_group_id) const {
-  auto group_id = TabGroupId::FromRawToken(tab_group_id);
-  if (!HasTabGroup(group_id)) {
+    const TabGroupId& tab_group_id) const {
+  if (!HasTabGroup(tab_group_id)) {
     return kInvalidTabGroupColorId;
   }
   const TabGroupVisualData* visual_data =
-      GetTabGroupVisualDataChecked(group_id);
+      GetTabGroupVisualDataChecked(tab_group_id);
   return static_cast<int32_t>(visual_data->color());
 }
 
 bool TabCollectionTabModelImpl::GetTabGroupCollapsed(
-    const base::Token& tab_group_id) const {
-  auto group_id = TabGroupId::FromRawToken(tab_group_id);
-  if (!HasTabGroup(group_id)) {
+    const TabGroupId& tab_group_id) const {
+  if (!HasTabGroup(tab_group_id)) {
     return false;
   }
   const TabGroupVisualData* visual_data =
-      GetTabGroupVisualDataChecked(group_id);
+      GetTabGroupVisualDataChecked(tab_group_id);
   return visual_data->is_collapsed();
 }
 
 bool TabCollectionTabModelImpl::DetachedTabGroupExists(
-    const base::Token& tab_group_id) const {
-  TabGroupId group_id = TabGroupId::FromRawToken(tab_group_id);
+    const TabGroupId& tab_group_id) const {
   TabGroupTabCollection* detached_group =
-      tab_strip_collection_->GetDetachedTabGroup(group_id);
+      tab_strip_collection_->GetDetachedTabGroup(tab_group_id);
   return detached_group != nullptr;
 }
 
 void TabCollectionTabModelImpl::CloseDetachedTabGroup(
-    const base::Token& tab_group_id) {
-  TabGroupId group_id = TabGroupId::FromRawToken(tab_group_id);
+    const TabGroupId& tab_group_id) {
   TabGroupTabCollection* detached_group =
-      tab_strip_collection_->GetDetachedTabGroup(group_id);
+      tab_strip_collection_->GetDetachedTabGroup(tab_group_id);
   if (!detached_group) {
-    CHECK(!tab_strip_collection_->GetTabGroupCollection(group_id))
+    CHECK(!tab_strip_collection_->GetTabGroupCollection(tab_group_id))
         << "Tried to close an attached tab group.";
     LOG(WARNING) << "Detached tab group already closed.";
     return;
   }
-  tab_strip_collection_->CloseDetachedTabGroup(group_id);
+  tab_strip_collection_->CloseDetachedTabGroup(tab_group_id);
 }
 
 std::vector<TabAndroid*> TabCollectionTabModelImpl::GetAllTabs() const {
@@ -315,16 +331,8 @@ std::vector<TabAndroid*> TabCollectionTabModelImpl::GetAllTabs() const {
   return tabs;
 }
 
-std::vector<base::Token> TabCollectionTabModelImpl::GetAllTabGroupIds() const {
-  std::vector<TabGroupId> group_ids =
-      tab_strip_collection_->GetAllTabGroupIds();
-
-  std::vector<base::Token> tokens;
-  tokens.reserve(group_ids.size());
-  for (const TabGroupId& group_id : group_ids) {
-    tokens.push_back(group_id.token());
-  }
-  return tokens;
+std::vector<TabGroupId> TabCollectionTabModelImpl::GetAllTabGroupIds() const {
+  return tab_strip_collection_->GetAllTabGroupIds();
 }
 
 std::vector<TabAndroid*> TabCollectionTabModelImpl::GetRepresentativeTabList()
@@ -361,10 +369,10 @@ std::vector<TabAndroid*> TabCollectionTabModelImpl::GetRepresentativeTabList()
 }
 
 void TabCollectionTabModelImpl::SetLastShownTabForGroup(
-    const base::Token& tab_group_id,
+    const TabGroupId& tab_group_id,
     TabAndroid* tab_android) {
-  TabGroupAndroid* group = static_cast<TabGroupAndroid*>(GetTabGroupChecked(
-      TabGroupId::FromRawToken(tab_group_id), /*allow_detached=*/true));
+  TabGroupAndroid* group = static_cast<TabGroupAndroid*>(
+      GetTabGroupChecked(tab_group_id, /*allow_detached=*/true));
   if (tab_android) {
     group->set_last_shown_tab(tab_android->GetHandle());
   } else {
@@ -373,10 +381,9 @@ void TabCollectionTabModelImpl::SetLastShownTabForGroup(
 }
 
 TabAndroid* TabCollectionTabModelImpl::GetLastShownTabForGroup(
-    const base::Token& tab_group_id) const {
+    const TabGroupId& tab_group_id) const {
   TabGroupAndroid* group = static_cast<TabGroupAndroid*>(
-      GetTabGroupChecked(TabGroupId::FromRawToken(tab_group_id),
-                         /*allow_detached=*/true));
+      GetTabGroupChecked(tab_group_id, /*allow_detached=*/true));
   auto handle = group->last_shown_tab();
   if (!handle) {
     return nullptr;
@@ -391,6 +398,47 @@ int TabCollectionTabModelImpl::GetIndexOfFirstNonPinnedTab() const {
 jni_zero::JniRawPtr<tabs::TabStripCollection>
 TabCollectionTabModelImpl::GetTabStripCollection() {
   return jni_zero::MakeRaw(tab_strip_collection_.get());
+}
+
+void TabCollectionTabModelImpl::CreateSplit(
+    const split_tabs::SplitTabId& split_id,
+    const std::vector<TabInterface*>& tabs,
+    split_tabs::SplitTabVisualData visual_data) {
+  // TODO(crbug.com/585322223): Guard GetSafeIndex() and MoveTabRecursive()
+  // against SplitTabCollection index and contiguity invariants.
+  tab_strip_collection_->CreateSplit(split_id, tabs, std::move(visual_data));
+}
+
+std::vector<TabAndroid*> TabCollectionTabModelImpl::Unsplit(
+    split_tabs::SplitTabId split_id) {
+  SplitTabCollection* split_collection =
+      tab_strip_collection_->GetSplitTabCollection(split_id);
+  if (!split_collection) {
+    return {};
+  }
+
+  std::vector<TabAndroid*> android_tabs = GetTabsInSplit(*split_collection);
+  tab_strip_collection_->Unsplit(split_id);
+  return android_tabs;
+}
+
+jni_zero::ScopedJavaLocalRef<JSplitTabData>
+TabCollectionTabModelImpl::GetSplitTabData(
+    JNIEnv* env,
+    const split_tabs::SplitTabId& split_id) const {
+  SplitTabCollection* split_collection =
+      tab_strip_collection_->GetSplitTabCollection(split_id);
+  if (!split_collection) {
+    return nullptr;
+  }
+
+  const split_tabs::SplitTabData* data = split_collection->data();
+  return SplitTabDataJni::New(
+      env, data->id(), GetTabsInSplit(*split_collection), *data->visual_data());
+}
+
+std::set<split_tabs::SplitTabId> TabCollectionTabModelImpl::ListSplits() const {
+  return tab_strip_collection_->ListSplits();
 }
 
 // Private methods:

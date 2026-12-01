@@ -111,7 +111,8 @@ class GlicPreloadHandler : public glic::mojom::GlicPreloadHandler,
     preload_page_->OnGuestMainPageLoaded();
   }
   void OnGuestProcessGone(base::TerminationStatus status) override {
-    preload_page_->OnGuestProcessGone();
+    preload_page_->OnGuestProcessGone(
+        GlicWebClientManager::MojoReasonForGuestProcessGone(status));
   }
   void OnWebClientStateChanged(mojom::WebClientState state) override {
     preload_page_->WebClientStateChanged(state);
@@ -228,6 +229,14 @@ GlicUI::GlicUI(content::WebUI* web_ui)
        IDS_GLIC_RELAUNCH_REQUIRED_GEMINI_TO_GEIC_BODY},
       {"relaunchRequiredNoticeActionButton",
        IDS_GLIC_RELAUNCH_REQUIRED_ACTION_BUTTON},
+      {"providerSwitchNoticeGeicToGeminiHeader",
+       IDS_GLIC_PROVIDER_SWITCH_NOTICE_GEIC_TO_GEMINI_HEADER},
+      {"providerSwitchNoticeGeicToGemini1",
+       IDS_GLIC_PROVIDER_SWITCH_NOTICE_GEIC_TO_GEMINI_BODY_1},
+      {"providerSwitchNoticeGeicToGemini2",
+       IDS_GLIC_PROVIDER_SWITCH_NOTICE_GEIC_TO_GEMINI_BODY_2},
+      {"providerSwitchNoticeActionButton",
+       IDS_GLIC_PROVIDER_SWITCH_NOTICE_ACTION_BUTTON},
       {"getHelp", IDS_GLIC_GET_HELP},
   };
 

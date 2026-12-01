@@ -169,7 +169,7 @@ export function getHtml(this: GlicInternalsAppElement) {
                 </span>
               </td>
               <td class="property-name">
-                Account is eligible for 'Create Image with Gemini'
+                'Create Image with Gemini' Eligibility
               </td>
             </tr>
             <tr>
@@ -430,6 +430,23 @@ export function getHtml(this: GlicInternalsAppElement) {
                 <code>${this.data_.config.guestUrl}</code>
               </td>
             </tr>
+            <tr>
+              <td style="font-weight: 500;">UI Language Override</td>
+              <td>
+                <code>
+                  ${this.data_.config.uiLocaleOverride ||
+                      'None (Chrome UI language)'}
+                </code>
+                ${this.getOverridingGuestUrlHl_() ? html`
+                  <span>
+                    (${
+                        this.data_.config.uiLocaleOverride ? 'ignored; ' : ''
+                    }Guest URL sets
+                    <code>${'hl=' + this.getOverridingGuestUrlHl_()}</code>)
+                  </span>
+                ` : ''}
+              </td>
+            </tr>
           </tbody>
         </table>
       ` : html`
@@ -486,14 +503,13 @@ export function getHtml(this: GlicInternalsAppElement) {
   <!-- ================= DEBUG CONTROLS TAB ================= -->
   <div id="debug-controls-contents" class="tab-contents"
       ?hidden="${this.selectedTabIndex_ !== 1}">
-    <h2 id="debug">Debug Controls</h2>
+    <h2 id="debug.panel">
+      <a class="section-link" href="#debug.panel"
+          @click="${this.onSectionLinkClick_}">
+        Panel
+      </a>
+    </h2>
     <div class="presets-container">
-      <h3 id="debug.panel">
-        <a class="section-link" href="#debug.panel"
-            @click="${this.onSectionLinkClick_}">
-          Panel
-        </a>
-      </h3>
       <div style="display: flex; gap: 16px; align-items: center;">
         <label>
           <input type="checkbox" .checked="${!!this.data_?.showErrorAllowed}"
@@ -501,20 +517,115 @@ export function getHtml(this: GlicInternalsAppElement) {
           Allow Showing Errors
         </label>
       </div>
-      <h3 id="debug.invoke">
-        <a class="section-link" href="#debug.invoke"
-            @click="${this.onSectionLinkClick_}">
-          Invoke
-        </a>
-      </h3>
+      <label id="debug.language" for="uiLocaleInput">
+        Glic UI Language
+        <code>(hl)</code>
+      </label>
+      <div class="language-controls">
+        <div class="language-row">
+          <div class="ui-locale-combobox">
+            <input id="uiLocaleInput" type="text" role="combobox"
+                autocomplete="off" aria-autocomplete="list"
+                aria-expanded="${this.uiLocaleDropdownOpen_}"
+                aria-controls="uiLocaleListbox"
+                aria-activedescendant="${this.getActiveUiLocaleOptionId_()}"
+                placeholder="${this.getDefaultUiLocaleLabel_()}"
+                .value="${this.uiLocaleQuery_}"
+                @focus="${this.onUiLocaleInputFocus_}"
+                @click="${this.onUiLocaleInputClick_}"
+                @blur="${this.onUiLocaleInputBlur_}"
+                @input="${this.onUiLocaleInput_}"
+                @keydown="${this.onUiLocaleKeydown_}">
+            <button id="uiLocaleToggleButton" class="ui-locale-toggle"
+                type="button" tabindex="-1"
+                aria-label="Toggle UI language options"
+                aria-expanded="${this.uiLocaleDropdownOpen_}"
+                aria-controls="uiLocaleListbox"
+                @mousedown="${this.onUiLocaleToggleMousedown_}"
+                @click="${this.onUiLocaleToggleClick_}">
+              ▾
+            </button>
+            ${this.uiLocaleDropdownOpen_ ? html`
+              <div id="uiLocaleListbox" class="ui-locale-listbox" role="listbox"
+                  aria-labelledby="debug.language">
+                ${this.getFilteredUiLocaleOptions_().map(
+                    (item, index) => html`
+                  <div id="uiLocaleOption-${index}"
+                      class="ui-locale-option ${
+                          index === this.uiLocaleActiveIndex_ ? 'active' : ''}"
+                      role="option" aria-selected="${
+                          this.isUiLocaleOptionSelected_(item.code)}"
+                      data-code="${item.code}"
+                      @mousedown="${this.onUiLocaleOptionMousedown_}"
+                      @click="${this.onUiLocaleOptionClick_}">
+                    ${item.display}
+                  </div>
+                `)}
+              </div>
+            ` : ''}
+          </div>
+          ${this.isUiLocaleInputDirty_() ? html`
+            <cr-button id="applyUiLocaleButton"
+                @click="${this.onApplyUiLocaleClick_}">
+              Apply
+            </cr-button>
+          ` : ''}
+          ${this.hasUiLocaleOverride_() ? html`
+            <cr-button id="resetUiLocaleButton"
+                @click="${this.onResetUiLocaleClick_}">
+              Reset to Default
+            </cr-button>
+          ` : ''}
+        </div>
+        ${this.uiLocaleError_ ? html`
+          <div id="uiLocaleErrorMsg" class="error-msg">
+            Invalid BCP-47 locale code (enter a code like "hi", "es-419",
+            or "zh-TW", not a URL).
+          </div>
+        ` : ''}
+        ${this.getOverridingGuestUrlHl_() ? html`
+          <div id="uiLocaleIgnoredBanner"
+              class="warning-banner language-warning-banner">
+            <span>⚠️</span>
+            <span>
+              Glic UI Language already overridden in guest URL
+              <code>(${'hl=' + this.getOverridingGuestUrlHl_()})</code>.
+            </span>
+          </div>
+        ` : ''}
+        ${!this.getOverridingGuestUrlHl_() && this.uiLocaleReloadWarningShown_ ?
+            html`
+          <div id="uiLocaleReloadBanner"
+              class="warning-banner language-warning-banner">
+            <span>⚠️</span>
+            <span>
+              Reload any existing conversations for it to take effect.
+            </span>
+            <button id="dismissUiLocaleReloadButton"
+                class="banner-dismiss-button" type="button"
+                aria-label="Dismiss reload warning"
+                @click="${this.onDismissUiLocaleReloadClick_}">
+              ✕
+            </button>
+          </div>
+        ` : ''}
+      </div>
+    </div>
+    <h2 id="debug.invoke">
+      <a class="section-link" href="#debug.invoke"
+          @click="${this.onSectionLinkClick_}">
+        Invoke
+      </a>
+    </h2>
+    <div class="presets-container">
       <label for="invokePromptInput0">
         ${this.invokePrompts_.length > 1 ? 'Prompts' : 'Prompt'}
       </label>
       <div class="prompts-container">
-        ${this.invokePrompts_.map((prompt, index) => html`
+        ${this.invokePrompts_.map((item, index) => html`
           <div class="prompt-row">
             <input id="invokePromptInput${index}" class="prompt-input"
-                .value="${prompt}" data-index="${index}"
+                .value="${item}" data-index="${index}"
                 aria-label="Prompt ${index + 1}"
                 @input="${this.onInvokePromptInput_}">
             ${this.invokePrompts_.length > 1 ? html`
@@ -593,10 +704,10 @@ export function getHtml(this: GlicInternalsAppElement) {
       <select id="invokeInvocationSourceSelect"
           .value="${this.invokeInvocationSource_.toString()}"
           @change="${this.onInvokeInvocationSourceChange_}">
-        ${this.getInvocationSourceOptions_().map(option => html`
-          <option value="${option.value}"
-              ?selected="${option.value === this.invokeInvocationSource_}">
-            ${option.name}
+        ${this.getInvocationSourceOptions_().map(item => html`
+          <option value="${item.value}"
+              ?selected="${item.value === this.invokeInvocationSource_}">
+            ${item.name}
           </option>
         `)}
       </select>
@@ -711,8 +822,8 @@ export function getHtml(this: GlicInternalsAppElement) {
           <select id="invokeSpecificTabIndexSelect"
               .value="${this.invokeSpecificTabIndex_.toString()}"
               @change="${this.onInvokeSpecificTabIndexChange_}">
-            ${this.availableTabs_.map((tabTitle, index) => html`
-              <option value="${index}">${index}: ${tabTitle}</option>
+            ${this.availableTabs_.map((item, index) => html`
+              <option value="${index}">${index}: ${item}</option>
             `)}
           </select>
           <cr-button @click="${this.onRefreshTabsClick_}">
@@ -798,16 +909,18 @@ export function getHtml(this: GlicInternalsAppElement) {
           style="margin-top: 10px; padding: 5px; border: 1px solid #ccc;
                      max-height: 200px; overflow-y: auto;
                      font-family: monospace;">
-        ${this.invokeLogs_.map(log => html`
-          <pre style="margin: 0;">${log}</pre>
+        ${this.invokeLogs_.map(item => html`
+          <pre style="margin: 0;">${item}</pre>
         `)}
       </div>
-      <h3 id="debug.consents">
-        <a class="section-link" href="#debug.consents"
-            @click="${this.onSectionLinkClick_}">
-          Consents
-        </a>
-      </h3>
+    </div>
+    <h2 id="debug.consents">
+      <a class="section-link" href="#debug.consents"
+          @click="${this.onSectionLinkClick_}">
+        Consents
+      </a>
+    </h2>
+    <div class="presets-container">
       <div class="consents-container">
         <cr-checkbox ?checked="${!!this.data_?.enablement?.freIsConsented}"
             ?disabled="${!this.data_?.enablement?.freIsConsented}"
@@ -862,6 +975,15 @@ export function getHtml(this: GlicInternalsAppElement) {
           Invalid URL submitted: presets not updated
         </div>
         <cr-button @click="${this.onSavePresetsClick_}">Save</cr-button>
+        <label for="guestUrlQueryParamsInput">
+          Guest URL Query Params (e.g. param=abc&amp;foo=bar)
+        </label>
+        <input id="guestUrlQueryParamsInput"
+            .value="${this.data_.config.guestUrlQueryParams}"
+            @change="${this.onGuestUrlQueryParamsInputChange}">
+        <cr-button @click="${this.onSaveGuestUrlQueryParamsClick_}">
+          Save Query Params
+        </cr-button>
       </div>
     ` : html`
       <h3 id="loadingMsg">Loading...</h3>

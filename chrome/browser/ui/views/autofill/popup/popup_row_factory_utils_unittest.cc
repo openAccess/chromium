@@ -8,8 +8,10 @@
 #include <utility>
 #include <vector>
 
+#include "base/functional/callback.h"
 #include "base/i18n/rtl.h"
 #include "base/test/icu_test_util.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "chrome/browser/ui/autofill/mock_autofill_popup_controller.h"
 #include "chrome/browser/ui/views/autofill/payments/bnpl_issuer_linked_pill.h"
@@ -18,16 +20,24 @@
 #include "chrome/browser/ui/views/autofill/popup/popup_row_content_view.h"
 #include "chrome/browser/ui/views/autofill/popup/popup_row_view.h"
 #include "chrome/browser/ui/views/autofill/popup/popup_row_with_button_view.h"
+#include "chrome/test/base/testing_profile.h"
 #include "chrome/test/views/chrome_views_test_base.h"
-#include "components/autofill/core/browser/at_memory/at_memory_manager.h"
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
 #include "components/autofill/core/browser/suggestions/suggestion.h"
 #include "components/autofill/core/browser/suggestions/suggestion_type.h"
 #include "components/strings/grit/components_strings.h"
+#include "content/public/browser/page_navigator.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_delegate.h"
+#include "content/public/test/test_renderer_host.h"
+#include "content/public/test/web_contents_tester.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/accessibility/ax_node_data.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/compositor/layer.h"
+#include "ui/events/event.h"
+#include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/events/test/event_generator.h"
 #include "ui/gfx/range/range.h"
 #include "ui/gfx/text_constants.h"
@@ -41,6 +51,7 @@
 #include "ui/views/widget/widget_utils.h"
 #include "url/gurl.h"
 
+using ::testing::ElementsAre;
 using ::testing::IsNull;
 using ::testing::NotNull;
 using ::testing::Return;
@@ -286,56 +297,6 @@ TEST_F(BnplPopupRowViewTest, UnlinkedIssuer_NoLinkedPill) {
   EXPECT_THAT(pill, IsNull());
 }
 
-// Tests that AtMemory suggestions ignore filter match bolding even when a
-// filter match is provided to CreatePopupRowView.
-TEST_F(PopupRowFactoryUtilsTest, AtMemorySuggestionIgnoresFilterMatchBolding) {
-  Suggestion atmemory_suggestion(u"@memory query text search",
-                                 SuggestionType::kAtMemorySearchAffordance);
-  AutofillPopupController::SuggestionFilterMatch filter_match{
-      .main_text_match = gfx::Range(0, 25)};
-
-  // Create content view directly WITH filter_match applied (bolded).
-  std::unique_ptr<PopupRowContentView> content_view_with_bolding =
-      CreatePopupRowContentView(atmemory_suggestion,
-                                /*show_new_badge=*/std::nullopt,
-                                FillingProduct::kAtMemory, filter_match);
-  views::Label* bolded_label = FindLabelWithText(
-      content_view_with_bolding.get(), u"@memory query text search");
-  ASSERT_THAT(bolded_label, NotNull());
-  int bolded_width = bolded_label->GetPreferredSize().width();
-
-  // Populate controller suggestions so CreatePopupRowView can query index 0
-  // for the AtMemory suggestion when creating the row view with filter_match.
-  controller().set_suggestions({atmemory_suggestion});
-  auto row_view =
-      CreatePopupRowView(controller().GetWeakPtr(), a11y_selection_delegate(),
-                         selection_delegate(), 0, filter_match);
-  views::Label* atmemory_label = FindLabelWithText(
-      &row_view->GetContentView(), u"@memory query text search");
-  ASSERT_THAT(atmemory_label, NotNull());
-  int atmemory_label_width = atmemory_label->GetPreferredSize().width();
-
-  // Verify that AtMemory main text label is narrower than the bolded version
-  // because filter_match bolding was ignored.
-  EXPECT_LT(atmemory_label_width, bolded_width);
-}
-
-// Tests that kAtMemorySourceAttribution uses Body 4 text style and
-// onSurfaceSubtle text color.
-TEST_F(PopupRowFactoryUtilsTest, AtMemorySourceAttributionStyle) {
-  Suggestion suggestion = AtMemoryManager::CreateSourceAttributionSuggestion();
-  ShowSuggestion(suggestion);
-
-  std::u16string expected_text = l10n_util::GetStringUTF16(
-      IDS_AUTOFILL_AT_MEMORY_SOURCE_ATTRIBUTION_PERSONAL_INTELLIGENCE);
-  views::Label* label =
-      FindLabelWithText(&row_view().GetContentView(), expected_text);
-  ASSERT_THAT(label, NotNull());
-  EXPECT_EQ(label->GetTextStyle(), views::style::STYLE_BODY_4);
-  EXPECT_EQ(label->GetEnabledColor(), row_view().GetColorProvider()->GetColor(
-                                          ui::kColorSysOnSurfaceSubtle));
-}
-
 TEST_F(PopupRowFactoryUtilsTest, RemoveAutofillAiRowView) {
   Suggestion suggestion(u"Remove this info", SuggestionType::kRemoveAutofillAi);
   suggestion.icon = Suggestion::Icon::kClose;
@@ -351,133 +312,6 @@ TEST_F(PopupRowFactoryUtilsTest, RemoveAutofillAiRowView) {
       row_view().GetContentView().children().front()));
 }
 
-// Tests that when a `Suggestion` has `kAtMemorySearchResult` type, the
-// custom horizontal spacing between labels in the same row is applied.
-TEST_F(PopupRowFactoryUtilsTest, AtMemorySearchResultLabelsHorizontalSpacing) {
-  Suggestion suggestion(u"Main", SuggestionType::kAtMemorySearchResult);
-  suggestion.labels = {
-      {Suggestion::Text(u"Part1"), Suggestion::Text(u"Part2")}};
-  ShowSuggestion(suggestion);
-
-  views::Label* label1 =
-      FindLabelWithText(&row_view().GetContentView(), u"Part1");
-  ASSERT_THAT(label1, NotNull());
-
-  auto* container = views::AsViewClass<views::BoxLayoutView>(label1->parent());
-  ASSERT_THAT(container, NotNull());
-  EXPECT_EQ(container->GetBetweenChildSpacing(), 4);
-}
-
-// Tests that the labels of a `kAtMemorySearchResult` suggestion are truncated
-// to ensure the total width of the label row does not exceed the maximum
-// allowed AtMemory suggestion width.
-TEST_F(PopupRowFactoryUtilsTest,
-       AtMemorySearchResultLongLabelsConstrainedWidth) {
-  ON_CALL(controller(), GetMainFillingProduct())
-      .WillByDefault(testing::Return(FillingProduct::kAtMemory));
-
-  Suggestion suggestion(u"Main", SuggestionType::kAtMemorySearchResult);
-  suggestion.labels = {
-      {Suggestion::Text(u"Address"), Suggestion::Text(u"\u2022"),
-       Suggestion::Text(u"John Doe"), Suggestion::Text(u"\u2022"),
-       Suggestion::Text(u"123 Very Long Street Name, Suite "
-                        u"100, Building A, San Francisco, "
-                        u"California 94107")}};
-  ShowSuggestion(suggestion);
-
-  views::Label* label = FindLabelWithText(
-      &row_view().GetContentView(),
-      u"123 Very Long Street Name, Suite 100, Building A, San Francisco, "
-      u"California 94107");
-  ASSERT_THAT(label, NotNull());
-
-  views::Label* address_label =
-      FindLabelWithText(&row_view().GetContentView(), u"Address");
-  ASSERT_THAT(address_label, NotNull());
-
-  auto* container =
-      views::AsViewClass<views::BoxLayoutView>(address_label->parent());
-  ASSERT_THAT(container, NotNull());
-  EXPECT_LE(container->GetPreferredSize().width(), 236);
-}
-
-// Tests that when an early label of a `kAtMemorySearchResult` suggestion is
-// very long and exhausts available width, subsequent labels that do not fit
-// are not added and the total width does not exceed the maximum allowed width.
-TEST_F(PopupRowFactoryUtilsTest,
-       AtMemorySearchResultFirstLabelLongConstrainedWidth) {
-  ON_CALL(controller(), GetMainFillingProduct())
-      .WillByDefault(testing::Return(FillingProduct::kAtMemory));
-
-  const std::u16string long_label(1000, 'W');
-  Suggestion suggestion(u"Main", SuggestionType::kAtMemorySearchResult);
-  suggestion.labels = {
-      {Suggestion::Text(long_label), Suggestion::Text(u"\u2022"),
-       Suggestion::Text(u"Address"), Suggestion::Text(u"\u2022"),
-       Suggestion::Text(u"John Doe")}};
-  ShowSuggestion(suggestion);
-
-  views::Label* label =
-      FindLabelWithText(&row_view().GetContentView(), long_label);
-  ASSERT_THAT(label, NotNull());
-
-  auto* container = views::AsViewClass<views::BoxLayoutView>(label->parent());
-  ASSERT_THAT(container, NotNull());
-  EXPECT_LE(container->GetPreferredSize().width(), 236);
-  EXPECT_THAT(FindLabelWithText(&row_view().GetContentView(), u"Address"),
-              IsNull());
-  EXPECT_THAT(FindLabelWithText(&row_view().GetContentView(), u"John Doe"),
-              IsNull());
-}
-
-// Tests that `kAtMemorySearchResult` suggestions have a multiline main text
-// label with max 2 lines and extra vertical padding when labels are present so
-// the row height isn't crammed.
-TEST_F(PopupRowFactoryUtilsTest, AtMemorySearchResultMultiLineAndHeight) {
-  EXPECT_CALL(controller(), GetMainFillingProduct())
-      .WillRepeatedly(testing::Return(FillingProduct::kAddress));
-
-  Suggestion suggestion(
-      u"Very long search result text that spans multiple lines",
-      SuggestionType::kAtMemorySearchResult);
-  suggestion.labels = {{Suggestion::Text(u"Label text")}};
-  ShowSuggestion(suggestion);
-
-  views::Label* label = FindLabelWithText(
-      &row_view().GetContentView(),
-      u"Very long search result text that spans multiple lines");
-  ASSERT_THAT(label, NotNull());
-  EXPECT_TRUE(label->GetMultiLine());
-  EXPECT_EQ(label->GetMaxLines(), 2u);
-  EXPECT_EQ(label->GetMaximumWidth(), 236);
-  EXPECT_EQ(label->GetHorizontalAlignment(), gfx::ALIGN_TO_HEAD);
-
-  gfx::Insets insets = row_view().GetContentView().GetInsideBorderInsets();
-  EXPECT_EQ(insets.top(), 8);
-  EXPECT_EQ(insets.bottom(), 8);
-}
-
-// Tests that `kAtMemorySearchResult` suggestions with short main text do not
-// get extra vertical padding.
-TEST_F(PopupRowFactoryUtilsTest, AtMemorySearchResultShortTextNoExtraPadding) {
-  EXPECT_CALL(controller(), GetMainFillingProduct())
-      .WillRepeatedly(testing::Return(FillingProduct::kAddress));
-
-  Suggestion suggestion(u"Paris", SuggestionType::kAtMemorySearchResult);
-  suggestion.labels = {{Suggestion::Text(u"Label text")}};
-  ShowSuggestion(suggestion);
-
-  views::Label* label =
-      FindLabelWithText(&row_view().GetContentView(), u"Paris");
-  ASSERT_THAT(label, NotNull());
-  EXPECT_TRUE(label->GetMultiLine());
-  EXPECT_EQ(label->GetMaxLines(), 2u);
-
-  gfx::Insets insets = row_view().GetContentView().GetInsideBorderInsets();
-  EXPECT_EQ(insets.top(), 0);
-  EXPECT_EQ(insets.bottom(), 0);
-}
-
 TEST_F(PopupRowFactoryUtilsTest, AutofillAiSourceAttributionRowView) {
   Suggestion suggestion(u"From Gemini and connected apps · Photos\u00A0[1]",
                         SuggestionType::kAutofillAiSourceAttribution);
@@ -485,6 +319,7 @@ TEST_F(PopupRowFactoryUtilsTest, AutofillAiSourceAttributionRowView) {
   suggestion.payload = Suggestion::AutofillAiPayload(
       EntityInstance::EntityId("test-guid"),
       {Suggestion::PersonalContextSourceCitation(
+          Suggestion::PersonalContextSourceCitation::SourceType::kPhotos,
           GURL("https://photos.google.com/test"), gfx::Range(40, 43),
           u"Photos source 1")});
   ShowSuggestion(suggestion);
@@ -513,15 +348,19 @@ TEST_F(PopupRowFactoryUtilsTest,
   suggestion.payload = Suggestion::AutofillAiPayload(
       EntityInstance::EntityId("test-guid"),
       {Suggestion::PersonalContextSourceCitation(
+           Suggestion::PersonalContextSourceCitation::SourceType::kPhotos,
            GURL("https://photos.google.com/test"), gfx::Range(100, 150),
            u"Photos source 1"),
        Suggestion::PersonalContextSourceCitation(
+           Suggestion::PersonalContextSourceCitation::SourceType::kPhotos,
            GURL("https://photos.google.com/test2"), gfx::Range::InvalidRange(),
            u"Photos source 2"),
        Suggestion::PersonalContextSourceCitation(
+           Suggestion::PersonalContextSourceCitation::SourceType::kPhotos,
            GURL("https://photos.google.com/test3"), gfx::Range(5, 5),
            u"Photos source 3"),
        Suggestion::PersonalContextSourceCitation(
+           Suggestion::PersonalContextSourceCitation::SourceType::kPhotos,
            GURL("https://photos.google.com/test4"), gfx::Range(43, 40),
            u"Photos source 4")});
   ShowSuggestion(suggestion);
@@ -544,6 +383,7 @@ TEST_F(PopupRowFactoryUtilsTest, AutofillAiSourceAttributionRowView_RtlLayout) {
   suggestion.payload = Suggestion::AutofillAiPayload(
       EntityInstance::EntityId("test-guid"),
       {Suggestion::PersonalContextSourceCitation(
+          Suggestion::PersonalContextSourceCitation::SourceType::kPhotos,
           GURL("https://photos.google.com/test"), gfx::Range(40, 43),
           u"Photos source 1")});
   ShowSuggestion(suggestion);
@@ -581,6 +421,7 @@ TEST_F(PopupRowFactoryUtilsTest,
   suggestion.payload = Suggestion::AutofillAiPayload(
       EntityInstance::EntityId("test-guid"),
       {Suggestion::PersonalContextSourceCitation(
+          Suggestion::PersonalContextSourceCitation::SourceType::kPhotos,
           GURL("https://photos.google.com/test"), gfx::Range(29, 32),
           u"Photos source 1")});
   ShowSuggestion(suggestion);
@@ -620,6 +461,7 @@ TEST_F(
   suggestion.payload = Suggestion::AutofillAiPayload(
       EntityInstance::EntityId("test-guid"),
       {Suggestion::PersonalContextSourceCitation(
+          Suggestion::PersonalContextSourceCitation::SourceType::kPhotos,
           GURL("https://photos.google.com/test"), gfx::Range(40, 43),
           u"Photos source 1")});
   ShowSuggestion(suggestion);
@@ -678,12 +520,15 @@ TEST_F(PopupRowFactoryUtilsTest,
   suggestion.payload = Suggestion::AutofillAiPayload(
       EntityInstance::EntityId("test-guid"),
       {Suggestion::PersonalContextSourceCitation(
+           Suggestion::PersonalContextSourceCitation::SourceType::kGmail,
            GURL("https://mail.google.com/1"), gfx::Range(39, 42),
            u"Gmail source 1"),
        Suggestion::PersonalContextSourceCitation(
+           Suggestion::PersonalContextSourceCitation::SourceType::kGmail,
            GURL("https://mail.google.com/2"), gfx::Range(43, 46),
            u"Gmail source 2"),
        Suggestion::PersonalContextSourceCitation(
+           Suggestion::PersonalContextSourceCitation::SourceType::kPhotos,
            GURL("https://photos.google.com/1"), gfx::Range(56, 59),
            u"Photos source 1")});
   ShowSuggestion(suggestion);
@@ -717,12 +562,14 @@ TEST_F(PopupRowFactoryUtilsTest,
 
 TEST_F(PopupRowFactoryUtilsTest,
        AutofillAiSourceAttributionRowView_ClickLinkHandlesNullWebContents) {
+  base::HistogramTester histogram_tester;
   Suggestion suggestion(u"From Gemini and connected apps · Photos\u00A0[1]",
                         SuggestionType::kAutofillAiSourceAttribution);
   suggestion.icon = Suggestion::Icon::kSpark;
   suggestion.payload = Suggestion::AutofillAiPayload(
       EntityInstance::EntityId("test-guid"),
       {Suggestion::PersonalContextSourceCitation(
+          Suggestion::PersonalContextSourceCitation::SourceType::kPhotos,
           GURL("https://photos.google.com/test"), gfx::Range(40, 43),
           u"Photos source 1")});
   ShowSuggestion(suggestion);
@@ -734,6 +581,81 @@ TEST_F(PopupRowFactoryUtilsTest,
 
   EXPECT_CALL(controller(), GetWebContents()).WillRepeatedly(Return(nullptr));
   styled_label->ClickFirstLinkForTesting();
+  histogram_tester.ExpectTotalCount(
+      "Autofill.Ai.SourceAttribution.SourceClicked", 0);
+}
+
+TEST_F(PopupRowFactoryUtilsTest,
+       AutofillAiSourceAttributionRowView_ClickLinkRecordsMetricsAndOpensUrl) {
+  class CapturingWebContentsDelegate : public content::WebContentsDelegate {
+   public:
+    content::WebContents* OpenURLFromTab(
+        content::WebContents* source,
+        const content::OpenURLParams& params,
+        base::OnceCallback<void(content::NavigationHandle&)>
+            navigation_handle_callback) override {
+      opened_urls.push_back(params.url);
+      return source;
+    }
+    std::vector<GURL> opened_urls;
+  };
+
+  using SourceType = Suggestion::PersonalContextSourceCitation::SourceType;
+  base::HistogramTester histogram_tester;
+  content::RenderViewHostTestEnabler rvh_test_enabler;
+  TestingProfile profile;
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContentsTester::CreateTestWebContents(&profile,
+                                                        /*instance=*/nullptr);
+  CapturingWebContentsDelegate web_contents_delegate;
+  web_contents->SetDelegate(&web_contents_delegate);
+
+  Suggestion suggestion(
+      u"From Gemini and connected apps · Gmail\u00A0[1] · Photos\u00A0[1]",
+      SuggestionType::kAutofillAiSourceAttribution);
+  suggestion.icon = Suggestion::Icon::kSpark;
+  suggestion.payload = Suggestion::AutofillAiPayload(
+      EntityInstance::EntityId("test-guid"),
+      {Suggestion::PersonalContextSourceCitation(
+           SourceType::kGmail, GURL("https://mail.google.com/1"),
+           gfx::Range(39, 42), u"Gmail source 1"),
+       Suggestion::PersonalContextSourceCitation(
+           SourceType::kPhotos, GURL("https://photos.google.com/1"),
+           gfx::Range(52, 55), u"Photos source 1")});
+  ShowSuggestion(suggestion);
+
+  views::StyledLabel* styled_label =
+      FindStyledLabel(&row_view().GetContentView());
+  ASSERT_THAT(styled_label, NotNull());
+  styled_label->SizeToFit(1000);
+
+  std::vector<views::Link*> link_views;
+  for (views::View* child : styled_label->children()) {
+    if (auto* link = AsViewClass<views::Link>(child)) {
+      link_views.push_back(link);
+    }
+  }
+  ASSERT_EQ(link_views.size(), 2u);
+
+  EXPECT_CALL(controller(), GetWebContents())
+      .WillRepeatedly(Return(web_contents.get()));
+
+  const ui::KeyEvent space_event(ui::EventType::kKeyPressed, ui::VKEY_SPACE,
+                                 ui::EF_NONE);
+  EXPECT_TRUE(link_views[0]->OnKeyPressed(space_event));
+  histogram_tester.ExpectBucketCount(
+      "Autofill.Ai.SourceAttribution.SourceClicked", SourceType::kGmail, 1);
+  histogram_tester.ExpectBucketCount(
+      "Autofill.Ai.SourceAttribution.SourceClicked", SourceType::kPhotos, 0);
+
+  EXPECT_TRUE(link_views[1]->OnKeyPressed(space_event));
+  histogram_tester.ExpectBucketCount(
+      "Autofill.Ai.SourceAttribution.SourceClicked", SourceType::kGmail, 1);
+  histogram_tester.ExpectBucketCount(
+      "Autofill.Ai.SourceAttribution.SourceClicked", SourceType::kPhotos, 1);
+  EXPECT_THAT(web_contents_delegate.opened_urls,
+              ElementsAre(GURL("https://mail.google.com/1"),
+                          GURL("https://photos.google.com/1")));
 }
 
 // Tests that Wallet Direct Offer suggestions have a multiline main text label

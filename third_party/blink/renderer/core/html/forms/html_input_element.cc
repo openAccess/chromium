@@ -67,6 +67,7 @@
 #include "third_party/blink/renderer/core/fileapi/file_list.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+#include "third_party/blink/renderer/core/frame/web_feature.h"
 #include "third_party/blink/renderer/core/html/forms/color_chooser.h"
 #include "third_party/blink/renderer/core/html/forms/date_time_chooser.h"
 #include "third_party/blink/renderer/core/html/forms/email_input_type.h"
@@ -145,29 +146,11 @@ class ListAttributeTargetObserver : public IdTargetObserver {
   Member<HTMLInputElement> element_;
 };
 
-const int kDefaultSize = 20;
-
 HTMLInputElement::HTMLInputElement(Document& document,
                                    const CreateElementFlags flags)
     : TextControlElement(html_names::kInputTag, document),
       LazyActiveScriptWrappable<HTMLInputElement>({}),
-      size_(kDefaultSize),
-      has_dirty_value_(false),
-      is_checked_(false),
-      dirty_checkedness_(false),
-      is_indeterminate_(false),
-      is_activated_submit_(false),
-      autocomplete_(kUninitialized),
-      has_non_empty_list_(false),
-      state_restored_(false),
       parsing_in_progress_(flags.IsCreatedByParser()),
-      can_receive_dropped_files_(false),
-      should_reveal_password_(false),
-      needs_to_update_view_value_(true),
-      is_placeholder_visible_(false),
-      has_been_password_field_(false),
-      is_shadow_tree_creation_scheduled_(false),
-      scheduled_shadow_tree_creation_index_hint_(0),
       // |input_type_| is lazily created when constructed by the parser to avoid
       // constructing unnecessarily a text InputType and its shadow subtree,
       // just to destroy them when the |type| attribute gets set by the parser
@@ -975,6 +958,22 @@ void HTMLInputElement::ParseAttribute(
       dirty_checkedness_ = false;
     }
     PseudoStateChanged(CSSSelector::kPseudoDefault);
+  } else if (name == html_names::kDefaultindeterminateAttr &&
+             RuntimeEnabledFeatures::
+                 InputDefaultIndeterminateAttributeEnabled()) {
+    UseCounter::CountWebDXFeature(
+        GetDocument(), WebDXFeature::kDRAFT_InputCheckboxDefaultIndeterminate);
+    if (!dirty_indeterminateness_) {
+      setIndeterminate(!value.IsNull());
+      dirty_indeterminateness_ = false;
+    }
+  } else if (RuntimeEnabledFeatures::HTMLSwitchAttributeEnabled() &&
+             FormControlType() == FormControlType::kInputCheckbox &&
+             name == html_names::kSwitchAttr) {
+    if (params.reason != AttributeModificationReason::kByParser &&
+        params.old_value.IsNull() != value.IsNull()) {
+      input_type_view_->RebuildShadowSubtree();
+    }
   } else if (name == html_names::kMaxlengthAttr) {
     SetNeedsValidityCheck();
   } else if (name == html_names::kMinlengthAttr) {
@@ -1152,6 +1151,10 @@ void HTMLInputElement::ResetImpl() {
     UseCounter::Count(GetDocument(),
                       WebFeature::kHTMLInputElementResetIndeterminateCheckbox);
   }
+  if (RuntimeEnabledFeatures::InputDefaultIndeterminateAttributeEnabled()) {
+    setIndeterminate(FastHasAttribute(html_names::kDefaultindeterminateAttr));
+    dirty_indeterminateness_ = false;
+  }
   HTMLFormControlElementWithState::ResetImpl();
 }
 
@@ -1269,6 +1272,9 @@ void HTMLInputElement::SetChecked(bool now_checked,
 }
 
 void HTMLInputElement::setIndeterminate(bool new_value) {
+  if (RuntimeEnabledFeatures::InputDefaultIndeterminateAttributeEnabled()) {
+    dirty_indeterminateness_ = true;
+  }
   if (indeterminate() == new_value)
     return;
 
@@ -1299,6 +1305,9 @@ void HTMLInputElement::CloneNonAttributePropertiesFrom(const Element& source,
   SetChecked(source_element.is_checked_);
   dirty_checkedness_ = source_element.dirty_checkedness_;
   is_indeterminate_ = source_element.is_indeterminate_;
+  if (RuntimeEnabledFeatures::InputDefaultIndeterminateAttributeEnabled()) {
+    dirty_indeterminateness_ = source_element.dirty_indeterminateness_;
+  }
   input_type_->CopyNonAttributeProperties(source_element);
 
   TextControlElement::CloneNonAttributePropertiesFrom(source, data);
@@ -1376,12 +1385,21 @@ void HTMLInputElement::DidChangeIsInCanvasSubtree(
     CanvasSubtreePropagation propagation_behavior) {
   TextControlElement::DidChangeIsInCanvasSubtree(propagation_behavior);
   // Hide suggested values when under canvas, to prevent leaking this
-  // information to javascript. Skip when there is nothing to hide:
-  // SetSuggestedValue() always rebuilds the view, which can move focus and run
-  // script during slot assignment recalc (crbug.com/574469802).
+  // information to javascript. SetSuggestedValue() always rebuilds the view,
+  // which can mutate the DOM, move focus, and run script, and this can be
+  // called during slot assignment recalc (crbug.com/574469802). So the value
+  // is cleared later in the document lifecycle, before paint.
   if (IsInCanvasSubtree() && !SuggestedValue().IsNull()) {
-    SetSuggestedValue(String());
+    ScheduleClearSuggestedValueForCanvas();
   }
+}
+
+bool HTMLInputElement::ClearSuggestedValueForCanvas() {
+  if (SuggestedValue().IsNull()) {
+    return false;
+  }
+  SetSuggestedValue(String());
+  return true;
 }
 
 void HTMLInputElement::SetInnerEditorValue(const String& value) {

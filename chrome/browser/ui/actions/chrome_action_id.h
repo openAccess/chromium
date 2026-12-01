@@ -96,6 +96,7 @@
   E(kActionTabGroupOpenInBrowser) \
   E(kActionTabGroupOpenInNewWindow) \
   E(kActionToggleTabGroupFocus) \
+  E(kActionTabGroupCopyLinks) \
   E(kActionTabGroupPin) \
   E(kActionTabGroupDelete) \
   E(kActionFocusNextTabGroup, IDC_FOCUS_NEXT_TAB_GROUP) \
@@ -121,6 +122,7 @@
   E(kActionManageGoogleAccount, IDC_MANAGE_GOOGLE_ACCOUNT) \
   E(kActionShowSyncSettings, IDC_SHOW_SYNC_SETTINGS) \
   E(kActionShowSyncPassphraseDialog, IDC_SHOW_SYNC_PASSPHRASE_DIALOG) \
+  E(kActionShowPasskeyUnlock, IDC_SHOW_PASSKEY_UNLOCK) \
   E(kActionTurnOnSync, IDC_TURN_ON_SYNC) \
   E(kActionShowSigninWhenPaused, IDC_SHOW_SIGNIN_WHEN_PAUSED) \
   E(kActionOpenGuestProfile, IDC_OPEN_GUEST_PROFILE) \
@@ -401,6 +403,7 @@
   E(kActionWalletReminderNotice) \
   E(kActionGmailOtpOptIn) \
   E(kActionTtcToolbar) \
+  E(kActionOnDeviceAi) \
 
 #define SUBMENU_ACTION_IDS                                                     \
   E(kActionAppMenuRoot)                                                        \

@@ -23,7 +23,7 @@
 #include "components/warc/surt.h"
 #include "components/warc/warc_record.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "third_party/brotli/include/brotli/encode.h"
+#include "third_party/brotli/src/c/include/brotli/encode.h"
 #include "third_party/zlib/google/zip.h"
 #include "third_party/zstd/src/lib/zstd.h"
 #include "url/gurl.h"

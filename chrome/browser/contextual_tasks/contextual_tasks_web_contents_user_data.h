@@ -311,11 +311,28 @@ class ContextualTasksWebContentsUserData
   // sends `INJECT_INPUT` (`is_active = false`) to hide the tab picker when no
   // eligible tabs exist.
   void UpdateTabPickerVisibility();
+  // Runs `on_tab_context_updated_cb` on every bound extension frame.
+  void NotifyExtensionFramesTabContextUpdated();
   // Unblocks `url` and clears `implicit_tab_` when manually attaching a tab.
   void OnManualTabContextAdded(const GURL& url, SessionID tab_session_id);
   std::optional<tabs::TabHandle> GetAutoSuggestedTabHandle() const;
   void RemoveImplicitTabContext();
   void PreservePreStagedContext();
+
+  struct PendingImageContext {
+    std::string file_name;
+    std::string mime_type;
+    std::string bytes;
+  };
+  void SetPendingImageContext(std::string file_name,
+                              std::string mime_type,
+                              std::string bytes) {
+    pending_image_context_ = PendingImageContext{
+        std::move(file_name), std::move(mime_type), std::move(bytes)};
+  }
+  std::optional<PendingImageContext> TakePendingImageContext() {
+    return std::exchange(pending_image_context_, std::nullopt);
+  }
 
   // Associates `tab_session_id` with the task, if any, so the task knows which
   // tabs have been attached as context.
@@ -366,6 +383,7 @@ class ContextualTasksWebContentsUserData
     kTabPicker,
   };
   struct PageSearchState;
+  class SubmitInteractionTracker;
 
   explicit ContextualTasksWebContentsUserData(content::WebContents* contents);
   friend class content::WebContentsUserData<ContextualTasksWebContentsUserData>;
@@ -406,8 +424,6 @@ class ContextualTasksWebContentsUserData
   void MaybeFinishPendingSubmit();
   void OnPageContextIneligible();
   void OnPageChanged(bool is_zero_state);
-  // Runs `on_tab_context_updated_cb` on every bound extension frame.
-  void NotifyExtensionFramesTabContextUpdated();
   void AppendTabContextsToOnSubmitQueryResponse(
       lens::ClientToSearchMessage* response_message,
       contextual_search::ContextualSearchSessionHandle* session_handle,
@@ -451,7 +467,8 @@ class ContextualTasksWebContentsUserData
   // active).
   bool ShouldMountContextLibrary();
   // Returns true if any open tab in the browser window is eligible to be shown
-  // in the tab picker.
+  // in the tab picker, or if the session already has tabs that the tab picker
+  // lists so that they can be deselected.
   bool HasEligibleTabsForTabPicker() const;
 
   struct ImplicitTab {
@@ -459,9 +476,11 @@ class ContextualTasksWebContentsUserData
     tabs::TabHandle handle;
   };
   std::optional<ImplicitTab> implicit_tab_;
+  bool is_adding_implicit_tab_ = false;
   base::flat_set<GURL> dismissed_implicit_urls_;
   bool preserve_prestaged_context_ = false;
   bool has_unsubmitted_query_ = false;
+  std::optional<PendingImageContext> pending_image_context_;
   base::RepeatingClosureList zero_state_callbacks_;
 
   base::flat_map<base::UnguessableToken,
@@ -497,7 +516,7 @@ class ContextualTasksWebContentsUserData
   base::flat_set<base::UnguessableToken> pending_context_uploads_;
   base::flat_set<base::UnguessableToken> failed_context_uploads_;
 
-  base::TimeTicks last_handled_submit_interaction_time_;
+  std::unique_ptr<SubmitInteractionTracker> submit_interaction_tracker_;
 
   // Uploads delayed tabs and recontextualizes the active tab on submit.
   std::unique_ptr<DesktopQueryContextualizerDelegate>

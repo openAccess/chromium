@@ -92,6 +92,10 @@ class ContextualTasksUIBase
   static content::WebUIDataSource* RegisterWebUIDataSource(Profile* profile);
   static base::DictValue GetContextualTasksLoadTimeData(Profile* profile);
 
+  // Returns the load time data that controls the dogfood feedback buttons in
+  // the top toolbar and the tab picker.
+  static base::DictValue GetDogfoodFeedbackLoadTimeData();
+
   // contextual_tasks_toolbar::mojom::PageHandlerFactory:
   void CreatePageHandler(
       mojo::PendingRemote<contextual_tasks_toolbar::mojom::Page> page,
@@ -106,6 +110,7 @@ class ContextualTasksUIBase
   void OpenManageAccountUi() override;
   void OpenLogOutFlow() override;
   void OpenFeedbackUi() override;
+  void OpenDogfoodFeedback() override;
   void MoveTaskUiToNewTab() override;
   void ShowThreadHistory() override;
   void OnTabClickedFromSourcesMenu(int32_t tab_id, const GURL& url) override;
@@ -274,6 +279,10 @@ class ContextualTasksUIBase
   // open) and pushes the result to the toolbar WebUI so the pin/unpin menu item
   // can be shown or hidden.
   void OnCanPinOrUnpinMaybeChanged();
+
+  // Increments `layout_constants_version_` and notifies the toolbar WebUI to
+  // reload `layout_constants_v<N>.css` when TouchUI mode changes.
+  void OnTouchUiChanged();
 #endif
 
   mojo::Receiver<contextual_tasks_toolbar::mojom::PageHandlerFactory>
@@ -305,6 +314,9 @@ class ContextualTasksUIBase
   // `EntryPointEligibilityManager::CanPinOrUnpin()`.
   base::CallbackListSubscription eligibility_subscription_;
   base::CallbackListSubscription aim_eligibility_subscription_;
+
+  uint32_t layout_constants_version_ = 0;
+  base::CallbackListSubscription touch_ui_subscription_;
 #endif
 
   std::unique_ptr<CookieJarObserver> cookie_jar_observer_;

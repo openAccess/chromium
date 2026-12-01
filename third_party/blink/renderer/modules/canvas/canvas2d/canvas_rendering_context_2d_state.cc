@@ -5,7 +5,6 @@
 #include "third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.h"
 
 #include <algorithm>
-#include <cstdint>
 #include <optional>
 
 #include "base/check.h"
@@ -315,18 +314,6 @@ ALWAYS_INLINE void CanvasRenderingContext2DState::UpdateLineDash() const {
   line_dash_dirty_ = false;
 }
 
-void CanvasRenderingContext2DState::SetShouldAntialias(bool should_antialias) {
-  fill_flags_.setAntiAlias(should_antialias);
-  stroke_flags_.setAntiAlias(should_antialias);
-  image_flags_.setAntiAlias(should_antialias);
-}
-
-bool CanvasRenderingContext2DState::ShouldAntialias() const {
-  DCHECK(fill_flags_.isAntiAlias() == stroke_flags_.isAntiAlias() &&
-         fill_flags_.isAntiAlias() == image_flags_.isAntiAlias());
-  return fill_flags_.isAntiAlias();
-}
-
 void CanvasRenderingContext2DState::SetGlobalAlpha(double alpha) {
   global_alpha_ = alpha;
   stroke_style_.ApplyToFlags(stroke_flags_, global_alpha_);
@@ -579,7 +566,7 @@ sk_sp<PaintFilter> CanvasRenderingContext2DState::GetFilter(
       return nullptr;
     // Update the filter value to the proper base URL if needed. Style and
     // layout have already been updated by
-    // `CanvasRenderingContext2D::StateGetFilter`.
+    // `CanvasRenderingContext2D::UpdateStyleForFilterIfNeeded`.
     if (css_filter_value_->MayContainUrl()) {
       css_filter_value_->ReResolveUrl(document);
     }
@@ -891,7 +878,7 @@ void CanvasRenderingContext2DState::SetLetterSpacing(
   StringBuilder builder;
   builder.AppendNumber(num_spacing);
   builder.Append(CSSPrimitiveValue::UnitTypeToString(unit));
-  parsed_letter_spacing_ = builder.ToString();
+  parsed_letter_spacing_ = builder.ReleaseString();
   // Convert letter spacing to pixel length and set it in font_description.
   FontDescription font_description(GetFontDescription());
   CSSToLengthConversionData conversion_data =
@@ -929,7 +916,7 @@ void CanvasRenderingContext2DState::SetWordSpacing(
   StringBuilder builder;
   builder.AppendNumber(num_spacing);
   builder.Append(CSSPrimitiveValue::UnitTypeToString(unit));
-  parsed_word_spacing_ = builder.ToString();
+  parsed_word_spacing_ = builder.ReleaseString();
   // Convert letter spacing to pixel length and set it in font_description.
   FontDescription font_description(GetFontDescription());
   CSSToLengthConversionData conversion_data =

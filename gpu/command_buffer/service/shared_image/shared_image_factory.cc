@@ -737,7 +737,7 @@ gpu::SharedImageCapabilities SharedImageFactory::MakeCapabilities() {
     shared_image_caps.is_r16f_supported =
         context_state_->feature_info()->gl_version_info().IsAtLeastGLES(3, 0) &&
         context_state_->gr_context()->colorTypeSupportedAsImage(
-            kA16_float_SkColorType);
+            kR16_float_SkColorType);
   }
 
   const bool display_compositor_on_another_thread =
@@ -783,9 +783,6 @@ scoped_refptr<SharedImageFactoryRef> SharedImageFactory::GetFactoryRef() {
 
 bool SharedImageFactory::IsSharedBetweenThreads(
     gpu::SharedImageUsageSet usage) {
-  // Ignore for mipmap usage.
-  usage.RemoveAll(SHARED_IMAGE_USAGE_MIPMAP);
-
   // WebNN shared tensors will be accessed on both the GPU main thread and the
   // sequence owning the WebNN tensor. Synchronization is done via SyncTokens.
   if (usage.Has(SHARED_IMAGE_USAGE_WEBNN_SHARED_TENSOR)) {

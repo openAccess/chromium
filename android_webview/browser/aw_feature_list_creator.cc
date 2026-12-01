@@ -125,7 +125,6 @@ const char* const kNonembeddedLowEntropySourceDenylist[] = {
     "UMA-Uniformity-Trial-5-Percent",
     "UMA-Uniformity-Trial-50-Percent",
     "UnthrottleAsyncTouchMovesV2",
-    "UseDynamicBackingAllocations",
     "UseRustCborParser",
     "UseRustCborWriter",
     "V8DateTimePatternGeneratorCacheEviction",
@@ -203,6 +202,8 @@ const char* const kPersistentPrefsAllowlist[] = {
     // determine if the seed is expired.
     variations::prefs::kVariationsLastFetchTime,
     variations::prefs::kVariationsSeedDate,
+    // Flag indicating that the legacy seed signing key is distrusted.
+    variations::prefs::kVariationsLegacySeedKeyDistrusted,
 
     // The state of the previous background tracing session.
     tracing::kBackgroundTracingSessionState,
@@ -444,6 +445,13 @@ void AwFeatureListCreator::SetUpFieldTrials() {
       std::move(feature_list), metrics_client->metrics_state_manager(),
       aw_field_trials_.get(), &ignored_safe_seed_manager,
       low_entropy_source_value, *entropy_providers);
+
+  // `kVariationsCompressedSeed` and `kVariationsSeedSignature` are not read or
+  // written again after `SetUpFieldTrials()` (and are not persisted to disk in
+  // `kPersistentPrefsAllowlist`), so it is safe to clear them here to avoid
+  // retaining the Base64-encoded seed in memory for the lifetime of the
+  // process.
+  variations_field_trial_creator_->seed_store()->PurgeSeedFromLocalStatePrefs();
 }
 
 }  // namespace android_webview

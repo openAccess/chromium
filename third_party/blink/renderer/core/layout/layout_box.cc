@@ -32,6 +32,7 @@
 #include <utility>
 
 #include "base/memory/values_equivalent.h"
+#include "base/no_destructor.h"
 #include "cc/input/scroll_snap_data.h"
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/public/platform/web_theme_engine.h"
@@ -307,6 +308,14 @@ LayoutUnit FileUploadControlIntrinsicInlineSize(const HTMLInputElement& input,
 LayoutUnit SliderIntrinsicInlineSize(const LayoutBox& box) {
   constexpr int kDefaultTrackLength = 129;
   return LayoutUnit(kDefaultTrackLength * box.Style().EffectiveZoom());
+}
+
+LogicalSize SwitchIntrinsicSize(const LayoutBox& box) {
+  constexpr int kDefaultInlineSize = 40;
+  constexpr int kDefaultBlockSize = 20;
+  const float zoom = box.Style().EffectiveZoom();
+  return LogicalSize(LayoutUnit(kDefaultInlineSize * zoom),
+                     LayoutUnit(kDefaultBlockSize * zoom));
 }
 
 LogicalSize ThemePartIntrinsicSize(const LayoutBox& box,
@@ -704,12 +713,15 @@ void LayoutBox::StyleDidChange(StyleDifference diff,
       }
     }
 
-    // When box-shadow changes while border-shape is active, force a paint
-    // property update to ensure the InnerBorderShapeClip overflow hierarchy is
-    // re-evaluated consistently with the visual overflow recomputation.
-    if (!base::ValuesEquivalent(old_style->BoxShadow(),
-                                new_style.BoxShadow()) &&
-        (new_style.HasBorderShape() || old_style->HasBorderShape())) {
+    // When box-shadow or visual overflow (e.g. border-shape stroke thickness
+    // from border-style/border-width changes) changes while border-shape is
+    // active, force a paint property update to ensure the InnerBorderShapeClip
+    // overflow hierarchy is re-evaluated consistently with the visual overflow
+    // recomputation.
+    if ((new_style.HasBorderShape() || old_style->HasBorderShape()) &&
+        (diff.needs_recompute_visual_overflow ||
+         !base::ValuesEquivalent(old_style->BoxShadow(),
+                                 new_style.BoxShadow()))) {
       SetNeedsPaintPropertyUpdate();
     }
 
@@ -1277,6 +1289,9 @@ LayoutUnit LayoutBox::DefaultIntrinsicContentInlineSize() const {
       return ThemePartIntrinsicSize(*this, WebThemeEngine::kPartCheckbox)
           .inline_size;
     }
+    if (effective_appearance == AppearanceValue::kSwitch) {
+      return SwitchIntrinsicSize(*this).inline_size;
+    }
     if (effective_appearance == AppearanceValue::kRadio) {
       return ThemePartIntrinsicSize(*this, WebThemeEngine::kPartRadio)
           .inline_size;
@@ -1301,6 +1316,9 @@ LayoutUnit LayoutBox::DefaultIntrinsicContentBlockSize(
   if (effective_appearance == AppearanceValue::kCheckbox) {
     return ThemePartIntrinsicSize(*this, WebThemeEngine::kPartCheckbox)
         .block_size;
+  }
+  if (effective_appearance == AppearanceValue::kSwitch) {
+    return SwitchIntrinsicSize(*this).block_size;
   }
   if (effective_appearance == AppearanceValue::kRadio) {
     return ThemePartIntrinsicSize(*this, WebThemeEngine::kPartRadio).block_size;
@@ -1331,12 +1349,6 @@ LayoutUnit LayoutBox::DefaultIntrinsicContentBlockSize(
   }
 
   return kIndefiniteSize;
-}
-
-LogicalRect LayoutBox::LogicalRectInContainer() const {
-  NOT_DESTROYED();
-  return LocationContainer()->CreateWritingModeConverter().ToLogical(
-      PhysicalRect(PhysicalLocation(), StitchedSize()));
 }
 
 gfx::QuadF LayoutBox::AbsoluteContentQuad(MapCoordinatesFlags flags) const {
@@ -3787,20 +3799,6 @@ PhysicalSize LayoutBox::StitchedSize() const {
   return converter.ToPhysical(size);
 }
 
-LayoutBox* LayoutBox::LocationContainer() const {
-  NOT_DESTROYED();
-  // A non-root SVG object derived from LayoutBox doesn't have a meaningful
-  // location container.
-  if (IsSVGChild()) {
-    return nullptr;
-  }
-
-  // The box's location is relative to its containing box.
-  LayoutObject* container = Container();
-  while (container && !container->IsBox())
-    container = container->Container();
-  return To<LayoutBox>(container);
-}
 
 DISABLE_CFI_PERF
 PhysicalRect LayoutBox::PhysicalContractedBoxRect(
@@ -4483,33 +4481,15 @@ void LayoutBox::NotifyContainingDisplayLocksForAnchorPositioning(
 bool LayoutBox::NeedsAnchorPositionScrollAdjustmentInX() const {
   NOT_DESTROYED();
   const auto& layout_results = GetLayoutResults();
-  if (layout_results.empty()) {
-    return false;
-  }
-  // We only need to check the first fragment, because when the box is
-  // fragmented, position fallback results are duplicated on all fragments.
-#if EXPENSIVE_DCHECKS_ARE_ON()
-  AssertSameDataOnLayoutResults(layout_results, [](const auto& result) {
-    return result->NeedsAnchorPositionScrollAdjustmentInX();
-  });
-#endif
-  return layout_results.front()->NeedsAnchorPositionScrollAdjustmentInX();
+  return !layout_results.empty() &&
+         layout_results.front()->NeedsAnchorPositionScrollAdjustmentInX();
 }
 
 bool LayoutBox::NeedsAnchorPositionScrollAdjustmentInY() const {
   NOT_DESTROYED();
   const auto& layout_results = GetLayoutResults();
-  if (layout_results.empty()) {
-    return false;
-  }
-  // We only need to check the first fragment, because when the box is
-  // fragmented, position fallback results are duplicated on all fragments.
-#if EXPENSIVE_DCHECKS_ARE_ON()
-  AssertSameDataOnLayoutResults(layout_results, [](const auto& result) {
-    return result->NeedsAnchorPositionScrollAdjustmentInY();
-  });
-#endif
-  return layout_results.front()->NeedsAnchorPositionScrollAdjustmentInY();
+  return !layout_results.empty() &&
+         layout_results.front()->NeedsAnchorPositionScrollAdjustmentInY();
 }
 
 std::optional<PhysicalRect> LayoutBox::InsetModifiedContainingBlockRect()
@@ -4592,9 +4572,9 @@ const GCedHeapVector<Member<Node>>& LayoutBox::ReadingFlowNodes() const {
   if (const auto* nodes = GetPhysicalFragment(0)->ReadingFlowNodes()) {
     return *nodes;
   }
-  DEFINE_STATIC_LOCAL(Persistent<GCedHeapVector<Member<Node>>>, empty_vector,
-                      (MakeGarbageCollected<GCedHeapVector<Member<Node>>>()));
-  return *empty_vector.Get();
+  static base::NoDestructor<Persistent<GCedHeapVector<Member<Node>>>>
+      empty_vector(MakeGarbageCollected<GCedHeapVector<Member<Node>>>());
+  return *empty_vector->Get();
 }
 
 }  // namespace blink

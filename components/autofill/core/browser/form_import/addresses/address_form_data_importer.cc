@@ -22,6 +22,7 @@
 #include "base/containers/span.h"
 #include "base/debug/crash_logging.h"
 #include "base/feature_list.h"
+#include "base/i18n/language_tag.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/types/optional_util.h"
@@ -188,7 +189,7 @@ AddressFormDataImporter::ExtractedAddressProfile::~ExtractedAddressProfile() =
 
 AddressFormDataImporter::AddressFormDataImporter(AutofillClient* client)
     : client_(CHECK_DEREF(client)),
-      multistep_importer_(std::string(client_->GetAppLocale().tag_string()),
+      multistep_importer_(client_->GetAppLocale(),
                           client_->GetVariationConfigCountryCode()),
       address_profile_save_manager_(
           std::make_unique<AddressProfileSaveManager>(client)) {
@@ -248,9 +249,9 @@ AddressFormDataImporter::ExtractAddressProfiles(const FormStructure& form) {
       // Try to extract an address profile from the form fields of this section.
       // Only allow for a prompt if no other complete profile was found so far.
       if (std::optional<ExtractedAddressProfile> profile =
-              ExtractAddressProfileFromSection(fields, form.source_url(),
-                                               form.submission_source(),
-                                               import_log_buffer)) {
+              ExtractAddressProfileFromSection(
+                  fields, form.source_url(), form.main_frame_origin(),
+                  form.submission_source(), import_log_buffer)) {
         extracted_address_profiles.push_back(std::move(*profile));
       }
       // And close the div of the section import log.
@@ -284,9 +285,8 @@ bool AddressFormDataImporter::ProcessExtractedAddressProfiles(
   bool allow_only_silent_updates = !allow_prompt;
   for (const ExtractedAddressProfile& candidate : extracted_address_profiles) {
     address_profile_save_manager_->ImportProfileFromForm(
-        candidate.profile, std::string(client_->GetAppLocale().tag_string()),
-        candidate.url, ukm_source_id, allow_only_silent_updates,
-        candidate.import_metadata);
+        candidate.profile, client_->GetAppLocale(), candidate.url,
+        ukm_source_id, allow_only_silent_updates, candidate.import_metadata);
     // Limit the number of importable profiles to 2.
     if (!allow_only_silent_updates && ++imported_profiles >= 2) {
       return true;
@@ -458,8 +458,7 @@ AutofillProfile AddressFormDataImporter::ConstructProfileFromObservedValues(
   if (const std::u16string* country =
           base::FindOrNull(observed_values, ADDRESS_HOME_COUNTRY)) {
     if (candidate_profile.SetInfoWithVerificationStatus(
-            ADDRESS_HOME_COUNTRY, *country,
-            client_->GetAppLocale().tag_string(),
+            ADDRESS_HOME_COUNTRY, *country, client_->GetAppLocale(),
             VerificationStatus::kObserved)) {
       import_metadata.country_source =
           ProfileCountrySource::kExplicitlyObserved;
@@ -479,8 +478,7 @@ AutofillProfile AddressFormDataImporter::ConstructProfileFromObservedValues(
         GetFallbackCountry(combined_phone);
 
     if (!candidate_profile.SetInfoWithVerificationStatus(
-            ADDRESS_HOME_COUNTRY, fallback_country,
-            client_->GetAppLocale().tag_string(),
+            ADDRESS_HOME_COUNTRY, fallback_country, client_->GetAppLocale(),
             VerificationStatus::kObserved)) {
       import_metadata.country_source = ProfileCountrySource::kNoCountry;
     }
@@ -500,8 +498,7 @@ AutofillProfile AddressFormDataImporter::ConstructProfileFromObservedValues(
     }
 
     candidate_profile.SetInfoWithVerificationStatus(
-        type, value, client_->GetAppLocale().tag_string(),
-        VerificationStatus::kObserved);
+        type, value, client_->GetAppLocale(), VerificationStatus::kObserved);
   }
 
   // Track if the form contains split zip fields such that at least zip prefix
@@ -525,6 +522,7 @@ std::optional<AddressFormDataImporter::ExtractedAddressProfile>
 AddressFormDataImporter::ExtractAddressProfileFromSection(
     base::span<const AutofillField* const> section_fields,
     const GURL& source_url,
+    const url::Origin& main_frame_origin,
     mojom::SubmissionSource submission_source,
     LogBuffer& import_log_buffer) {
   // Tracks if the form section contains multiple distinct email addresses.
@@ -535,7 +533,7 @@ AddressFormDataImporter::ExtractAddressProfileFromSection(
 
   // Metadata about the way we construct candidate_profile.
   ProfileImportMetadata import_metadata;
-  import_metadata.origin = url::Origin::Create(source_url);
+  import_metadata.origin = main_frame_origin;
   import_metadata.submission_source = submission_source;
 
   // Tracks if any of the fields belongs to FormType::kAddressForm.
@@ -592,7 +590,7 @@ AddressFormDataImporter::ExtractAddressProfileFromSection(
       "Autofill", "default_country",
       *address_data_manager().GetDefaultCountryCodeForNewAddress());
   SCOPED_CRASH_KEY_STRING32("Autofill", "app_locale",
-                            address_data_manager().app_locale());
+                            address_data_manager().app_locale().tag_string());
   SCOPED_CRASH_KEY_NUMBER("Autofill", "country_source",
                           std::to_underlying(import_metadata.country_source));
 
@@ -627,8 +625,8 @@ AddressFormDataImporter::ExtractAddressProfileFromSection(
           : AddressImportRequirement::kNoInvalidFieldTypesRequirementFulfilled);
   autofill_metrics::LogAddressFormImportRequirementMetric(
       has_synthesized_types
-          ? AddressImportRequirement::kNoSythesizedTypesRequirementViolated
-          : AddressImportRequirement::kNoSythesizedTypesRequirementFulfilled);
+          ? AddressImportRequirement::kNoSynthesizedTypesRequirementViolated
+          : AddressImportRequirement::kNoSynthesizedTypesRequirementFulfilled);
   autofill_metrics::LogAddressFormImportRequirementMetric(
       import_metadata.observed_invalid_country
           ? AddressImportRequirement::kCountryValidRequirementViolated
@@ -646,6 +644,20 @@ AddressFormDataImporter::ExtractAddressProfileFromSection(
   autofill_metrics::LogZipCodeSeparatorMetric(
       candidate_profile.GetRawInfo(ADDRESS_HOME_ZIP));
   autofill_metrics::LogAddressFormImportCountrySource(import_metadata);
+  // TODO(crbug.com/509874545): Remove temporary metric once
+  // `kAutofillComplementCountryUsingPhoneNumber` is launched.
+  if (import_metadata.country_source ==
+      ProfileCountrySource::kExplicitlyObserved) {
+    if (std::optional<std::u16string> phone_region_code =
+            PhoneNumber::PhoneCombineHelper::FromObservedValues(
+                observed_field_values)
+                .GetRegionCode()) {
+      autofill_metrics::LogAddressFormImportCountryMatchesExplicitlyObserved(
+          candidate_profile.GetAddressCountryCode(),
+          AddressCountryCode(base::UTF16ToUTF8(*phone_region_code)),
+          client_->GetVariationConfigCountryCode());
+    }
+  }
 
   // At this stage, the saving of the profile can only be omitted by the
   // incognito mode but the import is not triggered if the browser is in the
@@ -689,7 +701,7 @@ bool AddressFormDataImporter::SetPhoneNumber(
   }
 
   bool parsed_successfully = PhoneNumber::ImportPhoneNumberToProfile(
-      combined_phone, client_->GetAppLocale().tag_string(), profile);
+      combined_phone, client_->GetAppLocale(), profile);
   autofill_metrics::LogPhoneNumberImportParsingResult(parsed_successfully);
   return parsed_successfully;
 }

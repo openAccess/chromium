@@ -703,6 +703,10 @@ class CONTENT_EXPORT RenderWidgetHostViewAura
   void OnTextSelectionChanged(TextInputManager* text_input_mangager,
                               RenderWidgetHostViewBase* updated_view) override;
 
+  // Writes the selection deferred during a mouse drag, if any, to the
+  // selection clipboard.
+  void FlushPendingSelectionClipboard();
+
   // Detaches |this| from the input method object.
   // is_removed flag is true if this is called while the window is
   // getting removed/destroyed, false, otherwise.
@@ -825,10 +829,17 @@ class CONTENT_EXPORT RenderWidgetHostViewAura
   // `popup_parent_host_view_` and `popup_child_host_view_` form a matched
   // pair: if one side is set, the other side points back. Every path that
   // breaks the link clears both directions before either view is freed, so
-  // neither can dangle. See `InitAsPopup()`, which unlinks any previous child
-  // before re-parenting, and ~RenderWidgetHostViewAura(), which unlinks
-  // whichever side is set and CHECKs that the pair agrees.
+  // neither can dangle. See `InitAsPopup()`, which unlinks and shuts down any
+  // previous child before re-parenting, `OnDestroyOrDefer()`, and
+  // ~RenderWidgetHostViewAura(), which unlink whichever side is set and CHECK
+  // that the pair agrees.
   raw_ptr<RenderWidgetHostViewAura> popup_parent_host_view_;
+
+  // The mouse buttons that were held when this popup took mouse capture from
+  // its parent and have not been released yet. Drags and the releases of these
+  // buttons are forwarded to the parent so that the page sees the mousemoves
+  // and mouseups.
+  int forward_mouse_buttons_to_parent_ = 0;
 
   // Our child popup host. NULL if we do not have a child popup.
   raw_ptr<RenderWidgetHostViewAura> popup_child_host_view_;
@@ -844,6 +855,12 @@ class CONTENT_EXPORT RenderWidgetHostViewAura
 
   // Indicates if there is onging composition text.
   bool has_composition_text_;
+
+  // The focused view whose text selection changed during a mouse drag
+  // captured by this view. Its selection is written to the selection
+  // clipboard on mouse release or capture loss, so a drag only publishes the
+  // final selection.
+  base::WeakPtr<RenderWidgetHostViewBase> pending_selection_clipboard_view_;
 
   // Current tooltip text.
   std::u16string tooltip_;
@@ -916,7 +933,14 @@ class CONTENT_EXPORT RenderWidgetHostViewAura
   // Tracks the last text input type notified to the InputMethod.
   ui::TextInputType last_text_input_type_ = ui::TEXT_INPUT_TYPE_NONE;
 
-  bool is_first_navigation_ = true;
+  // True once the browser has seen a renderer frame with a valid
+  // LocalSurfaceId activate in this view, or the view has committed a
+  // navigation. Until then OnOldViewDidNavigatePreCommit() keeps the current
+  // LocalSurfaceId, and DidNavigate() hands it to the renderer for the first
+  // navigation when the view is visible. If a frame has activated but its
+  // metadata has not reached the browser by the commit, the new document
+  // draws into the same surface. Android accepts the same window.
+  bool has_pre_navigation_content_ = false;
   viz::LocalSurfaceId inset_surface_id_;
 
   // See OnDisplayMetricsChanged() for details.

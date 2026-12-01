@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "base/containers/to_vector.h"
+#include "base/i18n/language_tag.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/scoped_observation.h"
@@ -130,7 +131,8 @@ class PaymentsDataManagerHelper : public PaymentsDataManagerTestBase {
   PaymentsDataManagerHelper() = default;
 
   void ResetPaymentsDataManager(bool use_sync_transport_mode = false,
-                                std::string app_locale = "en-US",
+                                const base::i18n::LanguageTag& app_locale =
+                                    base::i18n::GetKnownLanguageTag("en-US"),
                                 std::string country_code = "US") {
     payments_data_manager_.reset();
     MakePrimaryAccountAvailable(use_sync_transport_mode, identity_test_env_,
@@ -742,8 +744,8 @@ TEST_F(PaymentsDataManagerTest, AddUpdateRemoveCreditCards) {
   MockPaymentsDataManagerObserver observer;
   EXPECT_CALL(observer, OnPaymentsDataChanged).Times(0);
   base::ScopedObservation<PaymentsDataManager, PaymentsDataManager::Observer>
-      observeration{&observer};
-  observeration.Observe(&payments_data_manager());
+      observation{&observer};
+  observation.Observe(&payments_data_manager());
   test_api(payments_data_manager()).AddServerCreditCard(credit_card3);
   ASSERT_EQ(payments_data_manager().GetCreditCards().size(), 3U);
   EXPECT_EQ(payments_data_manager().GetCreditCards()[2]->Compare(credit_card3),
@@ -1133,6 +1135,87 @@ TEST_P(PaymentsDataManagerServerTest,
             1U);
 }
 
+// Tests that GetActiveAutofillPromoCodeOffers returns active promo code offers
+// for all origins, in the order they were added.
+TEST_P(PaymentsDataManagerServerTest, GetActiveAutofillPromoCodeOffers) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kAutofillEnableWalletDirectOffers);
+
+  AddOfferDataForTest(test::GetPromoCodeOfferData(
+      /*origin=*/GURL("http://www.example.com"), /*is_expired=*/false,
+      /*offer_id=*/"active1"));
+  // Expired promo code offers should not be returned.
+  AddOfferDataForTest(test::GetPromoCodeOfferData(
+      /*origin=*/GURL("http://www.example.com"), /*is_expired=*/true,
+      /*offer_id=*/"expired"));
+  // Active promo code offers for other sites should be returned.
+  AddOfferDataForTest(test::GetPromoCodeOfferData(
+      /*origin=*/GURL("http://www.some-other-merchant.com"),
+      /*is_expired=*/false, /*offer_id=*/"active2"));
+  // Offers without a promo code should not be returned.
+  AutofillOfferData no_promo_code = test::GetPromoCodeOfferData(
+      /*origin=*/GURL("http://www.example.com"), /*is_expired=*/false,
+      /*offer_id=*/"no_promo_code");
+  AddOfferDataForTest(AutofillOfferData(
+      no_promo_code.GetOfferId(), no_promo_code.GetExpiry(),
+      no_promo_code.GetMerchantOrigins(), no_promo_code.GetOfferDetailsUrl(),
+      no_promo_code.GetDisplayStrings(), /*promo_code=*/"",
+      no_promo_code.GetOfferShortTitle(), no_promo_code.GetIssueTime(),
+      no_promo_code.issuer_name()));
+
+  std::vector<const AutofillOfferData*> offers =
+      payments_data_manager().GetActiveAutofillPromoCodeOffers();
+  ASSERT_EQ(offers.size(), 2U);
+  EXPECT_EQ(offers[0]->GetOfferId(), "active1");
+  EXPECT_EQ(offers[1]->GetOfferId(), "active2");
+}
+
+// Tests that GetActiveAutofillPromoCodeOffers does not return any offers if
+// `kAutofillEnableWalletDirectOffers` is disabled.
+TEST_P(PaymentsDataManagerServerTest,
+       GetActiveAutofillPromoCodeOffers_FeatureDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      features::kAutofillEnableWalletDirectOffers);
+
+  AddOfferDataForTest(test::GetPromoCodeOfferData());
+
+  EXPECT_TRUE(
+      payments_data_manager().GetActiveAutofillPromoCodeOffers().empty());
+}
+
+// Tests that GetActiveAutofillPromoCodeOffers does not return any offers if
+// the locale and country are not supported.
+TEST_P(PaymentsDataManagerServerTest,
+       GetActiveAutofillPromoCodeOffers_LocaleAndCountryNotSupported) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kAutofillEnableWalletDirectOffers);
+  ResetPaymentsDataManager(UseSyncTransportMode(),
+                           base::i18n::GetKnownLanguageTag("fr-FR"), "FR");
+
+  AddOfferDataForTest(test::GetPromoCodeOfferData());
+
+  EXPECT_TRUE(
+      payments_data_manager().GetActiveAutofillPromoCodeOffers().empty());
+}
+
+// Tests that GetActiveAutofillPromoCodeOffers does not return any offers if
+// `IsAutofillPaymentMethodsEnabled()` returns `false`.
+TEST_P(PaymentsDataManagerServerTest,
+       GetActiveAutofillPromoCodeOffers_AutofillCreditCardDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kAutofillEnableWalletDirectOffers);
+
+  AddOfferDataForTest(test::GetPromoCodeOfferData());
+  ASSERT_EQ(payments_data_manager().GetActiveAutofillPromoCodeOffers().size(),
+            1U);
+
+  prefs::SetAutofillPaymentMethodsEnabled(prefs_.get(), false);
+
+  EXPECT_TRUE(
+      payments_data_manager().GetActiveAutofillPromoCodeOffers().empty());
+}
+
 // Tests that GetAutofillOffers does not return any offers if
 // |IsAutofillWalletImportEnabled()| returns |false|.
 TEST_P(PaymentsDataManagerServerTest, GetAutofillOffers_WalletImportDisabled) {
@@ -1220,7 +1303,8 @@ TEST_P(PaymentsDataManagerServerTest,
        GetActiveAutofillPromoCodeOffersForOrigin_LocaleAndCountryNotSupported) {
   base::test::ScopedFeatureList scoped_feature_list(
       features::kAutofillEnableWalletDirectOffers);
-  ResetPaymentsDataManager(UseSyncTransportMode(), "fr-FR", "FR");
+  ResetPaymentsDataManager(UseSyncTransportMode(),
+                           base::i18n::GetKnownLanguageTag("fr-FR"), "FR");
 
   AddOfferDataForTest(test::GetPromoCodeOfferData(
       /*origin=*/GURL("http://www.example.com")));
@@ -2909,6 +2993,33 @@ TEST_P(PaymentsDataManagerServerTest,
           DenseSet({PaymentInstrument::ActionRequired::kAcceptTos})));
 }
 
+// Tests that a linked BNPL issuer is not returned if the app locale is not
+// supported by the BNPL issuer.
+TEST_P(PaymentsDataManagerServerTest,
+       GetLinkedBnplIssuers_AppLocaleNotSupportedRejected) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      /*enabled_features=*/
+      {features::kAutofillEnableBuyNowPayLaterSyncing,
+       features::kAutofillEnableBnplAffirmInternationalization,
+       features::kAutofillEnableBnplKlarnaInternationalization},
+      /*disabled_features=*/{});
+
+  ASSERT_TRUE(GetServerDataTable()->SetPaymentInstruments(
+      {test::CreatePaymentInstrumentWithLinkedBnplIssuer(
+          /*instrument_id=*/1234L,
+          /*issuer_id=*/std::string(kBnplAffirmIssuerId), /*currency=*/"USD",
+          /*min_price_in_micros=*/5'000'000,
+          /*max_price_in_micros=*/35'000'000)}));
+
+  ResetPaymentsDataManager(UseSyncTransportMode(),
+                           base::i18n::GetKnownLanguageTag("es-US"), "US");
+  payments_data_manager().Refresh();
+  WaitForOnPaymentsDataChanged();
+
+  EXPECT_TRUE(payments_data_manager().GetLinkedBnplIssuers().empty());
+}
+
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
         // BUILDFLAG(IS_CHROMEOS)
 
@@ -3140,8 +3251,8 @@ TEST_F(PaymentsDataManagerTest,
       /*sync_service=*/nullptr,
       /*identity_manager=*/nullptr,
       /*variations_country_code=*/GeoIpCountryCode("US"),
-      /*app-locale=*/"en-US",
-      /*autofill_optimization_guide=*/nullptr);
+      /*app_locale=*/base::i18n::GetKnownLanguageTag("en-US"),
+      /*autofill_optimization_guide_decider=*/nullptr);
 
   histogram_tester.ExpectTotalCount(
       "Autofill.PaymentMethods.CardBenefitsIsEnabled.Startup", 0);
@@ -3386,13 +3497,13 @@ TEST_F(PaymentsDataManagerIsCardEligibleForBenefitsTest,
 class PaymentsDataManagerShouldBlockBenefitsTest
     : public PaymentsDataManagerHelper,
       public testing::Test,
-      public testing::WithParamInterface<std::string> {
+      public testing::WithParamInterface<base::i18n::LanguageTag> {
  public:
   PaymentsDataManagerShouldBlockBenefitsTest() {
     SetUpTest();
     ResetPaymentsDataManager(false, app_locale());
   }
-  const std::string& app_locale() { return GetParam(); }
+  const base::i18n::LanguageTag& app_locale() { return GetParam(); }
 
  private:
   base::test::ScopedFeatureList scoped_feature_list_{
@@ -3404,14 +3515,16 @@ class PaymentsDataManagerShouldBlockBenefitsTest
 TEST_P(PaymentsDataManagerShouldBlockBenefitsTest, NonSupportedAppLocale) {
   EXPECT_NE(test_api(payments_data_manager())
                 .ShouldBlockCardBenefitSuggestionLabels(),
-            app_locale() == "en-US" || app_locale() == "en-GB");
+            app_locale() == base::i18n::GetKnownLanguageTag("en-US") ||
+                app_locale() == base::i18n::GetKnownLanguageTag("en-GB"));
 }
 
 // Tests that card flat rate benefits should be blocked when benefit suggestions
 // are disabled for the given url.
 TEST_P(PaymentsDataManagerShouldBlockBenefitsTest,
-       BlockedUrlForFlateRateBenefit) {
-  if (app_locale() != "en-US" && app_locale() != "en-GB") {
+       BlockedUrlForFlatRateBenefit) {
+  if (app_locale() != base::i18n::GetKnownLanguageTag("en-US") &&
+      app_locale() != base::i18n::GetKnownLanguageTag("en-GB")) {
     GTEST_SKIP() << "This test should not run for unsupported app locales.";
   }
 
@@ -3462,8 +3575,9 @@ TEST_P(PaymentsDataManagerShouldBlockBenefitsTest,
 // on the flat rate benefit blocklist, but the blocklist feature flag is
 // disabled.
 TEST_P(PaymentsDataManagerShouldBlockBenefitsTest,
-       BlockedUrlForFlateRateBenefit_BlocklistDisabled) {
-  if (app_locale() != "en-US" && app_locale() != "en-GB") {
+       BlockedUrlForFlatRateBenefit_BlocklistDisabled) {
+  if (app_locale() != base::i18n::GetKnownLanguageTag("en-US") &&
+      app_locale() != base::i18n::GetKnownLanguageTag("en-GB")) {
     GTEST_SKIP() << "This test should not run for unsupported app locales.";
   }
 
@@ -3504,7 +3618,8 @@ TEST_P(PaymentsDataManagerShouldBlockBenefitsTest,
 // precedence if both are available.
 TEST_P(PaymentsDataManagerShouldBlockBenefitsTest,
        ApplicableBenefitDescriptionForTravelSubcategoryFallback) {
-  if (app_locale() != "en-US" && app_locale() != "en-GB") {
+  if (app_locale() != base::i18n::GetKnownLanguageTag("en-US") &&
+      app_locale() != base::i18n::GetKnownLanguageTag("en-GB")) {
     GTEST_SKIP() << "This test should not run for unsupported app locales.";
   }
 
@@ -3578,7 +3693,8 @@ TEST_P(PaymentsDataManagerShouldBlockBenefitsTest,
 TEST_P(
     PaymentsDataManagerShouldBlockBenefitsTest,
     ApplicableBenefitDescriptionForTravelSubcategoryFallback_CurinosCategoryBenefitDisabled) {
-  if (app_locale() != "en-US" && app_locale() != "en-GB") {
+  if (app_locale() != base::i18n::GetKnownLanguageTag("en-US") &&
+      app_locale() != base::i18n::GetKnownLanguageTag("en-GB")) {
     GTEST_SKIP() << "This test should not run for unsupported app locales.";
   }
 
@@ -3622,7 +3738,12 @@ TEST_P(
 INSTANTIATE_TEST_SUITE_P(
     ,
     PaymentsDataManagerShouldBlockBenefitsTest,
-    testing::Values("en-US", "en-GB", "en-CA", "en-AU", "fr-CA", "de-DE"));
+    testing::Values(base::i18n::GetKnownLanguageTag("en-US"),
+                    base::i18n::GetKnownLanguageTag("en-GB"),
+                    base::i18n::GetKnownLanguageTag("en-CA"),
+                    base::i18n::GetKnownLanguageTag("en-AU"),
+                    base::i18n::GetKnownLanguageTag("fr-CA"),
+                    base::i18n::GetKnownLanguageTag("de-DE")));
 
 // Ensure that verified credit cards can be saved via
 // OnAcceptedLocalCreditCardSave.
@@ -4567,6 +4688,30 @@ TEST_P(PaymentsDataManagerServerTest,
   EXPECT_TRUE(payments_data_manager().GetUnlinkedBnplIssuers().empty());
 }
 
+// Tests that an unlinked BNPL issuer is not returned if the app locale is not
+// supported by the BNPL issuer.
+TEST_P(PaymentsDataManagerServerTest,
+       GetUnlinkedBnplIssuers_AppLocaleNotSupportedRejected) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      /*enabled_features=*/
+      {features::kAutofillEnableBuyNowPayLaterSyncing,
+       features::kAutofillEnableBnplAffirmInternationalization,
+       features::kAutofillEnableBnplKlarnaInternationalization},
+      /*disabled_features=*/{});
+
+  ASSERT_TRUE(GetServerDataTable()->SetPaymentInstrumentCreationOptions(
+      {test::CreatePaymentInstrumentCreationOptionWithBnplIssuer(
+          /*id=*/"test_id")}));
+
+  ResetPaymentsDataManager(UseSyncTransportMode(),
+                           base::i18n::GetKnownLanguageTag("es-US"), "US");
+  payments_data_manager().Refresh();
+  WaitForOnPaymentsDataChanged();
+
+  EXPECT_TRUE(payments_data_manager().GetUnlinkedBnplIssuers().empty());
+}
+
 // Tests that `GetBnplIssuers` returns all linked and unlinked buy-now-pay-later
 // issuers.
 TEST_P(PaymentsDataManagerServerTest, GetBnplIssuers) {
@@ -4578,6 +4723,82 @@ TEST_P(PaymentsDataManagerServerTest, GetBnplIssuers) {
 
   EXPECT_THAT(payments_data_manager().GetBnplIssuers(),
               UnorderedElementsAreArray({linked_issuer, unlinked_issuer}));
+}
+
+// Tests that `GetBnplIssuers` returns all linked and unlinked buy-now-pay-later
+// issuers with supported app locale when internationalization flags are
+// enabled.
+TEST_P(PaymentsDataManagerServerTest,
+       GetBnplIssuers_InternationalizationEnabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      /*enabled_features=*/
+      {features::kAutofillEnableBuyNowPayLaterSyncing,
+       features::kAutofillEnableBnplAffirmInternationalization,
+       features::kAutofillEnableBnplKlarnaInternationalization},
+      /*disabled_features=*/{});
+
+  // Add one linked issuer and one unlinked issuer.
+  ASSERT_TRUE(GetServerDataTable()->SetPaymentInstruments(
+      {test::CreatePaymentInstrumentWithLinkedBnplIssuer(
+          /*instrument_id=*/1234L,
+          /*issuer_id=*/std::string(kBnplAffirmIssuerId), /*currency=*/"USD",
+          /*min_price_in_micros=*/5'000'000,
+          /*max_price_in_micros=*/35'000'000)}));
+  ASSERT_TRUE(GetServerDataTable()->SetPaymentInstrumentCreationOptions(
+      {test::CreatePaymentInstrumentCreationOptionWithBnplIssuer(
+          /*id=*/"test_id")}));
+
+  ResetPaymentsDataManager(UseSyncTransportMode(),
+                           base::i18n::GetKnownLanguageTag("en-GB"), "US");
+  payments_data_manager().Refresh();
+  WaitForOnPaymentsDataChanged();
+
+  EXPECT_EQ(payments_data_manager().GetBnplIssuers().size(), 2U);
+}
+
+// Tests that `GetBnplIssuers` enforces the `en-US` app locale fallback and
+// rejects unsupported locales when the internationalization feature flags are
+// disabled.
+TEST_P(PaymentsDataManagerServerTest,
+       GetBnplIssuers_InternationalizationDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      /*enabled_features=*/
+      {features::kAutofillEnableBuyNowPayLaterSyncing},
+      /*disabled_features=*/
+      {features::kAutofillEnableBnplAffirmInternationalization,
+       features::kAutofillEnableBnplKlarnaInternationalization});
+
+  // Add one linked issuer and one unlinked issuer.
+  ASSERT_TRUE(GetServerDataTable()->SetPaymentInstruments(
+      {test::CreatePaymentInstrumentWithLinkedBnplIssuer(
+          /*instrument_id=*/1234L,
+          /*issuer_id=*/std::string(kBnplAffirmIssuerId), /*currency=*/"USD",
+          /*min_price_in_micros=*/5'000'000,
+          /*max_price_in_micros=*/35'000'000)}));
+  ASSERT_TRUE(GetServerDataTable()->SetPaymentInstrumentCreationOptions(
+      {test::CreatePaymentInstrumentCreationOptionWithBnplIssuer(
+          /*id=*/"test_id")}));
+
+  // Verify that non-'en-US' locales (e.g. 'en-GB') are rejected when
+  // internationalization flags are disabled.
+  ResetPaymentsDataManager(UseSyncTransportMode(),
+                           base::i18n::GetKnownLanguageTag("en-GB"), "US");
+  payments_data_manager().Refresh();
+  WaitForOnPaymentsDataChanged();
+
+  EXPECT_TRUE(payments_data_manager().GetBnplIssuers().empty());
+  EXPECT_TRUE(payments_data_manager().GetLinkedBnplIssuers().empty());
+  EXPECT_TRUE(payments_data_manager().GetUnlinkedBnplIssuers().empty());
+
+  // Verify that the fallback 'en-US' locale is accepted.
+  ResetPaymentsDataManager(UseSyncTransportMode(),
+                           base::i18n::GetKnownLanguageTag("en-US"), "US");
+  payments_data_manager().Refresh();
+  WaitForOnPaymentsDataChanged();
+
+  EXPECT_EQ(payments_data_manager().GetBnplIssuers().size(), 2U);
 }
 
 // Tests that Buy-now-pay-later issuer getters does not return any issuers if
@@ -4644,7 +4865,8 @@ TEST_P(PaymentsDataManagerServerTest,
 
 // Tests that BNPL issuers are supported for "en-US" app locales.
 TEST_P(PaymentsDataManagerServerTest, AreBnplIssuersSupported_LocaleIsEnUS) {
-  ResetPaymentsDataManager(UseSyncTransportMode(), "en-US", "US");
+  ResetPaymentsDataManager(UseSyncTransportMode(),
+                           base::i18n::GetKnownLanguageTag("en-US"), "US");
   EXPECT_TRUE(test_api(payments_data_manager()).AreBnplIssuersSupported());
 }
 
@@ -4659,7 +4881,8 @@ TEST_P(PaymentsDataManagerServerTest,
       /*disabled_features=*/{
           features::kAutofillEnableBnplAffirmInternationalization,
           features::kAutofillEnableBnplKlarnaInternationalization});
-  ResetPaymentsDataManager(UseSyncTransportMode(), "es-US", "US");
+  ResetPaymentsDataManager(UseSyncTransportMode(),
+                           base::i18n::GetKnownLanguageTag("es-US"), "US");
   EXPECT_FALSE(test_api(payments_data_manager()).AreBnplIssuersSupported());
 }
 
@@ -4675,7 +4898,8 @@ TEST_P(
        features::kAutofillEnableBnplAffirmInternationalization,
        features::kAutofillEnableBnplKlarnaInternationalization},
       /*disabled_features=*/{});
-  ResetPaymentsDataManager(UseSyncTransportMode(), "es-US", "CA");
+  ResetPaymentsDataManager(UseSyncTransportMode(),
+                           base::i18n::GetKnownLanguageTag("es-US"), "CA");
   EXPECT_TRUE(test_api(payments_data_manager()).AreBnplIssuersSupported());
 }
 
@@ -4701,7 +4925,8 @@ TEST_P(PaymentsDataManagerServerTest,
   ASSERT_EQ(payments_data_manager().GetUnlinkedBnplIssuers().size(), 1U);
   ASSERT_EQ(payments_data_manager().GetLinkedBnplIssuers().size(), 1U);
 
-  ResetPaymentsDataManager(UseSyncTransportMode(), "en-US", "CA");
+  ResetPaymentsDataManager(UseSyncTransportMode(),
+                           base::i18n::GetKnownLanguageTag("en-US"), "CA");
 
   test_api(payments_data_manager())
       .AddBnplIssuer(test::GetTestLinkedBnplIssuer());
@@ -4722,7 +4947,8 @@ TEST_P(
   base::test::ScopedFeatureList scoped_feature_list{
       features::kAutofillDisableBnplCountryCheckForTesting};
 
-  ResetPaymentsDataManager(UseSyncTransportMode(), "en-US", "CA");
+  ResetPaymentsDataManager(UseSyncTransportMode(),
+                           base::i18n::GetKnownLanguageTag("en-US"), "CA");
 
   test_api(payments_data_manager())
       .AddBnplIssuer(test::GetTestLinkedBnplIssuer());

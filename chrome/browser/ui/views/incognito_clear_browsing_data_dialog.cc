@@ -32,8 +32,9 @@ IncognitoClearBrowsingDataDialog::IncognitoClearBrowsingDataDialog(
       dialog_type_(type),
       incognito_profile_(incognito_profile) {
   CHECK(incognito_profile_, base::NotFatalUntil::M162);
-  CHECK(incognito_profile_->IsPrimaryOTRProfileWithRegularParent(),
-        base::NotFatalUntil::M162);
+  // TODO(crbug.com/587127122): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(incognito_profile_->IsPrimaryOTRProfileWithRegularParent());
   SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
   SetShowCloseButton(true);
 
@@ -138,9 +139,10 @@ void IncognitoClearBrowsingDataDialog::
           .SetFontList(typography_provider.GetFont(
               views::style::CONTEXT_LABEL, views::style::STYLE_EMPHASIZED))
           .SetHorizontalAlignment(gfx::ALIGN_LEFT)
+          .SetMultiLine(true)
           .Build());
 
-  views::Label* label = AddChildView(
+  AddChildView(
       views::Builder<views::Label>()
           .SetText(l10n_util::GetStringUTF16(
               is_isolated ? IDS_ISOLATED_HISTORY_BUBBLE_SECONDARY_TEXT
@@ -150,8 +152,6 @@ void IncognitoClearBrowsingDataDialog::
           .SetHorizontalAlignment(gfx::ALIGN_LEFT)
           .SetMultiLine(true)
           .Build());
-  label->SizeToFit(views::LayoutProvider::Get()->GetDistanceMetric(
-      views::DISTANCE_BUBBLE_PREFERRED_WIDTH));
 
   // Buttons
   SetButtons(static_cast<int>(ui::mojom::DialogButton::kOk) |

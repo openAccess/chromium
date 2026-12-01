@@ -13,10 +13,6 @@ OmniboxPopupView::OmniboxPopupView(OmniboxController* controller)
 
 OmniboxPopupView::~OmniboxPopupView() = default;
 
-OmniboxPopupPresenterBase* OmniboxPopupView::presenter() {
-  return nullptr;
-}
-
 OmniboxPopupHost* OmniboxPopupView::popup_host() const {
   return nullptr;
 }
@@ -35,10 +31,6 @@ std::u16string_view OmniboxPopupView::GetAccessibleButtonTextForResult(
   return {};
 }
 
-OmniboxPopupViewBrowserView* OmniboxPopupView::AsOmniboxPopupViewBrowserView() {
-  return nullptr;
-}
-
 bool OmniboxPopupView::IsPopupHandlerReady() const {
   return false;
 }
@@ -48,6 +40,8 @@ bool OmniboxPopupView::IsReverting() const {
 }
 
 void OmniboxPopupView::SetIsReverting(bool reverting) {}
+
+void OmniboxPopupView::UpdateAimButtonVisibility() {}
 
 bool OmniboxPopupView::RequestWebUIContextMenu(
     const gfx::Point& screen_point,

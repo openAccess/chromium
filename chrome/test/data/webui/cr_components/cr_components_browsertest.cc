@@ -88,7 +88,6 @@ class TestComposeboxWebUIController : public TestMojoWebUIController {
     source->AddBoolean("composeboxShowContextMenu", true);
     source->AddBoolean("composeboxShowContextMenuDescription", false);
     source->AddBoolean("composeboxShowContextMenuTabPreviews", false);
-    source->AddBoolean("composeboxContextMenuEnableMultiTabSelection", true);
     source->AddBoolean("composeboxContextMenuEnableTabDeselection", false);
     source->AddBoolean("composeboxContextMenuTooltipsEnabled", false);
     source->AddBoolean("contextMenuAnimationLimitingEnabled", true);
@@ -98,7 +97,6 @@ class TestComposeboxWebUIController : public TestMojoWebUIController {
                        !BUILDFLAG(IS_ANDROID));
     source->AddBoolean("supportsLensButtonInComposebox",
                        !BUILDFLAG(IS_ANDROID));
-    source->AddBoolean("isSystemVoiceSearchEnabled", false);
     source->AddBoolean("androidSpeechRecognition", false);
     source->AddBoolean("clearAllInputsWhenSubmittingQuery", false);
     source->AddBoolean("lensSendRawFileMediaTypesEnabled", false);

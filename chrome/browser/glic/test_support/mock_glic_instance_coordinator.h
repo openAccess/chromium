@@ -24,6 +24,10 @@ class MockGlicInstanceCoordinator
               (const std::string&),
               (const, override));
   MOCK_METHOD(bool,
+              HasActiveActuationTab,
+              (const std::string&),
+              (const, override));
+  MOCK_METHOD(bool,
               IsConversationPanelShowingForTab,
               (const std::string&, const tabs::TabInterface*),
               (const, override));
@@ -58,10 +62,7 @@ class MockGlicInstanceCoordinator
               (BrowserWindowInterface*, bool, mojom::InvocationSource),
               (override));
   MOCK_METHOD(bool, MaybeStartWarming, (GlicWarmingTrigger), (override));
-  MOCK_METHOD(base::WeakPtr<GlicInstance>,
-              Invoke,
-              (GlicInvokeOptions),
-              (override));
+  MOCK_METHOD(GlicInvocationHandle, Invoke, (GlicInvokeOptions), (override));
   MOCK_METHOD(void, Shutdown, (), (override));
   MOCK_METHOD(void, CloseFloatingPanel, (), (override));
   MOCK_METHOD(void,
@@ -78,6 +79,10 @@ class MockGlicInstanceCoordinator
               (const, override));
   MOCK_METHOD(base::CallbackListSubscription,
               AddGlobalShowHideCallback,
+              (base::RepeatingClosure),
+              (override));
+  MOCK_METHOD(base::CallbackListSubscription,
+              AddInvokeFinishedCallback,
               (base::RepeatingClosure),
               (override));
   MOCK_METHOD(void,

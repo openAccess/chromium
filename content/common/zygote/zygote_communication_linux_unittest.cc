@@ -53,7 +53,14 @@ class ScopedFdExhaustion {
 
 // ForkRequest() must fail gracefully, rather than crash, when the browser has
 // run out of file descriptors. See https://crbug.com/436013925.
-TEST(ZygoteCommunicationTest, ForkRequestFailsWhenOutOfFds) {
+// The UBSan runtime creates a pipe for its vptr checks and CHECK-fails when
+// no file descriptor is available, so the test can't run under UBSan.
+#if defined(UNDEFINED_SANITIZER)
+#define MAYBE_ForkRequestFailsWhenOutOfFds DISABLED_ForkRequestFailsWhenOutOfFds
+#else
+#define MAYBE_ForkRequestFailsWhenOutOfFds ForkRequestFailsWhenOutOfFds
+#endif
+TEST(ZygoteCommunicationTest, MAYBE_ForkRequestFailsWhenOutOfFds) {
   int fds[2];
   ASSERT_EQ(0, socketpair(AF_UNIX, SOCK_SEQPACKET, 0, fds));
   base::ScopedFD control_fd(fds[0]);

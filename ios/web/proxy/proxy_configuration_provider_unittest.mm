@@ -9,8 +9,13 @@
 #import <WebKit/WebKit.h>
 
 #import <string>
+#import <string_view>
+#import <utility>
 #import <vector>
 
+#import "base/callback_list.h"
+#import "base/functional/bind.h"
+#import "base/task/thread_pool/thread_pool_instance.h"
 #import "base/test/run_until.h"
 #import "base/test/task_environment.h"
 #import "ios/web/public/browser_state.h"
@@ -21,10 +26,13 @@
 #import "net/base/proxy_server.h"
 #import "testing/gtest/include/gtest/gtest.h"
 #import "testing/platform_test.h"
+#import "url/gurl.h"
 
 namespace web {
 
 namespace {
+
+using ProxyRoute = ProxyConfigurationProvider::ProxyRoute;
 
 // Extracts all match domains enumerated from `config`.
 std::vector<std::string> GetMatchDomains(nw_proxy_config_t config) {
@@ -103,6 +111,38 @@ ProxyRule ProxyRuleFor(
   return rule;
 }
 
+// Records the runs of a callback registered with
+// `RegisterProxyConfigurationsAppliedCallback()`.
+class AppliedCallbackRecorder {
+ public:
+  using Callback = ProxyConfigurationProvider::
+      ProxyConfigurationsAppliedCallbackList::CallbackType;
+
+  // Returns a callback recording its runs. It must not outlive `this`.
+  Callback GetCallback() {
+    return base::BindRepeating(&AppliedCallbackRecorder::Record,
+                               base::Unretained(this));
+  }
+
+  int run_count() const { return run_count_; }
+  ProxyConfigurationProvider::RequestId last_request_id() const {
+    return last_request_id_;
+  }
+  size_t last_config_count() const { return last_config_count_; }
+
+ private:
+  void Record(ProxyConfigurationProvider::RequestId request_id,
+              size_t config_count) {
+    ++run_count_;
+    last_request_id_ = request_id;
+    last_config_count_ = config_count;
+  }
+
+  int run_count_ = 0;
+  ProxyConfigurationProvider::RequestId last_request_id_;
+  size_t last_config_count_ = 0;
+};
+
 }  // namespace
 
 class ProxyConfigurationProviderTest : public PlatformTest {
@@ -132,6 +172,28 @@ class ProxyConfigurationProviderTest : public PlatformTest {
   }
 
  protected:
+  // Gives `rules` to the provider of `browser_state_`, and waits until their
+  // configurations are set on the `WKWebsiteDataStore`.
+  void ApplyRules(std::vector<ProxyRule> rules) {
+    if (@available(iOS 17.0, *)) {
+      ProxyConfigurationProvider& provider =
+          ProxyConfigurationProvider::FromBrowserState(&browser_state_);
+      AppliedCallbackRecorder recorder;
+      base::CallbackListSubscription subscription =
+          provider.RegisterProxyConfigurationsAppliedCallback(
+              recorder.GetCallback());
+      provider.UpdateProxyConfiguration(std::move(rules));
+      ASSERT_TRUE(
+          base::test::RunUntil([&]() { return recorder.run_count() == 1; }));
+    }
+  }
+
+  // Returns the route that the provider of `browser_state_` tells for `spec`.
+  ProxyRoute GetRouteForURL(std::string_view spec) {
+    return ProxyConfigurationProvider::FromBrowserState(&browser_state_)
+        .GetProxyRoute(GURL(spec));
+  }
+
   base::test::TaskEnvironment task_environment_;
   web::ScopedTestingWebClient web_client_;
   FakeBrowserState browser_state_;
@@ -303,6 +365,224 @@ TEST_F(ProxyConfigurationProviderTest, UndocumentedNativeMatcherBehaviors) {
         &browser_state_, {{.match_domains = {"*.apple.com", "apple.com",
                                              "192.168.1.1", "[2001:db8::1]"}}});
   }
+}
+
+// Tests that the registered callbacks run once the configurations are set on
+// the `WKWebsiteDataStore`, with the ID of the call and the number of
+// configurations, which doesn't include the direct rules nor the rules with an
+// unsupported proxy scheme.
+TEST_F(ProxyConfigurationProviderTest, RunsAppliedCallbacksOnceApplied) {
+  if (@available(iOS 17.0, *)) {
+    ProxyConfigurationProvider& provider =
+        ProxyConfigurationProvider::FromBrowserState(&browser_state_);
+    AppliedCallbackRecorder recorder;
+    base::CallbackListSubscription subscription =
+        provider.RegisterProxyConfigurationsAppliedCallback(
+            recorder.GetCallback());
+
+    const ProxyConfigurationProvider::RequestId request_id =
+        provider.UpdateProxyConfiguration({
+            DirectRule({"direct.example.com"}),
+            ProxyRuleFor("socks.example.com", 1080, {"*.socks.com"},
+                         net::ProxyServer::SCHEME_SOCKS5),
+            ProxyRuleFor("proxy.example.com", 8080, {"*.example.com"}),
+        });
+
+    ASSERT_TRUE(
+        base::test::RunUntil([&]() { return recorder.run_count() == 1; }));
+    EXPECT_EQ(request_id, recorder.last_request_id());
+    EXPECT_EQ(1u, recorder.last_config_count());
+    VerifyNativeProxyConfigurations(
+        &browser_state_, {{.match_domains = {"*.example.com"},
+                           .excluded_domains = {"direct.example.com"}}});
+  }
+}
+
+// Tests that the registered callbacks run without configurations once an empty
+// configuration clears them from the `WKWebsiteDataStore`.
+TEST_F(ProxyConfigurationProviderTest, RunsAppliedCallbacksOnceCleared) {
+  if (@available(iOS 17.0, *)) {
+    ProxyConfigurationProvider& provider =
+        ProxyConfigurationProvider::FromBrowserState(&browser_state_);
+    AppliedCallbackRecorder recorder;
+    base::CallbackListSubscription subscription =
+        provider.RegisterProxyConfigurationsAppliedCallback(
+            recorder.GetCallback());
+
+    const ProxyConfigurationProvider::RequestId request_id =
+        provider.UpdateProxyConfiguration({});
+
+    ASSERT_TRUE(
+        base::test::RunUntil([&]() { return recorder.run_count() == 1; }));
+    EXPECT_EQ(request_id, recorder.last_request_id());
+    EXPECT_EQ(0u, recorder.last_config_count());
+    VerifyNativeProxyConfigurations(&browser_state_, {});
+  }
+}
+
+// Tests that the registered callbacks don't run for a call whose mapping is
+// canceled by a newer call.
+TEST_F(ProxyConfigurationProviderTest,
+       DoesNotRunAppliedCallbacksForCanceledUpdate) {
+  if (@available(iOS 17.0, *)) {
+    ProxyConfigurationProvider& provider =
+        ProxyConfigurationProvider::FromBrowserState(&browser_state_);
+    AppliedCallbackRecorder recorder;
+    base::CallbackListSubscription subscription =
+        provider.RegisterProxyConfigurationsAppliedCallback(
+            recorder.GetCallback());
+
+    const ProxyConfigurationProvider::RequestId initial_request_id =
+        provider.UpdateProxyConfiguration({
+            ProxyRuleFor("initial-proxy.example.com", 8081, {"*.initial.com"}),
+        });
+    const ProxyConfigurationProvider::RequestId latest_request_id =
+        provider.UpdateProxyConfiguration({
+            ProxyRuleFor("latest-proxy.example.com", 8082, {"*.latest.com"}),
+        });
+    // Once both mappings complete, both replies are pending on the main thread.
+    // `RunUntil()` only checks its condition when the main thread is idle, i.e.
+    // after both replies ran.
+    base::ThreadPoolInstance::Get()->FlushForTesting();
+    ASSERT_TRUE(
+        base::test::RunUntil([&]() { return recorder.run_count() > 0; }));
+
+    EXPECT_NE(initial_request_id, latest_request_id);
+    EXPECT_EQ(1, recorder.run_count());
+    EXPECT_EQ(latest_request_id, recorder.last_request_id());
+    EXPECT_EQ(1u, recorder.last_config_count());
+    VerifyNativeProxyConfigurations(&browser_state_,
+                                    {{.match_domains = {"*.latest.com"}}});
+  }
+}
+
+// Tests that there is no route without proxy configurations, including once
+// they're cleared.
+TEST_F(ProxyConfigurationProviderTest, NoProxyRouteWithoutConfigurations) {
+  EXPECT_EQ(ProxyRoute::kNoProxyConfigurations,
+            GetRouteForURL("https://example.com/"));
+
+  ASSERT_NO_FATAL_FAILURE(
+      ApplyRules({ProxyRuleFor("proxy.example.com", 8080, {"example.com"})}));
+  ASSERT_NO_FATAL_FAILURE(ApplyRules({}));
+
+  EXPECT_EQ(ProxyRoute::kNoProxyConfigurations,
+            GetRouteForURL("https://example.com/"));
+}
+
+// Tests that the hosts that a match domain of a configuration matches, i.e. the
+// domain and its subdomains, are proxied, and that the other hosts are direct.
+TEST_F(ProxyConfigurationProviderTest, ProxiesHostsOfMatchDomains) {
+  ASSERT_NO_FATAL_FAILURE(ApplyRules({ProxyRuleFor(
+      "proxy.example.com", 8080, {"corp.com", "1.1.1.1", "[2001:db8::1]"})}));
+
+  EXPECT_EQ(ProxyRoute::kProxied, GetRouteForURL("https://corp.com/"));
+  EXPECT_EQ(ProxyRoute::kProxied, GetRouteForURL("https://mail.corp.com/"));
+  EXPECT_EQ(ProxyRoute::kProxied, GetRouteForURL("https://1.1.1.1/"));
+  EXPECT_EQ(ProxyRoute::kProxied, GetRouteForURL("https://[2001:db8::1]/"));
+  EXPECT_EQ(ProxyRoute::kDirect, GetRouteForURL("https://notcorp.com/"));
+  EXPECT_EQ(ProxyRoute::kDirect, GetRouteForURL("https://corp.com.example/"));
+  EXPECT_EQ(ProxyRoute::kDirect, GetRouteForURL("https://11.1.1.1/"));
+  EXPECT_EQ(ProxyRoute::kDirect, GetRouteForURL("https://[2001:db8::2]/"));
+}
+
+// Tests that a match domain with a wildcard prefix only matches the subdomains
+// of its domain, as in the routing rules.
+TEST_F(ProxyConfigurationProviderTest, WildcardDomainsOnlyMatchSubdomains) {
+  ASSERT_NO_FATAL_FAILURE(
+      ApplyRules({ProxyRuleFor("proxy.example.com", 8080, {"*.corp.com"})}));
+
+  EXPECT_EQ(ProxyRoute::kProxied, GetRouteForURL("https://mail.corp.com/"));
+  EXPECT_EQ(ProxyRoute::kDirect, GetRouteForURL("https://corp.com/"));
+}
+
+// Tests that the match and excluded domains of the configurations match hosts
+// whatever their case, as hosts are case-insensitive.
+TEST_F(ProxyConfigurationProviderTest, DomainsMatchHostsIgnoringCase) {
+  ASSERT_NO_FATAL_FAILURE(ApplyRules({
+      DirectRule({"Direct.Corp.COM"}),
+      ProxyRuleFor("proxy.example.com", 8080, {"*.Corp.COM"}),
+  }));
+
+  EXPECT_EQ(ProxyRoute::kProxied, GetRouteForURL("https://mail.corp.com/"));
+  EXPECT_EQ(ProxyRoute::kDirect, GetRouteForURL("https://direct.corp.com/"));
+}
+
+// Tests that the hosts that an excluded domain of a configuration matches, i.e.
+// a direct rule before it, aren't proxied by it.
+TEST_F(ProxyConfigurationProviderTest, ExcludedDomainsAreDirect) {
+  ASSERT_NO_FATAL_FAILURE(ApplyRules({
+      DirectRule({"*.direct.corp.com", "direct.corp.com"}),
+      ProxyRuleFor("proxy.example.com", 8080, {"*.corp.com", "corp.com"}),
+  }));
+
+  EXPECT_EQ(ProxyRoute::kDirect, GetRouteForURL("https://direct.corp.com/"));
+  EXPECT_EQ(ProxyRoute::kDirect, GetRouteForURL("https://a.direct.corp.com/"));
+  EXPECT_EQ(ProxyRoute::kProxied, GetRouteForURL("https://mail.corp.com/"));
+}
+
+// Tests that a direct rule after a proxy rule doesn't exclude its domains from
+// the configuration of the proxy rule, which comes first.
+TEST_F(ProxyConfigurationProviderTest, LaterDirectRulesDontExclude) {
+  ASSERT_NO_FATAL_FAILURE(ApplyRules({
+      ProxyRuleFor("proxy.example.com", 8080, {"corp.com"}),
+      DirectRule({"direct.corp.com"}),
+  }));
+
+  EXPECT_EQ(ProxyRoute::kProxied, GetRouteForURL("https://direct.corp.com/"));
+}
+
+// Tests that a host is proxied when only a later configuration applies to it.
+TEST_F(ProxyConfigurationProviderTest, ProxiesHostsOfLaterConfigs) {
+  ASSERT_NO_FATAL_FAILURE(ApplyRules({
+      ProxyRuleFor("proxy1.example.com", 8080, {"first.com"}),
+      ProxyRuleFor("proxy2.example.com", 8080, {"second.com"}),
+  }));
+
+  EXPECT_EQ(ProxyRoute::kProxied, GetRouteForURL("https://second.com/"));
+  EXPECT_EQ(ProxyRoute::kDirect, GetRouteForURL("https://third.com/"));
+}
+
+// Tests that a configuration whose match domain matches every host, or that has
+// no match domain, proxies the hosts that its excluded domains don't match.
+TEST_F(ProxyConfigurationProviderTest, ProxiesEveryHostOfCatchAllConfigs) {
+  ASSERT_NO_FATAL_FAILURE(ApplyRules({
+      DirectRule({"direct.example.com"}),
+      ProxyRuleFor("proxy.example.com", 8080, {"*"}),
+  }));
+
+  EXPECT_EQ(ProxyRoute::kProxied, GetRouteForURL("https://example.com/"));
+  EXPECT_EQ(ProxyRoute::kDirect, GetRouteForURL("https://direct.example.com/"));
+
+  ASSERT_NO_FATAL_FAILURE(ApplyRules({
+      DirectRule({"direct.example.com"}),
+      ProxyRuleFor("proxy.example.com", 8080, {}),
+  }));
+
+  EXPECT_EQ(ProxyRoute::kProxied, GetRouteForURL("https://example.com/"));
+  EXPECT_EQ(ProxyRoute::kDirect, GetRouteForURL("https://direct.example.com/"));
+}
+
+// Tests that only HTTP(S) and WS(S) URLs are proxied, although a configuration
+// applies to every host.
+TEST_F(ProxyConfigurationProviderTest, OnlyProxiesNetworkURLs) {
+  ASSERT_NO_FATAL_FAILURE(
+      ApplyRules({ProxyRuleFor("proxy.example.com", 8080, {"*"})}));
+
+  EXPECT_EQ(ProxyRoute::kProxied, GetRouteForURL("http://example.com/"));
+  EXPECT_EQ(ProxyRoute::kProxied, GetRouteForURL("wss://example.com/"));
+  EXPECT_EQ(ProxyRoute::kDirect, GetRouteForURL("about:blank"));
+  EXPECT_EQ(ProxyRoute::kDirect, GetRouteForURL("data:text/html,page"));
+  EXPECT_EQ(ProxyRoute::kDirect, GetRouteForURL(""));
+}
+
+// Tests that a subnet matches no host, as how WebKit matches subnets isn't
+// documented.
+TEST_F(ProxyConfigurationProviderTest, SubnetsMatchNoHost) {
+  ASSERT_NO_FATAL_FAILURE(
+      ApplyRules({ProxyRuleFor("proxy.example.com", 8080, {"10.0.0.0/8"})}));
+
+  EXPECT_EQ(ProxyRoute::kDirect, GetRouteForURL("http://10.1.2.3/"));
 }
 
 }  // namespace web

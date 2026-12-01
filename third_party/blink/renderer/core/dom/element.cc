@@ -30,10 +30,12 @@
 #include <bitset>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <utility>
 
 #include "base/feature_list.h"
+#include "base/no_destructor.h"
 #include "cc/input/snap_selection_strategy.h"
 #include "components/viz/common/surfaces/tracked_element_rects.h"
 #include "third_party/blink/public/common/features.h"
@@ -68,6 +70,7 @@
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_stringlegacynulltoemptystring_trustedhtml.h"
 #include "third_party/blink/renderer/core/accessibility/ax_context.h"
 #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
+#include "third_party/blink/renderer/core/ad_tracker/ad_tracker.h"
 #include "third_party/blink/renderer/core/ad_tracker/display_ad_element_monitor.h"
 #include "third_party/blink/renderer/core/animation/animation.h"
 #include "third_party/blink/renderer/core/animation/css/css_animations.h"
@@ -140,6 +143,7 @@
 #include "third_party/blink/renderer/core/dom/focusable.h"
 #include "third_party/blink/renderer/core/dom/geometry_utils.h"
 #include "third_party/blink/renderer/core/dom/indexed_pseudo_element.h"
+#include "third_party/blink/renderer/core/dom/interest_button_pseudo_element.h"
 #include "third_party/blink/renderer/core/dom/interest_invoker_target_data.h"
 #include "third_party/blink/renderer/core/dom/invalidate_node_list_caches_scope.h"
 #include "third_party/blink/renderer/core/dom/invoker_data.h"
@@ -162,6 +166,8 @@
 #include "third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
 #include "third_party/blink/renderer/core/dom/slot_assignment.h"
+#include "third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h"
+#include "third_party/blink/renderer/core/dom/slot_assignment_recalc_in_progress_scope.h"
 #include "third_party/blink/renderer/core/dom/space_split_string.h"
 #include "third_party/blink/renderer/core/dom/text.h"
 #include "third_party/blink/renderer/core/dom/user_action_element_traversal.h"
@@ -195,6 +201,7 @@
 #include "third_party/blink/renderer/core/geometry/dom_quad.h"
 #include "third_party/blink/renderer/core/geometry/dom_rect.h"
 #include "third_party/blink/renderer/core/geometry/dom_rect_list.h"
+#include "third_party/blink/renderer/core/highlight/highlight_pseudo_element.h"
 #include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
 #include "third_party/blink/renderer/core/html/custom/custom_element.h"
 #include "third_party/blink/renderer/core/html/custom/custom_element_registry.h"
@@ -231,7 +238,6 @@
 #include "third_party/blink/renderer/core/html/html_table_rows_collection.h"
 #include "third_party/blink/renderer/core/html/html_template_element.h"
 #include "third_party/blink/renderer/core/html/menu_safe_triangle.h"
-#include "third_party/blink/renderer/core/html/nesting_level_incrementer.h"
 #include "third_party/blink/renderer/core/html/parser/fragment_parser.h"
 #include "third_party/blink/renderer/core/html/parser/html_element_stack.h"
 #include "third_party/blink/renderer/core/html/parser/html_parser_idioms.h"
@@ -254,6 +260,7 @@
 #include "third_party/blink/renderer/core/layout/svg/layout_svg_root.h"
 #include "third_party/blink/renderer/core/loader/render_blocking_resource_manager.h"
 #include "third_party/blink/renderer/core/mathml/mathml_anchor_element.h"
+#include "third_party/blink/renderer/core/mathml_names.h"
 #include "third_party/blink/renderer/core/overscroll/overscroll_area_tracker.h"
 #include "third_party/blink/renderer/core/page/chrome_client.h"
 #include "third_party/blink/renderer/core/page/focus_controller.h"
@@ -302,6 +309,7 @@
 #include "third_party/blink/renderer/platform/bindings/dom_data_store.h"
 #include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+#include "third_party/blink/renderer/platform/bindings/script_forbidden_scope.h"
 #include "third_party/blink/renderer/platform/bindings/script_state.h"
 #include "third_party/blink/renderer/platform/bindings/v8_dom_activity_logger.h"
 #include "third_party/blink/renderer/platform/bindings/v8_dom_wrapper.h"
@@ -311,6 +319,7 @@
 #include "third_party/blink/renderer/platform/graphics/paint/float_clip_rect.h"
 #include "third_party/blink/renderer/platform/graphics/paint/tracked_element_data.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/stable_sort.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/thread_state.h"
 #include "third_party/blink/renderer/platform/instrumentation/tracing/trace_event.h"
@@ -337,7 +346,7 @@ namespace blink {
 
 namespace {
 
-class DisplayLockStyleScope {
+class [[nodiscard]] DisplayLockStyleScope {
   STACK_ALLOCATED();
 
  public:
@@ -634,28 +643,27 @@ bool WillUpdateSizeContainerDuringLayout(const LayoutObject& layout_object) {
 }
 
 bool IsValidShadowHostName(const AtomicString& local_name) {
-  DEFINE_STATIC_LOCAL(HashSet<AtomicString>, shadow_root_tags,
-                      ({
-                          html_names::kArticleTag.LocalName(),
-                          html_names::kAsideTag.LocalName(),
-                          html_names::kBlockquoteTag.LocalName(),
-                          html_names::kBodyTag.LocalName(),
-                          html_names::kDivTag.LocalName(),
-                          html_names::kFooterTag.LocalName(),
-                          html_names::kH1Tag.LocalName(),
-                          html_names::kH2Tag.LocalName(),
-                          html_names::kH3Tag.LocalName(),
-                          html_names::kH4Tag.LocalName(),
-                          html_names::kH5Tag.LocalName(),
-                          html_names::kH6Tag.LocalName(),
-                          html_names::kHeaderTag.LocalName(),
-                          html_names::kNavTag.LocalName(),
-                          html_names::kMainTag.LocalName(),
-                          html_names::kPTag.LocalName(),
-                          html_names::kSectionTag.LocalName(),
-                          html_names::kSpanTag.LocalName(),
-                      }));
-  return shadow_root_tags.Contains(local_name);
+  static base::NoDestructor<HashSet<AtomicString>> shadow_root_tags({
+      html_names::kArticleTag.LocalName(),
+      html_names::kAsideTag.LocalName(),
+      html_names::kBlockquoteTag.LocalName(),
+      html_names::kBodyTag.LocalName(),
+      html_names::kDivTag.LocalName(),
+      html_names::kFooterTag.LocalName(),
+      html_names::kH1Tag.LocalName(),
+      html_names::kH2Tag.LocalName(),
+      html_names::kH3Tag.LocalName(),
+      html_names::kH4Tag.LocalName(),
+      html_names::kH5Tag.LocalName(),
+      html_names::kH6Tag.LocalName(),
+      html_names::kHeaderTag.LocalName(),
+      html_names::kNavTag.LocalName(),
+      html_names::kMainTag.LocalName(),
+      html_names::kPTag.LocalName(),
+      html_names::kSectionTag.LocalName(),
+      html_names::kSpanTag.LocalName(),
+  });
+  return shadow_root_tags->Contains(local_name);
 }
 
 const AtomicString& V8ShadowRootModeToString(V8ShadowRootMode::Enum mode) {
@@ -994,10 +1002,9 @@ const HeapVector<Member<Node>> Element::ReadingFlowChildren() const {
     }
     return 0;
   };
-  std::stable_sort(children.begin(), children.end(),
-                   [&reading_order](const auto& lhs, const auto& rhs) {
-                     return reading_order(lhs) < reading_order(rhs);
-                   });
+  StableSort(children, [&reading_order](const auto& lhs, const auto& rhs) {
+    return reading_order(lhs) < reading_order(rhs);
+  });
   return children;
 }
 
@@ -2073,7 +2080,18 @@ bool Element::InterestGained(Element* target, InterestState state) {
                                 /*exception_state=*/nullptr,
                                 /*include_event_handler_text=*/true,
                                 &GetDocument())) {
+      const bool popover_was_open = popover->popoverOpen();
       popover->InvokePopover(*this, PopoverInvokedVia::kInterest);
+      // If this opened the popover, and interest was shown by hovering this
+      // element's ::interest-button, implicitly anchor the popover to the
+      // ::interest-button rather than to this element. A popover that was
+      // already open keeps its existing anchor, to avoid moving it.
+      if (auto* interest_button = DynamicTo<InterestButtonPseudoElement>(
+              GetPseudoElement(kPseudoIdInterestButton));
+          interest_button && !popover_was_open &&
+          interest_button->IsHovered()) {
+        interest_button->AnchorTargetPopoverToSelf();
+      }
     }
   }
   return true;
@@ -2275,6 +2293,21 @@ ElementAnimations* Element::GetElementAnimations() const {
 
 ElementAnimations& Element::EnsureElementAnimations() {
   return EnsureRareData().EnsureElementAnimations().RefreshNodeAndUnwrap(*this);
+}
+
+void Element::SetPseudoElement(PseudoId pseudo_id,
+                               PseudoElement* pseudo_element,
+                               const AtomicString& pseudo_argument) {
+  CHECK(!pseudo_element || pseudo_element->parentElement() == this);
+  if (!pseudo_element && !RareData()) {
+    return;
+  }
+  EnsureRareData()
+      .SetPseudoElement(pseudo_id, pseudo_element, pseudo_argument)
+      .RefreshNode(*this);
+  if (pseudo_element) {
+    pseudo_element->InsertedInto(*this);
+  }
 }
 
 bool Element::HasAnimations() const {
@@ -3787,8 +3820,8 @@ const AtomicString& Element::getAttributeNS(
 }
 
 const AttrNameToTrustedType& Element::GetCheckedAttributeTypes() const {
-  DEFINE_STATIC_LOCAL(AttrNameToTrustedType, attribute_map, ({}));
-  return attribute_map;
+  static base::NoDestructor<AttrNameToTrustedType> attribute_map({});
+  return *attribute_map;
 }
 
 const std::tuple<SpecificTrustedType, const AtomicString, const AtomicString>
@@ -3848,17 +3881,6 @@ AtomicString Element::TrustedTypesCheckForAttribute(
                               std::get<2>(data), exception_state);
 }
 
-void Element::ProcessElementRenderBlocking(const AtomicString& id_or_name) {
-  if (!GetDocument().HasPendingExpectLinkElements() || !isConnected() ||
-      !IsFinishedParsingChildren() || id_or_name.IsNull() ||
-      id_or_name.empty()) {
-    return;
-  }
-  DCHECK(GetDocument().GetRenderBlockingResourceManager());
-  GetDocument().GetRenderBlockingResourceManager()->RemovePendingParsingElement(
-      id_or_name, this);
-}
-
 DISABLE_CFI_PERF
 void Element::AttributeChanged(const AttributeModificationParams& params) {
   ParseAttribute(params);
@@ -3878,17 +3900,6 @@ void Element::AttributeChanged(const AttributeModificationParams& params) {
         GetDocument().MarkOverscrollCommandTargetsDirty();
       }
     }
-
-    ProcessElementRenderBlocking(new_id);
-
-    if (GetDocument().HasPendingExpectLinkElements() &&
-        IsFinishedParsingChildren()) {
-      DCHECK(GetDocument().GetRenderBlockingResourceManager());
-      GetDocument()
-          .GetRenderBlockingResourceManager()
-          ->RemovePendingParsingElement(GetIdAttribute(), this);
-    }
-
   } else if (name == html_names::kClassAttr) {
     if (params.old_value == params.new_value &&
         params.reason != AttributeModificationReason::kByMoveToNewDocument &&
@@ -4396,8 +4407,6 @@ Node::InsertionNotificationRequest Element::InsertedInto(
         ad_monitor->EnsureStarted();
       }
     }
-
-    ProcessElementRenderBlocking(GetIdAttribute());
   }
 
   if (isConnected()) {
@@ -4519,26 +4528,31 @@ void Element::MovedFrom(ContainerNode& old_parent) {
   DCHECK(!GetDocument().StatePreservingAtomicMoveInProgress());
 
   UpdateSubframeThrottlingAfterMove(*this);
+}
 
-  // `old_parent` can be the document.
-  if (!old_parent.IsElementNode()) {
+void Element::UpdateFocusWithinAfterMove(Element* old_focus_within_parent) {
+  DCHECK(!GetDocument().StatePreservingAtomicMoveInProgress());
+  DCHECK(old_focus_within_parent);
+  DCHECK(old_focus_within_parent->HasFocusWithin());
+
+  Element* new_focus_within_parent = UserActionElementTraversal::Next(*this);
+  if (old_focus_within_parent == new_focus_within_parent) {
     return;
   }
 
-  Element* focused_element = GetDocument().FocusedElement();
-  Element* new_parent_element = parentElement();
-  Element* old_parent_element = &To<Element>(old_parent);
-  if (focused_element && old_parent.HasFocusWithin() &&
-      contains(focused_element) && old_parent != *new_parent_element) {
-    Element* common_ancestor = To<Element>(old_parent_element->CommonAncestor(
-        *new_parent_element, UserActionElementParent));
+  Element* common_ancestor =
+      new_focus_within_parent
+          ? DynamicTo<Element>(old_focus_within_parent->CommonAncestor(
+                *new_focus_within_parent, UserActionElementParent))
+          : nullptr;
 
-    // The "focus within" flag is set separately on each ancestor, and affects
-    // the :focus-within CSS property. We set it to the right value here because
-    // we skipped the step that sets it on removal/insertion.
-    old_parent_element->SetHasFocusWithinUpToAncestor(
-        false, common_ancestor, /*need_snap_container_search=*/false);
-    new_parent_element->SetHasFocusWithinUpToAncestor(
+  // The "focus within" flag is set separately on each ancestor, and affects
+  // the :focus-within CSS property. We set it to the right value here because
+  // we skipped the step that sets it on removal/insertion.
+  old_focus_within_parent->SetHasFocusWithinUpToAncestor(
+      false, common_ancestor, /*need_snap_container_search=*/false);
+  if (new_focus_within_parent) {
+    new_focus_within_parent->SetHasFocusWithinUpToAncestor(
         true, common_ancestor, /*need_snap_container_search=*/false);
   }
 }
@@ -4598,7 +4612,8 @@ void Element::SetIsInCanvasSubtree(
   if (propagation_behavior == CanvasSubtreePropagation::kOnlyIfChanged &&
       value == IsInCanvasSubtree()) {
 #if DCHECK_IS_ON()
-    if (!GetDocument().IsSlotAssignmentRecalcForbidden()) {
+    if (!GetDocument().IsSlotAssignmentRecalcForbidden() &&
+        !SlotAssignmentRecalcInProgressScope::IsActive()) {
       VerifySubtreeIsInCanvas(value);
     }
 #endif
@@ -6598,6 +6613,11 @@ void Element::RebuildOverscrollAreaLayoutTree(
     return;
   }
 
+  // Iterates DOMSortedElements() directly; callers must forbid slot assignment
+  // recalc and script execution so overscroll_members_ cannot be mutated across
+  // the loop.
+  DCHECK(GetDocument().IsSlotAssignmentRecalcForbidden());
+  DCHECK(ScriptForbiddenScope::IsScriptForbidden());
   for (Element* overscroll_area :
        overscroll_area_tracker->DOMSortedElements()) {
     PseudoElement* pseudo_element =
@@ -6617,6 +6637,8 @@ void Element::AttachOverscrollPseudoElements(AttachContext& context) {
     return;
   }
 
+  DCHECK(GetDocument().IsSlotAssignmentRecalcForbidden());
+  DCHECK(ScriptForbiddenScope::IsScriptForbidden());
   for (Element* overscroll_area :
        overscroll_area_tracker->DOMSortedElements()) {
     PseudoElement* pseudo_element =
@@ -6633,6 +6655,11 @@ void Element::DetachOverscrollPseudoElements(bool performing_reattach) {
     return;
   }
 
+  // DetachLayoutTree() can run outside style/layout or DOM removal (e.g.
+  // display-lock teardown) while slot assignment is dirty; forbid
+  // recalculation and script across DOMSortedElements() iteration.
+  SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(GetDocument());
+  ScriptForbiddenScope forbid_script;
   for (Element* overscroll_area :
        overscroll_area_tracker->DOMSortedElements()) {
     PseudoElement* pseudo_element =
@@ -7101,10 +7128,7 @@ void Element::UpdateAncestorWithDirAuto(UpdateAncestorTraversal traversal) {
 
 ShadowRoot& Element::CreateAndAttachShadowRoot(ShadowRootMode type,
                                                SlotAssignmentMode mode) {
-#if DCHECK_IS_ON()
-  NestingLevelIncrementer slot_assignment_recalc_forbidden_scope(
-      GetDocument().SlotAssignmentRecalcForbiddenRecursionDepth());
-#endif
+  SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(GetDocument());
   EventDispatchForbiddenScope assert_no_event_dispatch;
   ScriptForbiddenScope forbid_script;
 
@@ -7625,8 +7649,7 @@ const ComputedStyle* Element::RecalcHighlightStyles(
     }
   }
 
-  if (RuntimeEnabledFeatures::SearchTextHighlightPseudoEnabled() &&
-      new_style.HasPseudoElementStyle(kPseudoIdSearchText)) {
+  if (new_style.HasPseudoElementStyle(kPseudoIdSearchText)) {
     const ComputedStyle* highlight_parent_current =
         parent_highlights ? parent_highlights->SearchTextCurrent() : nullptr;
     if (ShouldRecalcHighlightPseudoStyle(highlight_recalc,
@@ -8451,11 +8474,12 @@ void Element::DidFinishParsingChildren() {
   CheckForSiblingStyleChanges(kFinishedParsingChildren, nullptr, lastChild(),
                               nullptr);
 
-  if (GetDocument().HasPendingExpectLinkElements()) {
+  if (GetDocument().HasPendingExpectLinkElements() && IsInDocumentTree() &&
+      GetDocument().CanLookupUsingFindAnchor(*this)) {
     DCHECK(GetDocument().GetRenderBlockingResourceManager());
     GetDocument()
         .GetRenderBlockingResourceManager()
-        ->RemovePendingParsingElement(GetIdAttribute(), this);
+        ->ReevaluatePendingExpectLinksForElement(*this);
   }
   GetDocument()
       .GetStyleEngine()
@@ -9866,22 +9890,11 @@ const ColumnPseudoElementsVector* Element::GetColumnPseudoElements() const {
 }
 
 void Element::ClearColumnPseudoElements(wtf_size_t to_keep) {
-  NodeRareData* data = RareData();
-  if (!data) {
-    return;
+  if (NodeRareData* data = RareData()) {
+    // Disposing each ::column also disposes its ::scroll-marker (see
+    // ColumnPseudoElement::Dispose()).
+    data->ClearColumnPseudoElements(to_keep);
   }
-  wtf_size_t idx = 0u;
-  if (const ColumnPseudoElementsVector* column_pseudo_elements =
-          data->GetColumnPseudoElements()) {
-    for (PseudoElement* column_pseudo_element : *column_pseudo_elements) {
-      if (++idx > to_keep) {
-        if (NodeRareData* column_data = column_pseudo_element->RareData()) {
-          column_data->ClearPseudoElements();
-        }
-      }
-    }
-  }
-  data->ClearColumnPseudoElements(to_keep);
 }
 
 void Element::SetScrollbarPseudoElementStylesDependOnFontMetrics(bool value) {
@@ -10844,11 +10857,6 @@ const ComputedStyle* Element::EnsureOwnComputedStyle(
     return element_style;
   }
 
-  if (pseudo_element_specifier == kPseudoIdSearchText &&
-      !RuntimeEnabledFeatures::SearchTextHighlightPseudoEnabled()) {
-    return nullptr;
-  }
-
   if (pseudo_element_specifier == kPseudoIdScrollMarker &&
       !style_recalc_context
            .has_scroller_ancestor_with_scroll_marker_group_property) {
@@ -10897,9 +10905,13 @@ const ComputedStyle* Element::EnsureOwnComputedStyle(
   if (IsHighlightPseudoElement(pseudo_element_specifier)) {
     const ComputedStyle* highlight_element_style = nullptr;
     if (Element* parent = LayoutTreeBuilderTraversal::ParentElement(*this)) {
+      const StyleHighlightData& parent_highlights =
+          parent->GetComputedStyle()->HighlightData();
       highlight_element_style =
-          parent->GetComputedStyle()->HighlightData().Style(
-              pseudo_element_specifier, pseudo_argument);
+          pseudo_element_specifier == kPseudoIdHighlight
+              ? parent_highlights.CustomHighlightOrUniversal(pseudo_argument)
+              : parent_highlights.Style(pseudo_element_specifier,
+                                        pseudo_argument);
     }
     style_request.parent_override = highlight_element_style;
     // All properties that apply to highlight pseudos are treated as inherited,
@@ -11308,9 +11320,7 @@ void Element::UpdateFirstLetterPseudoElement(
 
 void Element::ClearPseudoElement(PseudoId pseudo_id,
                                  const AtomicString& pseudo_argument) {
-  RareData()
-      ->SetPseudoElement(pseudo_id, nullptr, pseudo_argument)
-      .RefreshNode(*this);
+  SetPseudoElement(pseudo_id, nullptr, pseudo_argument);
   GetDocument().GetStyleEngine().PseudoElementRemoved(*this);
 }
 
@@ -11476,17 +11486,12 @@ bool Element::SetAssociatedPseudoElement(
   DCHECK(pseudo_element);
   PseudoId pseudo_id = pseudo_element->GetPseudoId();
   const AtomicString& pseudo_argument = pseudo_element->GetPseudoArgument();
-  EnsureRareData()
-      .SetPseudoElement(pseudo_id, pseudo_element, pseudo_argument)
-      .RefreshNode(*this);
-  pseudo_element->InsertedInto(*this);
+  SetPseudoElement(pseudo_id, pseudo_element, pseudo_argument);
 
   const ComputedStyle* pseudo_style =
       pseudo_element->StyleForLayoutObject(style_recalc_context);
   if (!PseudoElementLayoutObjectIsNeeded(pseudo_id, pseudo_style, this)) {
-    RareData()
-        ->SetPseudoElement(pseudo_id, nullptr, pseudo_argument)
-        .RefreshNode(*this);
+    SetPseudoElement(pseudo_id, nullptr, pseudo_argument);
     // If the content property is relying on attr(), we add the pseudo-element's
     // ComputedStyle to the originating element's style cache, so that when the
     // attribute value changes we will cause a pseudo-element update via
@@ -11618,9 +11623,17 @@ bool Element::HasScrollButtonOrMarkerGroupPseudos() const {
   return data && data->HasScrollButtonOrMarkerGroupPseudos();
 }
 
+bool Element::HasAXIncludedPseudosInternal() const {
+  return RareData()->HasAXIncludedPseudos();
+}
+
 Element* Element::GetStyledPseudoElement(
     PseudoId pseudo_id,
     const AtomicString& pseudo_argument) const {
+  if (IsHighlightPseudoElement(pseudo_id)) {
+    StyleRequest request(pseudo_id, nullptr, nullptr, pseudo_argument);
+    return HighlightPseudoElement::FindTarget(*this, request);
+  }
   if (!IsTransitionPseudoElement(pseudo_id)) {
     if (pseudo_id == kPseudoIdScrollMarkerGroup) {
       if (const ComputedStyle* style = GetComputedStyle()) {
@@ -11713,7 +11726,8 @@ bool Element::PseudoElementStylesAffectCounters() const {
   }
 
   for (PseudoElement* pseudo_element : rare_data->GetPseudoElements()) {
-    if (pseudo_element->GetComputedStyle()->GetCounterDirectives()) {
+    const ComputedStyle* pseudo_style = pseudo_element->GetComputedStyle();
+    if (pseudo_style && pseudo_style->GetCounterDirectives()) {
       return true;
     }
   }
@@ -11769,8 +11783,10 @@ bool Element::PseudoElementStylesDependOnFunc(
   }
 
   for (PseudoElement* pseudo_element : rare_data->GetPseudoElements()) {
-    if (func(*pseudo_element->GetComputedStyle()) ||
-        pseudo_element->PseudoElementStylesDependOnFunc(func)) {
+    const ComputedStyle* pseudo_style = pseudo_element->GetComputedStyle();
+    if (pseudo_style &&
+        (func(*pseudo_style) ||
+         pseudo_element->PseudoElementStylesDependOnFunc(func))) {
       return true;
     }
   }
@@ -11846,11 +11862,30 @@ const ComputedStyle* Element::StyleForFirstLineInherited(
 const ComputedStyle* Element::StyleForPseudoElement(
     const StyleRecalcContext& style_recalc_context,
     const StyleRequest& request) {
-  GetDocument().GetStyleEngine().UpdateViewportSize();
-
   PseudoId pseudo_id = IsPseudoElement() && request.pseudo_id == kPseudoIdNone
                            ? GetPseudoIdForStyling()
                            : request.pseudo_id;
+  const bool is_highlight_target =
+      IsHighlightPseudoElement(pseudo_id) && IsPseudoElement();
+  StyleRecalcContext local_recalc_context(style_recalc_context);
+  if (is_highlight_target) {
+    // The incoming old style may belong to the originating element. Use the
+    // highlight target's style from the start of the lifecycle update.
+    local_recalc_context.old_style = PostStyleUpdateScope::GetOldStyle(*this);
+  }
+  if (IsHighlightPseudoElement(request.pseudo_id)) {
+    if (PseudoElement* pseudo =
+            HighlightPseudoElement::FindTarget(*this, request)) {
+      local_recalc_context.old_style =
+          PostStyleUpdateScope::GetOldStyle(*pseudo);
+      StyleRequest pseudo_request = request;
+      pseudo_request.pseudo_id = kPseudoIdNone;
+      return pseudo->StyleForPseudoElement(local_recalc_context,
+                                           pseudo_request);
+    }
+  }
+
+  GetDocument().GetStyleEngine().UpdateViewportSize();
 
   if (pseudo_id == kPseudoIdFirstLineInherited) {
     return StyleForFirstLineInherited(style_recalc_context, request);
@@ -11878,7 +11913,10 @@ const ComputedStyle* Element::StyleForPseudoElement(
   }
 
   const ComputedStyle* result = GetDocument().GetStyleResolver().ResolveStyle(
-      this, style_recalc_context, style_request);
+      this, local_recalc_context, style_request);
+  if (is_highlight_target) {
+    SetComputedStyle(result);
+  }
 
   if (result) {
     if (result->GetCounterDirectives()) {
@@ -12298,12 +12336,9 @@ void Element::SetIsInTopLayer(bool in_top_layer) {
   }
 
   if (!GetDocument().InStyleRecalc()) {
-    if (in_top_layer) {
-      // Need to force re-attachment in case the element was removed and re-
-      // added between two lifecycle updates since the overlay computed value
-      // would not change, but the layout object order may have.
-      SetForceReattachLayoutTree();
-    }
+    // Mark the element for re-attachment because its box tree position most
+    // likely changed.
+    SetForceReattachLayoutTree();
 
     // Top layer elements can't be overscroll areas. An element leaving the top
     // layer isn't a valid area yet, but may become one.
@@ -12526,6 +12561,8 @@ void Element::UpdateFocusgroupInShadowRootIfNeeded() {
 void Element::WillModifyAttribute(const QualifiedName& name,
                                   const AtomicString& old_value,
                                   const AtomicString& new_value) {
+  SlotAssignmentRecalcInProgressScope::CheckNotActive(
+      SlotAssignmentInvariant::kNoDOMMutation);
   if (name == html_names::kNameAttr) {
     UpdateName(old_value, new_value);
   }
@@ -12819,12 +12856,15 @@ void Element::CloneAttributesFrom(const Element& other) {
 
   // If 'other' has a mutable ElementData, convert it to an immutable one so we
   // can share it between both elements.
-  // We can only do this if there are no presentation attributes and sharing the
+  // We can only do this if there are no presentation attributes, no inline
+  // style URLs (which may carry caller-specific ad tagging), and sharing the
   // data won't result in different case sensitivity of class or id.
   auto* unique_element_data =
       DynamicTo<UniqueElementData>(other.element_data_.Get());
   if (unique_element_data && !owner_documents_have_different_case_sensitivity &&
-      !other.element_data_->PresentationAttributeStyle()) {
+      !other.element_data_->PresentationAttributeStyle() &&
+      (!other.element_data_->InlineStyle() ||
+       !other.element_data_->InlineStyle()->MayContainUrl())) {
     const_cast<Element&>(other).element_data_ =
         unique_element_data->MakeShareableCopy();
   }
@@ -12925,26 +12965,40 @@ void Element::NotifyInlineStyleMutation() {
 inline void Element::SetInlineStyleFromString(
     const AtomicString& new_style_string) {
   DCHECK(IsStyledElement());
-  Member<CSSPropertyValueSet>& inline_style = GetElementData()->inline_style_;
-
-  // Avoid redundant work if we're using shared attribute data with already
-  // parsed inline style.
-  if (inline_style && !GetElementData()->IsUnique()) {
-    return;
+  if (CSSPropertyValueSet* shared_inline_style =
+          GetElementData()->IsUnique()
+              ? nullptr
+              : GetElementData()->inline_style_.Get()) {
+    // When there are no URLs, reuse the cached declaration without querying
+    // AdTracker.
+    if (!shared_inline_style->MayContainUrl() ||
+        !AdTracker::IsAdScriptExecutingInDocument(&GetDocument())) {
+      return;
+    }
+    // Detach from `ShareableElementData` so re-parsing below records ad tagging
+    // on this element without polluting `ElementDataCache`.
+    EnsureUniqueElementData().inline_style_.Clear();
   }
 
   // We reconstruct the property set instead of mutating if there is no CSSOM
   // wrapper.  This makes wrapperless property sets immutable and so cacheable.
-  if (inline_style && !inline_style->IsMutable()) {
-    inline_style.Clear();
+  if (CSSPropertyValueSet* inline_style = GetElementData()->inline_style_.Get();
+      inline_style && !inline_style->IsMutable()) {
+    GetElementData()->inline_style_.Clear();
   }
 
-  if (!inline_style) {
-    inline_style =
+  if (!GetElementData()->inline_style_) {
+    ImmutableCSSPropertyValueSet* parsed_style =
         CSSParser::ParseInlineStyleDeclaration(new_style_string, this);
+    if (parsed_style->MayContainUrl() && !GetElementData()->IsUnique() &&
+        AdTracker::IsAdScriptExecutingInDocument(&GetDocument())) {
+      EnsureUniqueElementData().inline_style_ = parsed_style;
+    } else {
+      GetElementData()->inline_style_ = parsed_style;
+    }
   } else {
-    DCHECK(inline_style->IsMutable());
-    static_cast<MutableCSSPropertyValueSet*>(inline_style.Get())
+    DCHECK(GetElementData()->inline_style_->IsMutable());
+    To<MutableCSSPropertyValueSet>(GetElementData()->inline_style_.Get())
         ->ParseDeclarationList(
             new_style_string,
             GetExecutionContext()
@@ -14671,10 +14725,11 @@ void Element::SetElementAttributeEventListenerFromScriptBody(
     AttributeModificationReason reason,
     JSEventHandler::HandlerType type) {
   ExecutionContext* context = GetExecutionContext();
-  EventListener* listener = JSEventHandlerForContentAttribute::Create(
-      context, attribute_name, script_body, type);
+  JSEventHandlerForContentAttribute* listener =
+      JSEventHandlerForContentAttribute::Create(context, attribute_name,
+                                                script_body, type);
   if (!ShouldBlockInlineScriptAttributeSet(this, listener, reason)) {
-    SetAttributeEventListener(event_type_name, listener);
+    SetContentAttributeEventListener(event_type_name, listener);
   }
 }
 
@@ -14685,10 +14740,11 @@ void Element::SetDocumentAttributeEventListenerFromScriptBody(
     AttributeModificationReason reason,
     JSEventHandler::HandlerType type) {
   ExecutionContext* context = GetExecutionContext();
-  EventListener* listener = JSEventHandlerForContentAttribute::Create(
-      context, attribute_name, script_body, type);
+  JSEventHandlerForContentAttribute* listener =
+      JSEventHandlerForContentAttribute::Create(context, attribute_name,
+                                                script_body, type);
   if (!ShouldBlockInlineScriptAttributeSet(this, listener, reason)) {
-    GetDocument().SetAttributeEventListener(event_type_name, listener);
+    GetDocument().SetContentAttributeEventListener(event_type_name, listener);
   }
 }
 
@@ -14699,10 +14755,13 @@ void Element::SetWindowAttributeEventListenerFromScriptBody(
     AttributeModificationReason reason,
     JSEventHandler::HandlerType type) {
   ExecutionContext* context = GetExecutionContext();
-  EventListener* listener = JSEventHandlerForContentAttribute::Create(
-      context, attribute_name, script_body, type);
+  JSEventHandlerForContentAttribute* listener =
+      JSEventHandlerForContentAttribute::Create(context, attribute_name,
+                                                script_body, type);
   if (!ShouldBlockInlineScriptAttributeSet(this, listener, reason)) {
-    GetDocument().SetWindowAttributeEventListener(event_type_name, listener);
+    if (LocalDOMWindow* dom_window = GetDocument().domWindow()) {
+      dom_window->SetContentAttributeEventListener(event_type_name, listener);
+    }
   }
 }
 
@@ -14737,6 +14796,28 @@ void Element::SetOverscrollContainer(Element* element) {
 void Element::ClearOverscrollContainer() {
   if (NodeRareData* data = RareData()) {
     data->ClearOverscrollContainer();
+    const bool has_area_parent =
+        GetPseudoElement(kPseudoIdOverscrollAreaParent);
+    const bool has_overscroll_backdrop =
+        !IsInTopLayer() && GetPseudoElement(kPseudoIdBackdrop);
+    if (has_area_parent || has_overscroll_backdrop) {
+      // Remove ::-internal-overscroll-area-parent (and any overscroll
+      // ::backdrop) synchronously so an area parent never outlives its
+      // overscroll container (e.g. during moveBefore(), slot reassignment, or
+      // skipped style recalc for display-locked / size-container elements).
+      StyleEngine& engine = GetDocument().GetStyleEngine();
+      std::optional<StyleEngine::DetachLayoutTreeScope> detach_scope;
+      if (GetDocument().IsActive() && !GetDocument().InStyleRecalc() &&
+          !engine.InDetachLayoutTree()) {
+        detach_scope.emplace(engine);
+      }
+      if (has_overscroll_backdrop) {
+        ClearPseudoElement(kPseudoIdBackdrop);
+      }
+      if (has_area_parent) {
+        ClearPseudoElement(kPseudoIdOverscrollAreaParent);
+      }
+    }
   }
 }
 
@@ -14746,6 +14827,41 @@ void Element::DetachOverscroll() {
     CHECK(tracker);
     tracker->RemoveOverscroll(this);
   }
+}
+
+bool Element::IsPhrasingContent() const {
+  static const base::NoDestructor<HashSet<QualifiedName>>
+      phrasing_content_names({
+          html_names::kATag,        html_names::kAbbrTag,
+          html_names::kAreaTag,     html_names::kAudioTag,
+          html_names::kBTag,        html_names::kBdiTag,
+          html_names::kBdoTag,      html_names::kBrTag,
+          html_names::kButtonTag,   html_names::kCanvasTag,
+          html_names::kCiteTag,     html_names::kCodeTag,
+          html_names::kDataTag,     html_names::kDatalistTag,
+          html_names::kDelTag,      html_names::kDfnTag,
+          html_names::kEmTag,       html_names::kEmbedTag,
+          html_names::kITag,        html_names::kIFrameTag,
+          html_names::kImgTag,      html_names::kInputTag,
+          html_names::kInsTag,      html_names::kKbdTag,
+          html_names::kLabelTag,    html_names::kLinkTag,
+          html_names::kMapTag,      html_names::kMarkTag,
+          mathml_names::kMathTag,   html_names::kMetaTag,
+          html_names::kMeterTag,    html_names::kNoscriptTag,
+          html_names::kObjectTag,   html_names::kOutputTag,
+          html_names::kPictureTag,  html_names::kProgressTag,
+          html_names::kQTag,        html_names::kRubyTag,
+          html_names::kSTag,        html_names::kSampTag,
+          html_names::kScriptTag,   html_names::kSelectTag,
+          html_names::kSlotTag,     html_names::kSmallTag,
+          html_names::kSpanTag,     html_names::kStrongTag,
+          html_names::kSubTag,      html_names::kSupTag,
+          svg_names::kSVGTag,       html_names::kTemplateTag,
+          html_names::kTextareaTag, html_names::kTimeTag,
+          html_names::kUTag,        html_names::kVarTag,
+          html_names::kVideoTag,    html_names::kWbrTag,
+      });
+  return phrasing_content_names->Contains(TagQName());
 }
 
 }  // namespace blink

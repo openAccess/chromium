@@ -10,9 +10,12 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "base/android/scoped_java_ref.h"
+#include "base/compiler_specific.h"
 #include "base/functional/callback.h"
+#include "base/i18n/language_tag.h"
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
 #include "components/autofill/core/browser/foundations/autofill_client.h"
 #include "components/autofill/core/browser/payments/legal_message_line.h"
@@ -38,7 +41,7 @@ class AutofillAiSaveUpdateEntityPromptController {
       EntityInstance entity_instance,
       std::optional<EntityInstance> old_entity_instance,
       LegalMessageLines public_passes_notice,
-      std::string app_locale,
+      const base::i18n::LanguageTag& app_locale,
       AutofillClient::EntityImportPromptResultCallback prompt_result_callback);
   AutofillAiSaveUpdateEntityPromptController(
       const AutofillAiSaveUpdateEntityPromptController&) = delete;
@@ -54,11 +57,14 @@ class AutofillAiSaveUpdateEntityPromptController {
 
   std::vector<EntityAttributeUpdateDetails> GetEntityUpdateDetails() const;
 
-  std::u16string GetSourceNotice() const;
+  const std::u16string& GetSourceNotice() const LIFETIME_BOUND;
   // Returns true if the entity to be saved or updated will be stored in the
   // wallet server.
   bool IsWalletableEntity() const;
   bool IsUpdatePrompt() const;
+  // Returns `true` if the save/update dialog must show equally weighted
+  // buttons.
+  bool MustShowEquallyWeightedButtons() const;
 
   const LegalMessageLines& GetPublicPassesNotice() const;
   bool IsEligibleForWalletPassDisclosure() const;
@@ -66,6 +72,7 @@ class AutofillAiSaveUpdateEntityPromptController {
   base::android::ScopedJavaLocalRef<jobject> GetJavaObject() const;
   // Called by AutofillAiSaveUpdateEntityPromptController.java
   void OnWalletLinkClicked(JNIEnv* env);
+  void OnPrivacyPolicyLinkClicked(JNIEnv* env);
   void OnUserAccepted(JNIEnv* env);
   void OnUserDeclined(JNIEnv* env);
   // Called whenever the prompt is dismissed (e.g. because the user already
@@ -74,6 +81,9 @@ class AutofillAiSaveUpdateEntityPromptController {
   void OnPromptDismissed(JNIEnv* env);
 
  private:
+  // Initializes `source_notice_` and `ui_context_` based on `entity_instance_`
+  // and the user's primary account.
+  void InitSourceNoticeAndUiContext();
   void RunPromptClosedCallback(AutofillClient::AutofillAiBubbleResult result);
 
   raw_ptr<content::WebContents> web_contents_;
@@ -81,7 +91,8 @@ class AutofillAiSaveUpdateEntityPromptController {
   const EntityInstance entity_instance_;
   const std::optional<EntityInstance> old_entity_instance_;
   const LegalMessageLines public_passes_notice_;
-  const std::string app_locale_;
+  const base::i18n::LanguageTag app_locale_;
+  std::u16string source_notice_;
   AutofillClient::EntityImportUIContext ui_context_;
   // If the user explicitly accepted/dismissed the entity.
   bool had_user_interaction_ = false;

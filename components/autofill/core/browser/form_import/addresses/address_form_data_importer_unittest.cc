@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "base/containers/to_vector.h"
+#include "base/i18n/language_tag.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
@@ -53,8 +54,6 @@ using ::testing::Pair;
 using ::testing::Pointee;
 using ::testing::Truly;
 using ::testing::UnorderedElementsAre;
-
-constexpr char kLocale[] = "en_US";
 
 // Define values for various default address profiles.
 constexpr char kDefaultFullName[] = "Thomas Neo Anderson";
@@ -176,9 +175,11 @@ std::unique_ptr<FormStructure> ConstructDefaultEmailFormStructure() {
 
 // Same as `ConstructDefaultFormData()` but split into two parts to test multi-
 // step imports (see `GetSplitDefaultProfileTypeValuePairs()`).
-FormData ConstructSplitDefaultFormData(int part) {
+FormData ConstructSplitDefaultFormData(
+    int part,
+    std::string_view url = "https://www.foo.com") {
   return ConstructFormDataFromTypeValuePairs(
-      GetSplitDefaultProfileTypeValuePairs(part));
+      GetSplitDefaultProfileTypeValuePairs(part), url);
 }
 
 // Matches an AddressProfile pointer according to Compare(). Takes `expected`
@@ -502,7 +503,8 @@ TEST_F(AddressFormDataImporterTest, ComplementCountry_PhoneNumberParsing) {
   // The `expected_profile` can successfully parse the number, as the
   // profile's country is "DE".
   EXPECT_TRUE(expected_profile.SetInfo(
-      PHONE_HOME_WHOLE_NUMBER, base::UTF8ToUTF16(kNationalNumber), kLocale));
+      PHONE_HOME_WHOLE_NUMBER, base::UTF8ToUTF16(kNationalNumber),
+      base::i18n::GetKnownLanguageTag("en-US")));
   ExtractAddressProfilesAndVerifyExpectation(*form_structure,
                                              {expected_profile});
   histogram_tester.ExpectUniqueSample(kHistogramName, true, 1);
@@ -548,9 +550,9 @@ TEST_F(AddressFormDataImporterTest, ParseI18nPhoneNumberInCityAndNumberField) {
 
   AutofillProfile expected_profile = ConstructDefaultProfile();
   // Despite the US default profile, we expect the international number.
-  ASSERT_TRUE(expected_profile.SetInfo(PHONE_HOME_WHOLE_NUMBER,
-                                       base::UTF8ToUTF16(kInternationalNumber),
-                                       kLocale));
+  ASSERT_TRUE(expected_profile.SetInfo(
+      PHONE_HOME_WHOLE_NUMBER, base::UTF8ToUTF16(kInternationalNumber),
+      base::i18n::GetKnownLanguageTag("en-US")));
 
   // Create an address form with `kInternationalNumber`.
   TypeValuePairs type_value_pairs =
@@ -1547,15 +1549,17 @@ TEST_F(AddressFormDataImporterTest, MultiStepImport_Complement_ExternalUpdate) {
 
   // Update the profile's ZIP through external means.
   AutofillProfile profile = *address_data_manager().GetProfiles()[0];
-  profile.SetInfoWithVerificationStatus(ADDRESS_HOME_ZIP, u"12345", kLocale,
-                                        VerificationStatus::kObserved);
+  profile.SetInfoWithVerificationStatus(
+      ADDRESS_HOME_ZIP, u"12345", base::i18n::GetKnownLanguageTag("en-US"),
+      VerificationStatus::kObserved);
   address_data_manager().UpdateProfile(profile);
 
   // Expect that the updated profile is complemented with an email address.
   form_structure = ConstructDefaultEmailFormStructure();
   AutofillProfile expected_profile = ConstructDefaultProfile();
   expected_profile.SetInfoWithVerificationStatus(
-      ADDRESS_HOME_ZIP, u"12345", kLocale, VerificationStatus::kObserved);
+      ADDRESS_HOME_ZIP, u"12345", base::i18n::GetKnownLanguageTag("en-US"),
+      VerificationStatus::kObserved);
   ExtractAddressProfilesAndVerifyExpectation(*form_structure,
                                              {expected_profile});
 }
@@ -1586,14 +1590,13 @@ TEST_F(AddressFormDataImporterTest, MultiStepImport_Complement_ExternalRemove) {
 // Tests that multi-step candidate profiles from different origins are not
 // merged.
 TEST_F(AddressFormDataImporterTest, MultiStepImport_DifferentOrigin) {
-  FormData form = ConstructSplitDefaultFormData(/*part=*/1);
-  form.set_url(GURL("https://www.foo.com"));
+  FormData form =
+      ConstructSplitDefaultFormData(/*part=*/1, "https://www.foo.com");
   std::unique_ptr<FormStructure> form_structure =
       ConstructFormStructureFromFormData(form);
   ExtractAddressProfilesAndVerifyExpectation(*form_structure, {});
 
-  form = ConstructSplitDefaultFormData(/*part=*/2);
-  form.set_url(GURL("https://wwww.bar.com"));
+  form = ConstructSplitDefaultFormData(/*part=*/2, "https://www.bar.com");
   form_structure = ConstructFormStructureFromFormData(form);
   ImportAddressProfileAndVerifyImportOfNoProfile(*form_structure);
 }
@@ -1880,6 +1883,108 @@ TEST_F(AddressFormDataImporterTest,
           .ExtractAddressProfiles(*ConstructFormStructureFromTypeValuePairs(
               GetDefaultProfileTypeValuePairsWithOverriddenCountry("")));
   EXPECT_TRUE(profiles.empty());
+}
+
+// Tests that matching/mismatching phone region and VariationsService countries
+// are logged when an explicit country and international phone are observed.
+TEST_F(AddressFormDataImporterTest,
+       CountryMatchesExplicitlyObserved_InternationalPhoneAndExplicitCountry) {
+  constexpr std::string_view kPhoneHistogram =
+      "Autofill.AddressProfileImportCountryMatchesExplicitlyObserved."
+      "PhoneNumberRegionCode";
+  constexpr std::string_view kVariationsHistogram =
+      "Autofill.AddressProfileImportCountryMatchesExplicitlyObserved."
+      "VariationsServiceCountry";
+
+  // Phone ("MX") matches explicit country ("MX"); Variations ("DE") does not.
+  autofill_client().SetVariationConfigCountryCode(GeoIpCountryCode("DE"));
+  {
+    base::HistogramTester tester;
+    TypeValuePairs pairs =
+        GetDefaultProfileTypeValuePairsWithOverriddenCountry("MX");
+    ASSERT_EQ(test_api(GetAddressFormDataImporter())
+                  .ExtractAddressProfiles(
+                      *ConstructFormStructureFromTypeValuePairs(pairs))
+                  .size(),
+              1u);
+    tester.ExpectUniqueSample(kPhoneHistogram, true, 1);
+    tester.ExpectUniqueSample(kVariationsHistogram, false, 1);
+  }
+
+  // Phone ("MX") does not match explicit country ("DE"); Variations ("DE")
+  // matches.
+  {
+    base::HistogramTester tester;
+    TypeValuePairs pairs =
+        GetDefaultProfileTypeValuePairsWithOverriddenCountry("DE");
+    SetValueForType(pairs, PHONE_HOME_WHOLE_NUMBER, kDefaultPhoneMexico);
+    ASSERT_EQ(test_api(GetAddressFormDataImporter())
+                  .ExtractAddressProfiles(
+                      *ConstructFormStructureFromTypeValuePairs(pairs))
+                  .size(),
+              1u);
+    tester.ExpectUniqueSample(kPhoneHistogram, false, 1);
+    tester.ExpectUniqueSample(kVariationsHistogram, true, 1);
+  }
+}
+
+// Tests that country match metrics are omitted when no international phone
+// region, no explicit country, or no VariationsService country is present.
+TEST_F(AddressFormDataImporterTest,
+       CountryMatchesExplicitlyObserved_MissingInputs) {
+  constexpr std::string_view kPhoneHistogram =
+      "Autofill.AddressProfileImportCountryMatchesExplicitlyObserved."
+      "PhoneNumberRegionCode";
+  constexpr std::string_view kVariationsHistogram =
+      "Autofill.AddressProfileImportCountryMatchesExplicitlyObserved."
+      "VariationsServiceCountry";
+
+  // National phone number ("01578 7912345") has no inferable region code:
+  // neither variant is emitted even when VariationsService country is set.
+  autofill_client().SetVariationConfigCountryCode(GeoIpCountryCode("DE"));
+  {
+    base::HistogramTester tester;
+    TypeValuePairs pairs =
+        GetDefaultProfileTypeValuePairsWithOverriddenCountry("DE");
+    SetValueForType(pairs, PHONE_HOME_WHOLE_NUMBER, "01578 7912345");
+    ASSERT_EQ(test_api(GetAddressFormDataImporter())
+                  .ExtractAddressProfiles(
+                      *ConstructFormStructureFromTypeValuePairs(pairs))
+                  .size(),
+              1u);
+    tester.ExpectTotalCount(kPhoneHistogram, 0);
+    tester.ExpectTotalCount(kVariationsHistogram, 0);
+  }
+
+  // Missing explicit country: neither variant is emitted.
+  {
+    base::HistogramTester tester;
+    TypeValuePairs pairs =
+        GetDefaultProfileTypeValuePairsWithOverriddenCountry("");
+    SetValueForType(pairs, PHONE_HOME_WHOLE_NUMBER, kDefaultPhoneMexico);
+    ASSERT_EQ(test_api(GetAddressFormDataImporter())
+                  .ExtractAddressProfiles(
+                      *ConstructFormStructureFromTypeValuePairs(pairs))
+                  .size(),
+              1u);
+    tester.ExpectTotalCount(kPhoneHistogram, 0);
+    tester.ExpectTotalCount(kVariationsHistogram, 0);
+  }
+
+  // Empty VariationsService country: neither variant is emitted.
+  autofill_client().SetVariationConfigCountryCode(GeoIpCountryCode(""));
+  {
+    base::HistogramTester tester;
+    TypeValuePairs pairs =
+        GetDefaultProfileTypeValuePairsWithOverriddenCountry("DE");
+    ASSERT_EQ(test_api(GetAddressFormDataImporter())
+                  .ExtractAddressProfiles(
+                      *ConstructFormStructureFromTypeValuePairs(pairs))
+                  .size(),
+              1u);
+    tester.ExpectTotalCount(kPhoneHistogram, 0);
+    tester.ExpectTotalCount(kVariationsHistogram, 0);
+  }
 }
 
 }  // namespace

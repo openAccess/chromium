@@ -6,6 +6,8 @@
 #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_TESTING_TEST_PAINT_ARTIFACT_H_
 
 #include "base/memory/scoped_refptr.h"
+#include "cc/input/hit_test_opaqueness.h"
+#include "cc/paint/paint_color.h"
 #include "third_party/blink/renderer/platform/graphics/color.h"
 #include "third_party/blink/renderer/platform/graphics/paint/display_item_list.h"
 #include "third_party/blink/renderer/platform/graphics/paint/paint_artifact.h"
@@ -23,6 +25,7 @@ namespace blink {
 class ClipPaintPropertyNodeOrAlias;
 class EffectPaintPropertyNodeOrAlias;
 class PaintArtifact;
+struct PaintFrameSecurityOrigin;
 class TransformPaintPropertyNodeOrAlias;
 
 // Useful for quickly making a paint artifact in unit tests.
@@ -89,6 +92,8 @@ class TestPaintArtifact {
   // Add display item in the chunk. Each display item will have a different
   // automatically created client.
   TestPaintArtifact& RectDrawing(const gfx::Rect& bounds, Color color);
+  TestPaintArtifact& RectDrawing(const gfx::Rect& bounds,
+                                 const cc::PaintColor& color);
 
   TestPaintArtifact& ForeignLayerChunk(
       scoped_refptr<cc::Layer> layer,
@@ -99,6 +104,9 @@ class TestPaintArtifact {
   TestPaintArtifact& RectDrawing(const DisplayItemClient&,
                                  const gfx::Rect& bounds,
                                  Color color);
+  TestPaintArtifact& RectDrawing(const DisplayItemClient&,
+                                 const gfx::Rect& bounds,
+                                 const cc::PaintColor& color);
 
   // Sets fake bounds for the last paint chunk. Note that the bounds will be
   // overwritten when the PaintArtifact is constructed if the chunk has any
@@ -109,10 +117,12 @@ class TestPaintArtifact {
 
   TestPaintArtifact& SetRasterEffectOutset(RasterEffectOutset);
   TestPaintArtifact& RectKnownToBeOpaque(const gfx::Rect&);
+  TestPaintArtifact& HitTestOpaqueness(cc::HitTestOpaqueness);
   TestPaintArtifact& TextKnownToBeOnOpaqueBackground();
   TestPaintArtifact& HasText();
   TestPaintArtifact& IsSolidColor();
   TestPaintArtifact& EffectivelyInvisible();
+  TestPaintArtifact& FrameOrigin(const PaintFrameSecurityOrigin*);
   TestPaintArtifact& Uncacheable();
   TestPaintArtifact& IsMovedFromCachedSubsequence();
 

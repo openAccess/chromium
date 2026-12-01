@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "base/command_line.h"
+#include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/run_loop.h"
@@ -29,6 +30,7 @@
 #include "services/network/public/mojom/proxy_resolving_socket.mojom.h"
 #include "services/network/test/test_network_connection_tracker.h"
 #include "services/network/test/test_shared_url_loader_factory.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace gcm {
@@ -66,23 +68,30 @@ class GCMDriverDesktopIntegrationTest : public testing::Test {
 
   ~GCMDriverDesktopIntegrationTest() override { DestroyClient(); }
 
-  void StartNewServer() {
+  void StartNewServer(const base::FilePath& storage_dir) {
     embedded_test_server_ = std::make_unique<net::EmbeddedTestServer>();
     CHECK(embedded_test_server_->InitializeAndListen());
 
     fake_gcm_server_ = std::make_unique<FakeGCMServer>();
-    fake_gcm_server_->InitializeAndListen();
+    CHECK(fake_gcm_server_->InitializeAndListen());
     fake_gcm_server_->RegisterRequestHandler(*embedded_test_server_);
     fake_gcm_server_->AppendCommandLineSwitches(
         scoped_command_line_.GetProcessCommandLine(), *embedded_test_server_);
-    fake_gcm_server_->Start(server_store_dir_.GetPath());
+    fake_gcm_server_->Start(storage_dir);
 
     embedded_test_server_->StartAcceptingConnections();
   }
 
+  void StartNewServer() { StartNewServer(server_store_dir_.GetPath()); }
+
   void DestroyServer() {
     embedded_test_server_.reset();
     fake_gcm_server_.reset();
+  }
+
+  void ResetClientStore() {
+    CHECK(client_store_dir_.Delete());
+    CHECK(client_store_dir_.CreateUniqueTempDir());
   }
 
   void CreateClient() {
@@ -161,9 +170,16 @@ class GCMDriverDesktopIntegrationTest : public testing::Test {
     return future.Get();
   }
 
+  instance_id::InstanceIDDriver* instance_id_driver() {
+    return instance_id_driver_.get();
+  }
   FakeGCMServer* fake_gcm_server() { return fake_gcm_server_.get(); }
+  GCMDriverDesktop* driver() { return driver_.get(); }
   FakeGCMAppHandler* app_handler1() { return app_handler1_.get(); }
   FakeGCMAppHandler* app_handler2() { return app_handler2_.get(); }
+  const base::FilePath& server_store_dir() const {
+    return server_store_dir_.GetPath();
+  }
 
  private:
   void CreateProxyResolvingSocketFactory(
@@ -230,6 +246,94 @@ TEST_F(GCMDriverDesktopIntegrationTest,
 
   EXPECT_EQ(DeleteID(kTestAppId1), instance_id::InstanceID::SUCCESS);
   EXPECT_FALSE(fake_gcm_server()->SendMessage(token, "after_delete_id"));
+}
+
+TEST_F(GCMDriverDesktopIntegrationTest,
+       OutOfOrderDeleteIDDoesNotEraseNewRegistration) {
+  auto [old_token, old_result] =
+      GetToken(kTestAppId1, kAuthorizedEntity, kScope);
+  ASSERT_EQ(old_result, instance_id::InstanceID::SUCCESS);
+  ASSERT_FALSE(old_token.empty());
+
+  // Hold incoming `delete=true` requests on `FakeGCMServer` while `DeleteID()`
+  // clears the local InstanceID and sends an unregistration (`sender=*`) for
+  // the old InstanceID.
+  fake_gcm_server()->SetDeferDeleteRequests(true);
+  base::test::TestFuture<instance_id::InstanceID::Result> delete_id_future;
+  instance_id_driver()
+      ->GetInstanceID(kTestAppId1)
+      ->DeleteID(delete_id_future.GetCallback());
+  fake_gcm_server()->WaitForDeferredDeleteRequest();
+
+  // Concurrently obtain a new token, which generates a fresh InstanceID
+  // (`appid`) for the same `kTestAppId1` (`X-subtype`) and registers on the
+  // server before the held `DeleteID` request is processed.
+  auto [new_token, new_result] =
+      GetToken(kTestAppId1, kAuthorizedEntity, kScope);
+  ASSERT_EQ(new_result, instance_id::InstanceID::SUCCESS);
+  ASSERT_FALSE(new_token.empty());
+  ASSERT_NE(new_token, old_token);
+
+  // Release the held `DeleteID` request so it executes after the new
+  // registration.
+  fake_gcm_server()->SetDeferDeleteRequests(false);
+  EXPECT_EQ(delete_id_future.Get(), instance_id::InstanceID::SUCCESS);
+
+  // The old registration must be erased, while the new registration (under the
+  // new InstanceID) must remain intact and able to receive messages.
+  EXPECT_FALSE(fake_gcm_server()->SendMessage(old_token, "for_old_token"));
+  ASSERT_TRUE(
+      fake_gcm_server()->SendMessage(new_token, "after_out_of_order_delete"));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return app_handler1()->received_messages().size() == 1u; }));
+  EXPECT_EQ(app_handler1()->received_event(), FakeGCMAppHandler::MESSAGE_EVENT);
+  EXPECT_EQ(app_handler1()->app_id(), kTestAppId1);
+  EXPECT_EQ(app_handler1()->message().raw_data, "after_out_of_order_delete");
+}
+
+TEST_F(GCMDriverDesktopIntegrationTest,
+       OutOfOrderDeleteTokenDoesNotEraseNewRegistration) {
+  auto [old_token, old_result] =
+      GetToken(kTestAppId1, kAuthorizedEntity, kScope);
+  ASSERT_EQ(old_result, instance_id::InstanceID::SUCCESS);
+  ASSERT_FALSE(old_token.empty());
+
+  // Hold incoming `delete=true` requests while `DeleteToken()` removes the
+  // cached token locally and sends an unregistration for the old InstanceID.
+  fake_gcm_server()->SetDeferDeleteRequests(true);
+  base::test::TestFuture<instance_id::InstanceID::Result> delete_token_future;
+  instance_id_driver()
+      ->GetInstanceID(kTestAppId1)
+      ->DeleteToken(kAuthorizedEntity, kScope,
+                    delete_token_future.GetCallback());
+  fake_gcm_server()->WaitForDeferredDeleteRequest();
+
+  // Delete the old InstanceID (completes immediately because the token was
+  // already removed from the local cache) and register a new token under a
+  // fresh InstanceID before the held `DeleteToken` request is processed.
+  ASSERT_EQ(DeleteID(kTestAppId1), instance_id::InstanceID::SUCCESS);
+  auto [new_token, new_result] =
+      GetToken(kTestAppId1, kAuthorizedEntity, kScope);
+  ASSERT_EQ(new_result, instance_id::InstanceID::SUCCESS);
+  ASSERT_FALSE(new_token.empty());
+  ASSERT_NE(new_token, old_token);
+
+  // Release the held `DeleteToken` request so it executes after the new
+  // registration.
+  fake_gcm_server()->SetDeferDeleteRequests(false);
+  EXPECT_EQ(delete_token_future.Get(), instance_id::InstanceID::SUCCESS);
+
+  // The old registration must be erased, while the new registration (under the
+  // new InstanceID) must remain intact and able to receive messages.
+  EXPECT_FALSE(fake_gcm_server()->SendMessage(old_token, "for_old_token"));
+  ASSERT_TRUE(fake_gcm_server()->SendMessage(
+      new_token, "after_out_of_order_delete_token"));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return app_handler1()->received_messages().size() == 1u; }));
+  EXPECT_EQ(app_handler1()->received_event(), FakeGCMAppHandler::MESSAGE_EVENT);
+  EXPECT_EQ(app_handler1()->app_id(), kTestAppId1);
+  EXPECT_EQ(app_handler1()->message().raw_data,
+            "after_out_of_order_delete_token");
 }
 
 TEST_F(GCMDriverDesktopIntegrationTest, MultipleAppsAndTokensIsolatedDelivery) {
@@ -315,6 +419,86 @@ TEST_F(GCMDriverDesktopIntegrationTest,
       [&]() { return app_handler1()->received_messages().size() == 1u; }));
   EXPECT_EQ(app_handler1()->received_event(), FakeGCMAppHandler::MESSAGE_EVENT);
   EXPECT_EQ(app_handler1()->message().raw_data, "after_restart");
+}
+
+TEST_F(GCMDriverDesktopIntegrationTest,
+       QueuedMessageDeliveredBeforeInitialConnectionReady) {
+  auto [token, result] = GetToken(kTestAppId1, kAuthorizedEntity, kScope);
+  ASSERT_EQ(result, instance_id::InstanceID::SUCCESS);
+  base::test::TestFuture<void> initial_ready_future;
+  driver()->WaitForInitialConnectionReady(initial_ready_future.GetCallback());
+  ASSERT_TRUE(initial_ready_future.Wait());
+
+  DestroyClient();
+  ASSERT_TRUE(fake_gcm_server()->SendMessage(token, "queued_before_startup"));
+
+  CreateClient();
+  base::test::TestFuture<void> restart_ready_future;
+  driver()->WaitForInitialConnectionReady(restart_ready_future.GetCallback());
+  ASSERT_TRUE(restart_ready_future.Wait());
+
+  ASSERT_EQ(app_handler1()->received_messages().size(), 1u);
+  EXPECT_EQ(app_handler1()->message().raw_data, "queued_before_startup");
+
+  // Stopping GCM via removing all app handlers and re-adding one starts a fresh
+  // `MCSClient` session and waits for its post-login heartbeat ack again.
+  driver()->RemoveAppHandler(kTestAppId1);
+  driver()->RemoveAppHandler(kTestAppId2);
+  ASSERT_TRUE(fake_gcm_server()->SendMessage(token, "queued_while_stopped"));
+
+  driver()->AddAppHandler(kTestAppId1, app_handler1());
+  driver()->AddAppHandler(kTestAppId2, app_handler2());
+  base::test::TestFuture<void> restart_after_stop_future;
+  driver()->WaitForInitialConnectionReady(
+      restart_after_stop_future.GetCallback());
+  ASSERT_TRUE(restart_after_stop_future.Wait());
+
+  ASSERT_EQ(app_handler1()->received_messages().size(), 2u);
+  EXPECT_EQ(app_handler1()->message().raw_data, "queued_while_stopped");
+}
+
+TEST_F(GCMDriverDesktopIntegrationTest,
+       SendMessageWithAppDataAndQueryTokensBySender) {
+  constexpr char kOtherSender[] = "111222333";
+  auto [token1, result1] = GetToken(kTestAppId1, kAuthorizedEntity, kScope);
+  ASSERT_EQ(result1, instance_id::InstanceID::SUCCESS);
+  auto [token2, result2] = GetToken(kTestAppId2, kOtherSender, kScope);
+  ASSERT_EQ(result2, instance_id::InstanceID::SUCCESS);
+
+  EXPECT_THAT(fake_gcm_server()->GetRegistrationTokens(kAuthorizedEntity),
+              testing::UnorderedElementsAre(token1));
+  EXPECT_THAT(fake_gcm_server()->GetRegistrationTokens(kOtherSender),
+              testing::UnorderedElementsAre(token2));
+  EXPECT_TRUE(fake_gcm_server()->GetRegistrationTokens("unknown").empty());
+
+  ASSERT_TRUE(fake_gcm_server()->SendMessage(
+      token1, /*raw_data=*/"",
+      {{"type", "BROWSER_POLICY_FETCH"}, {"payload", "v1"}}));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return app_handler1()->received_messages().size() == 1u; }));
+
+  EXPECT_EQ(app_handler1()->app_id(), kTestAppId1);
+  EXPECT_THAT(app_handler1()->message().data,
+              testing::UnorderedElementsAre(
+                  testing::Pair("type", "BROWSER_POLICY_FETCH"),
+                  testing::Pair("payload", "v1")));
+}
+
+TEST_F(GCMDriverDesktopIntegrationTest, InMemoryStartWithoutStorageDir) {
+  DestroyClient();
+  DestroyServer();
+  ResetClientStore();
+
+  StartNewServer(base::FilePath());
+  CreateClient();
+
+  auto [token, result] = GetToken(kTestAppId1, kAuthorizedEntity, kScope);
+  ASSERT_EQ(result, instance_id::InstanceID::SUCCESS);
+  ASSERT_TRUE(fake_gcm_server()->SendMessage(token, "in_memory_payload"));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return app_handler1()->received_messages().size() == 1u; }));
+  EXPECT_EQ(app_handler1()->message().raw_data, "in_memory_payload");
+  EXPECT_TRUE(base::IsDirectoryEmpty(server_store_dir()));
 }
 
 }  // namespace

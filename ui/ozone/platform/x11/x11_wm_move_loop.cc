@@ -9,6 +9,7 @@
 #include "ui/base/x/x11_util.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/x/connection.h"
+#include "ui/gfx/x/keysyms/keysyms.h"
 #include "ui/gfx/x/xinput.h"
 
 namespace ui {
@@ -58,7 +59,7 @@ bool X11WmMoveLoop::Run(const gfx::Vector2d& drag_offset, bool window_mapped) {
   drag_offset_ = drag_offset;
 
   connection_->AddEventObserver(this);
-  SelectRawButtonReleaseEvents(true);
+  SelectRawEvents(true);
 
   // The button may have been released before raw button events were selected.
   if (!IsLeftButtonDown()) {
@@ -76,7 +77,7 @@ bool X11WmMoveLoop::Run(const gfx::Vector2d& drag_offset, bool window_mapped) {
   base::RunLoop run_loop(base::RunLoop::Type::kNestableTasksAllowed);
   quit_closure_ = run_loop.QuitClosure();
   run_loop.Run();
-  return !!alive;
+  return alive && !canceled_;
 }
 
 void X11WmMoveLoop::End() {
@@ -93,7 +94,7 @@ void X11WmMoveLoop::End() {
                       connection_->GetAtom("_NET_WM_MOVERESIZE"),
                       {0, 0, kNetWmMoveResizeCancel, 0, 0});
   }
-  SelectRawButtonReleaseEvents(false);
+  SelectRawEvents(false);
   connection_->RemoveEventObserver(this);
   connection_->Flush();
 
@@ -141,7 +142,20 @@ void X11WmMoveLoop::OnEvent(const x11::Event& event) {
     return;
   }
   auto* raw = event.As<x11::Input::RawDeviceEvent>();
-  if (!raw || raw->opcode != x11::Input::RawDeviceEvent::RawButtonRelease) {
+  if (!raw) {
+    return;
+  }
+  // The window manager cancels the move on Escape. Cancel the loop too, so the
+  // drag is reverted as with the client-driven move loop.
+  if (raw->opcode == x11::Input::RawDeviceEvent::RawKeyPress) {
+    if (connection_->KeycodeToKeysym(static_cast<x11::KeyCode>(raw->detail),
+                                     0) == XK_Escape) {
+      canceled_ = true;
+      End();
+    }
+    return;
+  }
+  if (raw->opcode != x11::Input::RawDeviceEvent::RawButtonRelease) {
     return;
   }
   // Raw events report physical buttons, so check the logical button state
@@ -151,10 +165,11 @@ void X11WmMoveLoop::OnEvent(const x11::Event& event) {
   }
 }
 
-void X11WmMoveLoop::SelectRawButtonReleaseEvents(bool select) {
+void X11WmMoveLoop::SelectRawEvents(bool select) {
   x11::Input::XIEventMask mask{};
   if (select) {
-    mask = x11::Input::XIEventMask::RawButtonRelease;
+    mask = x11::Input::XIEventMask::RawKeyPress |
+           x11::Input::XIEventMask::RawButtonRelease;
   }
   connection_->xinput().XISelectEvents(
       {root_window_, {{x11::Input::DeviceId::AllMaster, {mask}}}});

@@ -242,6 +242,12 @@ BASE_FEATURE(kAutofillAiPrivateInferenceNoticeBottomSheet,
 // TODO(crbug.com/468236932): Remove once feature is launched.
 DEFINE_FEATURE_WITH_MOBILE_COUNTRY_RESTRICTION(kAutofillAiReauthRequired);
 
+// If enabled, offers to save confirmed personal context entities on form
+// submission using the whole verified entity rather than only the submitted
+// form values.
+BASE_FEATURE(kAutofillAiSaveConfirmedPersonalContextEntities,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
 // When enabled, a HaTS survey is shown after the save prompt for a walletable
 // entity was interacted with.
 BASE_FEATURE(kAutofillAiSavePromptSurvey, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -513,17 +519,6 @@ BASE_FEATURE(kAutofillAndroidUseGlobalIdForFormComparison,
 // Feature flag for kAutofillAtMemory.
 BASE_FEATURE(kAutofillAtMemory, base::FEATURE_DISABLED_BY_DEFAULT);
 
-// If enabled, AtMemory can be triggered by pressing Ctrl twice.
-BASE_FEATURE(kAutofillAtMemoryDoubleCtrl, base::FEATURE_DISABLED_BY_DEFAULT);
-
-// The default state for the `kAutofillAtMemoryDoubleCtrlTriggerEnabled`
-// preference.
-BASE_FEATURE_PARAM(bool,
-                   kAutofillAtMemoryDoubleCtrlDefaultPref,
-                   &kAutofillAtMemoryDoubleCtrl,
-                   "default_pref",
-                   true);
-
 // The subscription tiers for which AtMemory is eligible. Comma-separated list
 // of subscription tier integers. If empty/not defined, no tier restrictions
 // are applied.
@@ -548,11 +543,6 @@ BASE_FEATURE_PARAM(base::TimeDelta,
                    &kAutofillAtMemory,
                    base::Seconds(30));
 
-// Controls whether the Autosuggest nudging logic is used. If enabled, user are
-// encouraged to use the AtMemory feature.
-BASE_FEATURE(kAutofillAtMemoryInactivityNudge,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
 // Controls whether the previously filled suggestions from AtMemory are shown.
 // Takes no effect when `kAutofillAtMemorySearchStatefulness` is disabled.
 BASE_FEATURE(kAutofillAtMemoryPreviouslyFilled,
@@ -563,23 +553,6 @@ BASE_FEATURE(kAutofillAtMemoryPreviouslyFilled,
 // suggestions on the same field. State is reset once a suggestion is accepted
 // or a different field is focused.
 BASE_FEATURE(kAutofillAtMemorySearchStatefulness,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
-// Controls whether contenteditable fields on Android are supported for
-// AtMemory.
-BASE_FEATURE(kAutofillAtMemorySupportContenteditableOnAndroid,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
-// Controls whether <textarea> fields on Android are supported for AtMemory.
-// When enabled, the keyboard accessory is shown on textareas with only the
-// AtMemory entry point, and regular Autofill suggestions are not generated
-// for them.
-BASE_FEATURE(kAutofillAtMemorySupportTextAreaOnAndroid,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
-// If enabled, AtMemory can be triggered with a keyboard shortcut like
-// Ctrl+Space.
-BASE_FEATURE(kAutofillAtMemoryTriggerShortcut,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 // When enabled, the placeholder is not considered a label fallback on the
@@ -611,6 +584,15 @@ BASE_FEATURE(kAutofillCustomFormControlExtraction,
 // If enabled, Autofill runs site-specific scripts to detect and fill custom
 // form controls (e.g. select-like widgets that aren't <select>).
 BASE_FEATURE(kAutofillCustomFormControlScripts,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// When enabled, `FormSubmissionTracker::DidFinishSameDocumentNavigation()`
+// defers `FireSubmissionIfFormDisappear()` to a posted task so that synchronous
+// `history.pushState()` or `history.replaceState()` calls after DOM mutations
+// do not force a synchronous style and layout update via
+// `blink::WebNode::IsFocusable()`.
+// TODO(crbug.com/582024873): Remove when launched.
+BASE_FEATURE(kAutofillDeferSameDocumentSubmissionInference,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 // If enabled, `FormPredictionsTracker` will wait up to 1 second
@@ -645,6 +627,15 @@ BASE_FEATURE(kAutofillDisallowCountryCodeFilling,
 BASE_FEATURE(kAutofillDisallowMoreHyphenLikeLabels,
              base::FEATURE_DISABLED_BY_DEFAULT);
 // LINT.ThenChange(//components/autofill/ios/form_util/resources/autofill_form_features.ts:autofill_disallow_more_hyphen_like_labels)
+
+// When enabled, Email Verification Protocol (EVP) verification is triggered
+// when the user manually types an email address and the field loses focus.
+// TODO(crbug.com/574638312): Address script-modified field values after user
+// edits before starting the rollout of this feature.
+// TODO(crbug.com/585632611): Clean up or enable once triggering EVP via typing
+// is ready to launch.
+BASE_FEATURE(kAutofillEmailVerificationOnTyping,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Controls an ablation study in which autofill for addresses and payment data
 // can be suppressed.
@@ -822,6 +813,13 @@ BASE_FEATURE(kAutofillExtractShadowDomIframes,
 BASE_FEATURE(kAutofillFixLabelGenerationForStreetAddress,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
+// When enabled, `data_util::ParseMonthFromString()` checks both standalone and
+// format month names with digit/word boundaries and falls back to English month
+// names for empty, invalid, or non-English locales.
+// TODO(crbug.com/584249423): Clean up when launched.
+BASE_FEATURE(kAutofillFixParseMonthFromString,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
 // When enabled, the rewriter uses updated rewrite rules.
 // TODO(crbug.com/445863287): Cleanup when launched.
 BASE_FEATURE(kAutofillFixRewriterRules, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -869,6 +867,13 @@ BASE_FEATURE(kAutofillIgnoreLayoutInducedScrollEvents,
 BASE_FEATURE(kAutofillImproveClassificationForTwoWordLastNames,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
+// When enabled, stricter `ZIP_CODE` regex patterns are applied in English and
+// Portuguese to avoid misclassifying unrelated code fields (e.g. OTP or promo
+// codes) as `ADDRESS_HOME_ZIP`.
+// TODO(crbug.com/586788282): Remove when launched.
+BASE_FEATURE(kAutofillImproveZipCodeRegexPrecision,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
 // If enabled, global rules are applied to rewrite empty string values like
 // "null" to an empty string. These rules are applied for all types during
 // address normalization.
@@ -888,6 +893,11 @@ BASE_FEATURE_PARAM(int,
                    &kAutofillLabelSensitiveAutocomplete,
                    "autocomplete_label_sensitive_migration_generation",
                    0);
+
+// Kill switch: When enabled, logs character script metrics for stored Autofill
+// profiles on startup.
+BASE_FEATURE(kAutofillLogStoredProfileScriptMetrics,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 // If enabled, add autocomplete suggestions for email fields to the currently
 // shown address suggestions if they are valid email addresses.
@@ -987,51 +997,20 @@ BASE_FEATURE(kAutofillPaymentsFieldSwapping, base::FEATURE_DISABLED_BY_DEFAULT);
 // TODO(crbug.com/543741063): Transform to killswitch after some time.
 BASE_FEATURE(kAutofillPersonalizationAndTrustAddressSurvey,
              base::FEATURE_DISABLED_BY_DEFAULT);
-BASE_FEATURE(kAutofillPersonalizationAndTrustAtMemorySurvey,
-             base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kAutofillPersonalizationAndTrustAutofillAiSurvey,
              base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kAutofillPersonalizationAndTrustCreditCardSurvey,
              base::FEATURE_DISABLED_BY_DEFAULT);
-BASE_FEATURE(kAutofillPersonalizationAndTrustFedCmSurvey,
+BASE_FEATURE(kAutofillPersonalizationAndTrustFedCmAcceptedSurvey,
              base::FEATURE_DISABLED_BY_DEFAULT);
-// The FedCM surveys share a single feature, but require different trigger IDs.
-// Since Finch does not allow duplicate parameter names within a group, each
-// survey uses a separately named "en_site_id" parameter.
-BASE_FEATURE_PARAM(std::string,
-                   kAutofillPersonalizationAndTrustFedCmSurveyAcceptedTriggerId,
-                   &kAutofillPersonalizationAndTrustFedCmSurvey,
-                   "accepted_en_site_id",
-                   "");
-BASE_FEATURE_PARAM(
-    std::string,
-    kAutofillPersonalizationAndTrustFedCmSurveyAutoReauthnTriggerId,
-    &kAutofillPersonalizationAndTrustFedCmSurvey,
-    "auto_reauthn_en_site_id",
-    "");
-BASE_FEATURE_PARAM(
-    std::string,
-    kAutofillPersonalizationAndTrustFedCmSurveyDismissedTriggerId,
-    &kAutofillPersonalizationAndTrustFedCmSurvey,
-    "dismissed_en_site_id",
-    "");
-BASE_FEATURE(kAutofillPersonalizationAndTrustOneTimePasswordSurvey,
+BASE_FEATURE(kAutofillPersonalizationAndTrustFedCmAutoReauthnSurvey,
              base::FEATURE_DISABLED_BY_DEFAULT);
-// The OTP surveys share a single feature, but require different trigger IDs.
-// Since Finch does not allow duplicate parameter names within a group, each
-// survey uses a separately named "en_site_id" parameter.
-BASE_FEATURE_PARAM(
-    std::string,
-    kAutofillPersonalizationAndTrustOneTimePasswordSurveyFilledTriggerId,
-    &kAutofillPersonalizationAndTrustOneTimePasswordSurvey,
-    "filled_en_site_id",
-    "");
-BASE_FEATURE_PARAM(
-    std::string,
-    kAutofillPersonalizationAndTrustOneTimePasswordSurveyDismissedTriggerId,
-    &kAutofillPersonalizationAndTrustOneTimePasswordSurvey,
-    "dismissed_en_site_id",
-    "");
+BASE_FEATURE(kAutofillPersonalizationAndTrustFedCmDismissedSurvey,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kAutofillPersonalizationAndTrustOneTimePasswordDismissedSurvey,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kAutofillPersonalizationAndTrustOneTimePasswordFilledSurvey,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Controls whether Autofill may fill across origins.
 // In payment forms, the cardholder name field is often on the merchant's origin
@@ -1050,6 +1029,14 @@ BASE_FEATURE(kAutofillPolicyControlledFeatureAutofill,
 // `kAutofillCrossOriginAutofill`.
 // TODO(crbug.com/40178859): Enable this feature.
 BASE_FEATURE(kAutofillPolicyControlledFeatureManualText,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// If enabled, Autofill popups will not open while a renderer-owned HTML form
+// popup (e.g., date/color picker or Aura <select> menu) is showing anywhere in
+// the same outermost `WebContents` tree, and already-open Autofill popups will
+// hide if an HTML form popup opens (on Aura platforms).
+// TODO(crbug.com/575312381): Remove when launched.
+BASE_FEATURE(kAutofillPopupDisallowSimultaneousHtmlFormPopup,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 // If the feature is enabled, before triggering suggestion acceptance, the row
@@ -1110,6 +1097,11 @@ BASE_FEATURE(kAutofillReplaceFormElementObserver,
 BASE_FEATURE(kAutofillRequireFocusInFrameForSuggestions,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
+// Kill switch: When enabled, renderer-side Autofill functions require elements
+// to belong to the expected `blink::WebDocument` (e.g., when looking up
+// elements by renderer ID or extracting/finding forms).
+BASE_FEATURE(kAutofillRequireSameDocument, base::FEATURE_ENABLED_BY_DEFAULT);
+
 // Kill switch: If enabled, `AutofillPopupControllerImpl` and
 // `AutofillKeyboardAccessoryControllerImpl` reset `barrier_for_accepting_` when
 // datalist values are updated via `UpdateDataListValues()`.
@@ -1137,17 +1129,6 @@ BASE_FEATURE(kAutofillShowGmailOtpSuggestions,
 // right after a phone number were misclassified as PHONE_HOME_EXTENSION.
 // TODO(crbug.com/417192418): Clean up when launched.
 BASE_FEATURE(kAutofillStricterPhoneExtensionRegex,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
-// If this feature is enabled, the AddressFieldParser does NOT try to parse
-// address lines once it has found a street name and house number or other
-// combinations of fields that indicate that an address form uses structured
-// addresses. This should be the default in all countries with fully supported
-// structured addresses. However, if a country is not sufficiently modeled,
-// autofill may still do the right thing if it recognizes "Street name, house
-// number, address line 2" as a sequence.
-// TODO(crbug.com/40266693) Remove once launched.
-BASE_FEATURE(kAutofillStructuredFieldsDisableAddressLines,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Enables parsing of fields that combine postal code and city in France,
@@ -1220,6 +1201,14 @@ BASE_FEATURE_PARAM(std::string,
                    &kAutofillUKMExperimentalFields,
                    "autofill_experimental_regex_bucket4",
                    "");
+
+// Controls whether structural form signatures are uploaded for subforms and
+// whether uploads are marked with `is_subform`.
+BASE_FEATURE(kAutofillUploadPerIframeStructuralSignatures,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Enables using a custom address model for Colombia, overriding the legacy one.
+BASE_FEATURE(kAutofillUseCOAddressModel, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Enables using a custom address model for India, overriding the legacy one.
 BASE_FEATURE(kAutofillUseINAddressModel, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -1324,11 +1313,6 @@ BASE_FEATURE(kManageYourSavedInfoPerceptionSurvey,
 // pointer when the dialog is dismissed.
 BASE_FEATURE(kResetNativePointerInCreditCardAuthDialog,
              base::FEATURE_ENABLED_BY_DEFAULT);
-
-// If enabled, an entry point to AtMemory will be shown at the bottom of the
-// Autocomplete dialogs.
-BASE_FEATURE(kShowAutocompleteAtMemoryButton,
-             base::FEATURE_DISABLED_BY_DEFAULT);
 
 // When enabled, "Manage information" menu item for enhanced autofill will
 // redirect user either to "/travel" or "/identityDocs" pages instead of

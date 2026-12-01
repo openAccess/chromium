@@ -7,13 +7,44 @@
 
 #include <string>
 #include <utility>
+#include <vector>
+
+#include "base/functional/callback_forward.h"
+#include "base/memory/scoped_refptr.h"
+#include "components/gcm_driver/gcm_client.h"
+#include "components/gcm_driver/registration_info.h"
 
 namespace gcm {
 
 // Manages GCM app registrations and Instance ID data on the IO thread.
 class GCMRegistrationManager {
  public:
+  using GetTokenCallback = base::OnceCallback<void(const std::string& token,
+                                                   GCMClient::Result result)>;
+  using DeleteTokenCallback =
+      base::OnceCallback<void(GCMClient::Result result)>;
+
   virtual ~GCMRegistrationManager() = default;
+
+  // Obtains an Instance ID token for `token_info`, invoking `callback`
+  // synchronously (on a cache hit) or asynchronously.
+  virtual void GetToken(scoped_refptr<InstanceIDTokenInfo> token_info,
+                        GetTokenCallback callback) = 0;
+
+  // Deletes the Instance ID token(s) matching `token_info` (or all tokens for
+  // `token_info->app_id` if `authorized_entity` and `scope` are `"*"`),
+  // invoking `callback` upon completion.
+  virtual void DeleteToken(scoped_refptr<InstanceIDTokenInfo> token_info,
+                           DeleteTokenCallback callback) = 0;
+
+  // Validates that cached registration info matches `registration_info` and
+  // `registration_id`.
+  virtual bool ValidateRegistration(
+      scoped_refptr<RegistrationInfo> registration_info,
+      const std::string& registration_id) = 0;
+
+  // Returns the list of currently registered app IDs.
+  virtual std::vector<std::string> GetRegisteredAppIds() const = 0;
 
   // Adds the Instance ID data for a particular app to the cache and persistent
   // store.

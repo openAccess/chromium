@@ -35,6 +35,30 @@ bool CheckCharacterComposeTable(
          ui::ComposeChecker::CheckSequenceResult::NO_MATCH;
 }
 
+// Checks for Dead<acute> followed by c/C, which composes c with cedilla in
+// the pt_BR Compose table and with GTK's "cedilla" input method.
+bool CheckCedillaSequence(
+    const ui::CharacterComposer::ComposeBuffer& compose_sequence,
+    uint32_t* composed_character) {
+  constexpr uint32_t kCombiningAcute = 0x0301;
+  if (compose_sequence.size() != 2 ||
+      compose_sequence[0] !=
+          ui::DomKey::DeadKeyFromCombiningCharacter(kCombiningAcute) ||
+      !compose_sequence[1].IsCharacter()) {
+    return false;
+  }
+  switch (compose_sequence[1].ToCharacter()) {
+    case 'c':
+      *composed_character = 0x00E7;
+      return true;
+    case 'C':
+      *composed_character = 0x00C7;
+      return true;
+    default:
+      return false;
+  }
+}
+
 // Looks up `key` in `table`, sorted by key, and returns the matching value, if
 // any.
 std::optional<uint16_t> FindInTable(
@@ -124,6 +148,16 @@ void CharacterComposer::Reset() {
   composition_mode_ = KEY_SEQUENCE_MODE;
 }
 
+// static
+bool CharacterComposer::IsHexModeStartKey(const ui::KeyEvent& event) {
+  // Other modifiers like Alt are ignored.  When CapsLock is on, the key is
+  // Ctrl+Shift+u (not U), so it does not start hex mode.
+  return event.key_code() == VKEY_U &&
+         (event.flags() &
+          (EF_SHIFT_DOWN | EF_CONTROL_DOWN | EF_CAPS_LOCK_ON)) ==
+             (EF_SHIFT_DOWN | EF_CONTROL_DOWN);
+}
+
 bool CharacterComposer::FilterKeyPress(const ui::KeyEvent& event) {
   if (event.type() != EventType::kKeyPressed &&
       event.type() != EventType::kKeyReleased) {
@@ -138,11 +172,7 @@ bool CharacterComposer::FilterKeyPress(const ui::KeyEvent& event) {
   preedit_string_.clear();
 
   // When the user presses Ctrl+Shift+U, maybe switch to HEX_MODE.
-  // We don't care about other modifiers like Alt.  When CapsLock is on, we do
-  // nothing because what we receive is Ctrl+Shift+u (not U).
-  if (event.key_code() == VKEY_U &&
-      (event.flags() & (EF_SHIFT_DOWN | EF_CONTROL_DOWN | EF_CAPS_LOCK_ON)) ==
-          (EF_SHIFT_DOWN | EF_CONTROL_DOWN)) {
+  if (IsHexModeStartKey(event)) {
     if (composition_mode_ == KEY_SEQUENCE_MODE && compose_buffer_.empty()) {
       // There is no ongoing composition.  Let's switch to HEX_MODE.
       composition_mode_ = HEX_MODE;
@@ -168,7 +198,9 @@ bool CharacterComposer::FilterKeyPressSequenceMode(const KeyEvent& event) {
 
   // Check compose table.
   uint32_t composed_character_utf32 = 0;
-  if (CheckCharacterComposeTable(compose_buffer_, &composed_character_utf32)) {
+  if ((dead_acute_c_produces_cedilla_ &&
+       CheckCedillaSequence(compose_buffer_, &composed_character_utf32)) ||
+      CheckCharacterComposeTable(compose_buffer_, &composed_character_utf32)) {
     // Key press is recognized as a part of composition.
     if (composed_character_utf32 != 0) {
       // We get a composed character.

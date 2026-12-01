@@ -32,9 +32,10 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_BINDINGS_CORE_V8_V8_BINDING_FOR_CORE_H_
 #define THIRD_PARTY_BLINK_RENDERER_BINDINGS_CORE_V8_V8_BINDING_FOR_CORE_H_
 
+#include <stdint.h>
+
 #include <cmath>
 #include <concepts>
-#include <cstdint>
 #include <limits>
 #include <optional>
 
@@ -499,7 +500,7 @@ CORE_EXPORT LocalFrame* ToLocalFrameIfNotDetached(v8::Local<v8::Context>);
 
 CORE_EXPORT v8::Local<v8::Value> FromJSONString(
     ScriptState* script_state,
-    const String& stringified_json,
+    const StringView& stringified_json,
     std::optional<v8::ScriptOrigin> origin = std::nullopt);
 
 CORE_EXPORT Vector<String> GetOwnPropertyNames(v8::Isolate*,

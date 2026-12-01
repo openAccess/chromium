@@ -89,11 +89,11 @@ TEST_F(InitialWebUIWindowMetricsManagerTest,
   base::HistogramTester tester;
   tester.ExpectUniqueTimeSample(
       "InitialWebUI.NewWindow.AllSources.WithoutExistingWindow.BrowserWindow."
-      "FirstPaint.FromConstructor2",
+      "FirstPaint.FromConstructor3",
       kTestLatency, 0);
   tester.ExpectUniqueTimeSample(
       "InitialWebUI.NewWindow.NewEmptyWindow.WithoutExistingWindow."
-      "BrowserWindow.FirstPaint.FromConstructor2",
+      "BrowserWindow.FirstPaint.FromConstructor3",
       kTestLatency, 0);
 
   manager.SkipStartupForTesting();
@@ -103,12 +103,42 @@ TEST_F(InitialWebUIWindowMetricsManagerTest,
 
   tester.ExpectUniqueTimeSample(
       "InitialWebUI.NewWindow.AllSources.WithoutExistingWindow.BrowserWindow."
-      "FirstPaint.FromConstructor2",
+      "FirstPaint.FromConstructor3",
       kTestLatency, 1);
   tester.ExpectUniqueTimeSample(
       "InitialWebUI.NewWindow.NewEmptyWindow.WithoutExistingWindow."
-      "BrowserWindow.FirstPaint.FromConstructor2",
+      "BrowserWindow.FirstPaint.FromConstructor3",
       kTestLatency, 1);
+  tester.ExpectTotalCount(
+      "InitialWebUI.NewWindow.AllSources.WithoutExistingWindow.BrowserWindow."
+      "FirstPaint.FromTrigger3",
+      0);
+}
+
+TEST_F(InitialWebUIWindowMetricsManagerTest,
+       OnBrowserWindowFirstPresentationForNewWindowWithTrigger) {
+  constexpr base::TimeDelta kTriggerLead = base::Milliseconds(25);
+  const base::TimeTicks start_time = base::TimeTicks::Now() + kTriggerLead;
+  InitialWebUIWindowMetricsManager manager(&browser_window_);
+  manager.SetWindowCreationInfo(waap::NewWindowCreationSource::kNewEmptyWindow,
+                                start_time, start_time - kTriggerLead);
+  manager.SkipStartupForTesting();
+
+  base::HistogramTester tester;
+  manager.OnBrowserWindowFirstPresentation(start_time + kTestLatency);
+
+  tester.ExpectUniqueTimeSample(
+      "InitialWebUI.NewWindow.AllSources.WithoutExistingWindow.BrowserWindow."
+      "FirstPaint.FromConstructor3",
+      kTestLatency, 1);
+  tester.ExpectUniqueTimeSample(
+      "InitialWebUI.NewWindow.AllSources.WithoutExistingWindow.BrowserWindow."
+      "FirstPaint.FromTrigger3",
+      kTestLatency + kTriggerLead, 1);
+  tester.ExpectUniqueTimeSample(
+      "InitialWebUI.NewWindow.NewEmptyWindow.WithoutExistingWindow."
+      "BrowserWindow.FirstPaint.FromTrigger3",
+      kTestLatency + kTriggerLead, 1);
 }
 
 TEST_F(InitialWebUIWindowMetricsManagerTest, RecordsFirstPaintGapDelta) {
@@ -127,7 +157,7 @@ TEST_F(InitialWebUIWindowMetricsManagerTest, RecordsFirstPaintGapDelta) {
   // Still no metric because WebUI hasn't painted.
   tester.ExpectTotalCount(
       "InitialWebUI.NewWindow.AllSources.BrowserWindowToReloadButton."
-      "FirstPaintGap2",
+      "FirstPaintGap3",
       0);
 
   // Simulate paint of WebUI reload button.
@@ -138,11 +168,11 @@ TEST_F(InitialWebUIWindowMetricsManagerTest, RecordsFirstPaintGapDelta) {
   // Now the gap metric should be emitted with the correct delta
   tester.ExpectUniqueTimeSample(
       "InitialWebUI.NewWindow.AllSources.WithoutExistingWindow."
-      "BrowserWindowToReloadButton.FirstPaintGap2",
+      "BrowserWindowToReloadButton.FirstPaintGap3",
       webui_delay, 1);
   tester.ExpectUniqueTimeSample(
       "InitialWebUI.NewWindow.NewEmptyWindow.WithoutExistingWindow."
-      "BrowserWindowToReloadButton.FirstPaintGap2",
+      "BrowserWindowToReloadButton.FirstPaintGap3",
       webui_delay, 1);
 }
 
@@ -163,7 +193,7 @@ TEST_F(InitialWebUIWindowMetricsManagerTest, RecordsShowRequestedToFirstPaint) {
   // Still no metric because first presentation hasn't happened.
   tester.ExpectTotalCount(
       "InitialWebUI.NewWindow.AllSources.WithoutExistingWindow.BrowserWindow."
-      "ShowRequestedToFirstPaint2",
+      "ShowRequestedToFirstPaint3",
       0);
 
   // Simulate presenting native window.
@@ -177,12 +207,12 @@ TEST_F(InitialWebUIWindowMetricsManagerTest, RecordsShowRequestedToFirstPaint) {
 
   tester.ExpectUniqueTimeSample(
       "InitialWebUI.NewWindow.AllSources.WithoutExistingWindow.BrowserWindow."
-      "ShowRequestedToFirstPaint2",
+      "ShowRequestedToFirstPaint3",
       expected_delta, 1);
   tester.ExpectUniqueTimeSample(
       "InitialWebUI.NewWindow.NewEmptyWindow.WithoutExistingWindow."
       "BrowserWindow."
-      "ShowRequestedToFirstPaint2",
+      "ShowRequestedToFirstPaint3",
       expected_delta, 1);
 }
 
@@ -216,7 +246,7 @@ TEST_F(InitialWebUIWindowMetricsManagerTest,
 
   tester.ExpectUniqueTimeSample(
       "InitialWebUI.NewWindow.AllSources.WithoutExistingWindow.BrowserWindow."
-      "ShowRequestedToFirstPaint2",
+      "ShowRequestedToFirstPaint3",
       expected_delta, 1);
 }
 
@@ -275,7 +305,7 @@ TEST_F(InitialWebUIWindowMetricsManagerTest,
       "InitialWebUI.Startup.BrowserWindowToReloadButton.FirstPaintGap", 0);
   tester.ExpectUniqueTimeSample(
       "InitialWebUI.NewWindow.AllSources.WithoutExistingWindow."
-      "BrowserWindowToReloadButton.FirstPaintGap2",
+      "BrowserWindowToReloadButton.FirstPaintGap3",
       webui_delay, 1);
 }
 
@@ -312,7 +342,7 @@ TEST_F(InitialWebUIWindowMetricsManagerTest,
       "InitialWebUI.Startup.BrowserWindowToReloadButton.FirstPaintGap", 0);
   tester.ExpectUniqueTimeSample(
       "InitialWebUI.NewWindow.AllSources.WithoutExistingWindow."
-      "BrowserWindowToReloadButton.FirstPaintGap2",
+      "BrowserWindowToReloadButton.FirstPaintGap3",
       webui_delay, 1);
 }
 
@@ -341,11 +371,11 @@ TEST_F(InitialWebUIWindowMetricsManagerTest,
   // Verify metric was recorded with the expected duration value.
   tester.ExpectUniqueTimeSample(
       "InitialWebUI.NewWindow.AllSources.WithoutExistingWindow.BrowserWindow."
-      "ClosedBeforeFirstPaint2",
+      "ClosedBeforeFirstPaint3",
       base::Milliseconds(50), 1);
   tester.ExpectUniqueTimeSample(
       "InitialWebUI.NewWindow.NewEmptyWindow.WithoutExistingWindow."
-      "BrowserWindow.ClosedBeforeFirstPaint2",
+      "BrowserWindow.ClosedBeforeFirstPaint3",
       base::Milliseconds(50), 1);
 }
 
@@ -975,4 +1005,38 @@ TEST_P(InitialWebUIWindowMetricsManagerSurfaceSyncTest,
       base::StrCat({kPaintedAtBrowserFirstPaintHistogram, Suffix()}), false, 1);
   tester.ExpectUniqueSample(
       base::StrCat({kPaintedWithin10SecondsHistogram, Suffix()}), false, 1);
+}
+
+TEST_F(InitialWebUIWindowMetricsManagerTest,
+       TestCreationSourceSkipsNewWindowMetrics) {
+  InitialWebUIWindowMetricsManager::ResetForTesting();
+  const base::TimeTicks start_time = base::TimeTicks::Now();
+  base::HistogramTester tester;
+
+  {
+    InitialWebUIWindowMetricsManager manager(&browser_window_);
+    manager.SetWindowCreationInfo(waap::NewWindowCreationSource::kTest,
+                                  start_time);
+    manager.SkipStartupForTesting();
+
+    manager.OnBrowserWindowShowRequested(start_time + base::Milliseconds(10));
+    manager.OnBrowserWindowFirstPresentation(start_time +
+                                             base::Milliseconds(30));
+    manager.OnReloadButtonFirstPaint(start_time + base::Milliseconds(50),
+                                     /*is_startup=*/false);
+    manager.OnReloadButtonFirstContentfulPaint(
+        start_time + base::Milliseconds(60), /*is_startup=*/false);
+  }
+
+  // Also verify `ClosedBeforeFirstPaint` is skipped when closed unpainted.
+  {
+    InitialWebUIWindowMetricsManager manager(&browser_window_);
+    manager.SetWindowCreationInfo(waap::NewWindowCreationSource::kTest,
+                                  start_time);
+    manager.SkipStartupForTesting();
+    manager.OnBrowserWindowShowRequested(start_time + base::Milliseconds(10));
+  }
+
+  EXPECT_TRUE(
+      tester.GetTotalCountsForPrefix("InitialWebUI.NewWindow.").empty());
 }

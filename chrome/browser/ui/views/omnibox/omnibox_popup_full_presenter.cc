@@ -59,9 +59,30 @@
 #include "ui/views/view_class_properties.h"
 #include "ui/views/view_utils.h"
 
+#if defined(USE_AURA)
+#include "ui/aura/env.h"
+#endif
+
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/ash_element_identifiers.h"
 #endif
+
+namespace {
+
+// Whether a touch is down. Aura activates a window when a touch on it begins,
+// but a button only acts once the touch is released (e.g. a menu button opens
+// its menu on the tap). Activating the popup in between takes activation from
+// the browser window the touch is on, and the tap is lost
+// (crbug.com/586343035).
+bool IsTouchDown() {
+#if defined(USE_AURA)
+  return aura::Env::GetInstance()->is_touch_down();
+#else
+  return false;
+#endif
+}
+
+}  // namespace
 
 OmniboxPopupFullPresenter::OmniboxPopupFullPresenter(
     LocationBar* location_bar,
@@ -81,8 +102,25 @@ OmniboxPopupFullPresenter::~OmniboxPopupFullPresenter() = default;
 
 void OmniboxPopupFullPresenter::Show() {
   const bool was_shown = IsShown();
+  // A modal dialog closes the popup while it's shown. Reopening it once the
+  // dialog closes, whether to refocus the omnibox or to show an unfocused
+  // draft, ends the dialog's interruption. See `OnModalDialogShown()`.
+  if (!was_shown && had_focus_before_modal_dialog_) {
+    ClearModalDialogState();
+  }
   OmniboxPopupPresenterBase::Show();
   if (!was_shown) {
+#if BUILDFLAG(IS_MAC)
+    // The controller may not exist yet when this presenter is created.
+    if (!immersive_mode_observation_.IsObserving()) {
+      BrowserWindowInterface* browser = location_bar()->GetBrowser();
+      if (auto* immersive_controller =
+              browser ? ImmersiveModeController::From(browser) : nullptr) {
+        immersive_mode_observation_.Observe(immersive_controller);
+      }
+    }
+#endif  // BUILDFLAG(IS_MAC)
+
     // Set the request time to now when the popup is first shown. This ensures
     // that latency is measured from the user interaction to show, even if the
     // WebUI was preloaded at startup.
@@ -133,7 +171,8 @@ void OmniboxPopupFullPresenter::Show() {
   if (browser_widget && !event_monitor_) {
     event_monitor_ = views::EventMonitor::CreateWindowMonitor(
         this, browser_widget->GetNativeWindow(),
-        {ui::EventType::kMousePressed, ui::EventType::kTouchPressed});
+        {ui::EventType::kMousePressed, ui::EventType::kTouchPressed,
+         ui::EventType::kTouchReleased, ui::EventType::kTouchCancelled});
   }
 
   if (browser_widget) {
@@ -175,7 +214,7 @@ void OmniboxPopupFullPresenter::Hide() {
   // Keep observing the browser window while waiting to refocus the omnibox
   // after a modal dialog closes, as blurring the omnibox for the dialog hides
   // the popup. See `RestoreFocusAfterModalDialog()`.
-  if (!focus_state_before_modal_dialog_) {
+  if (!had_focus_before_modal_dialog_) {
     browser_widget_observation_.Reset();
   }
   browser_focus_manager_observation_.Reset();
@@ -288,6 +327,14 @@ void OmniboxPopupFullPresenter::RequestFocus() {
         if (views::MenuController::GetActiveInstance()) {
           return;
         }
+        // Don't take activation from the browser window while a touch on it
+        // is down, e.g. a tap on the app menu button that activated the
+        // window and restored focus to the location bar. The menu only opens
+        // on release, so the check above can't catch it. `OnEvent()` requests
+        // focus again once the touch is released.
+        if (!presenter->GetWidget()->IsActive() && IsTouchDown()) {
+          return;
+        }
         // The browser window may have been deactivated while this task was
         // queued (e.g. a bubble opened). Only a request made while a bubble
         // already held activation may take activation from it.
@@ -315,6 +362,16 @@ std::string_view OmniboxPopupFullPresenter::GetPopupMetricPrefix() const {
 
 void OmniboxPopupFullPresenter::DeactivateAndKillFocus() {
   DeactivatePopupAndKillFocus(FocusAfterBlur::kNone);
+}
+
+OmniboxPopupState OmniboxPopupFullPresenter::GetSharedPopupKind() const {
+  // With `kWebUISearchboxWithoutModelController`, `OmniboxPopupUI` builds a
+  // `WebuiOmniboxFullHandler` whose `ChromeOmniboxClient` is permanently bound
+  // to the window that loaded the page (see
+  // `OmniboxPopupUI::DetachFromWindow()`, which CHECKs against it), instead of
+  // the detachable `WebuiOmniboxHandler`.
+  return omnibox::ShouldUseWebUIOmniboxFullHandler() ? OmniboxPopupState::kNone
+                                                     : OmniboxPopupState::kFull;
 }
 
 std::unique_ptr<RoundedOmniboxResultsFrame>
@@ -435,7 +492,7 @@ void OmniboxPopupFullPresenter::OnWidgetActivationChanged(views::Widget* widget,
                        weak_factory_.GetWeakPtr()));
   }
 
-  if (active && focus_state_before_modal_dialog_) {
+  if (active && had_focus_before_modal_dialog_) {
     // The browser window may have been reactivated after a modal dialog
     // closed. Check once activation settles. When it restores focus to the
     // location bar, the omnibox is refocused before this runs.
@@ -589,6 +646,12 @@ void OmniboxPopupFullPresenter::OnWidgetBoundsChanged(
 void OmniboxPopupFullPresenter::OnWidgetVisibilityOnScreenChanged(
     views::Widget* widget,
     bool visible) {
+#if BUILDFLAG(IS_MAC)
+  if (visible && widget == GetBrowserWidget()) {
+    ReshowDeferredPopup();
+    return;
+  }
+#endif  // BUILDFLAG(IS_MAC)
   if (widget != GetWidget() || !visible) {
     return;
   }
@@ -599,6 +662,23 @@ void OmniboxPopupFullPresenter::OnWidgetVisibilityOnScreenChanged(
   SynchronizePopupBounds();
   RequestFocusIfOmniboxFocused();
 }
+
+#if BUILDFLAG(IS_MAC)
+void OmniboxPopupFullPresenter::ReshowDeferredPopup() {
+  if (had_focus_before_modal_dialog_) {
+    return;
+  }
+  if (OmniboxPopupView* popup_view = controller()->edit_model()->popup_view()) {
+    popup_view->ReshowPopup();
+  }
+  // If the popup reopened, `Show()` observes the browser window. Otherwise,
+  // e.g. if the draft is gone, nothing is left to wait for.
+  if (controller()->popup_state_manager()->popup_state() !=
+      OmniboxPopupState::kFull) {
+    browser_widget_observation_.Reset();
+  }
+}
+#endif  // BUILDFLAG(IS_MAC)
 
 void OmniboxPopupFullPresenter::RequestFocusIfOmniboxFocused() {
   // Only refocus if the omnibox is still focused with the popup open. If the
@@ -696,7 +776,7 @@ void OmniboxPopupFullPresenter::BlurForWindowDeactivation() {
     // A draft keeps the popup open while the omnibox isn't focused. If a modal
     // dialog took activation, close the popup too, as below, and reopen it once
     // the dialog closes. See `RestoreFocusAfterModalDialog()`.
-    if (focus_state_before_modal_dialog_) {
+    if (had_focus_before_modal_dialog_) {
       controller()->popup_state_manager()->SetPopupState(
           OmniboxPopupState::kNone);
     }
@@ -711,7 +791,7 @@ void OmniboxPopupFullPresenter::BlurForWindowDeactivation() {
   // popup is a separate window, which the dialog's sheet doesn't block. The
   // draft stays in the edit model, and refocusing the omnibox once the dialog
   // closes reopens the popup with it.
-  if (focus_state_before_modal_dialog_ &&
+  if (had_focus_before_modal_dialog_ &&
       controller()->popup_state_manager()->popup_state() ==
           OmniboxPopupState::kFull) {
     controller()->popup_state_manager()->SetPopupState(
@@ -735,7 +815,7 @@ void OmniboxPopupFullPresenter::BlurForWindowDeactivation() {
   // before telling its listener whether a file was selected. Selecting a file
   // opens AI Mode, so don't restore anything then, and let
   // `OnFileDialogClosed()` decide whether to refocus the omnibox.
-  if (focus_state_before_modal_dialog_) {
+  if (had_focus_before_modal_dialog_) {
     focus_manager->SetStoredFocusView(
         file_dialog_open_ ? nullptr
                           : delegate().GetLocationBarFocusRestoreView());
@@ -791,6 +871,31 @@ void OmniboxPopupFullPresenter::AppMenuClosed() {
   }
 }
 
+#if BUILDFLAG(IS_MAC)
+void OmniboxPopupFullPresenter::OnImmersiveRevealEnded() {
+  if (IsImmersiveToolbarHidden() && !controller()->edit_model()->has_focus() &&
+      controller()->popup_state_manager()->popup_state() ==
+          OmniboxPopupState::kFull) {
+    controller()->popup_state_manager()->SetPopupState(
+        OmniboxPopupState::kNone);
+  }
+}
+
+void OmniboxPopupFullPresenter::OnImmersiveModeControllerDestroyed() {
+  immersive_mode_observation_.Reset();
+}
+
+bool OmniboxPopupFullPresenter::IsImmersiveToolbarHidden() const {
+  if (!immersive_mode_observation_.IsObserving()) {
+    return false;
+  }
+  const ImmersiveModeController* immersive_controller =
+      immersive_mode_observation_.GetSource();
+  return immersive_controller->IsEnabled() &&
+         !immersive_controller->IsRevealed();
+}
+#endif  // BUILDFLAG(IS_MAC)
+
 void OmniboxPopupFullPresenter::OnFileDialogOpened() {
   file_dialog_open_ = true;
   OnModalDialogShown();
@@ -804,42 +909,24 @@ void OmniboxPopupFullPresenter::OnFileDialogClosed(bool file_selected) {
   }
   // Selecting files opens AI Mode with them once they're read. Don't refocus
   // the omnibox in the meantime, as that would reopen this popup first.
-  ClearFocusStateBeforeModalDialog();
+  ClearModalDialogState();
 }
 
 void OmniboxPopupFullPresenter::OnModalDialogShown() {
   // Leave any state recorded for this dialog alone: it may be reported more
   // than once (see `OnWidgetWindowModalVisibilityChanged()`), after it closed
   // the popup.
-  if (focus_state_before_modal_dialog_ || !IsShown() ||
+  if (had_focus_before_modal_dialog_ || !IsShown() ||
       controller()->popup_state_manager()->popup_state() !=
           OmniboxPopupState::kFull) {
     return;
   }
-  // A draft keeps the popup open while the omnibox isn't focused.
-  if (!controller()->edit_model()->has_focus()) {
-    focus_state_before_modal_dialog_.emplace();
-    BlurIfBrowserOrPopupInactiveSoon();
-    return;
-  }
-  auto* content = GetWebUIContent();
-  auto* popup_handler = content ? content->popup_handler() : nullptr;
-  if (!popup_handler) {
-    return;
-  }
   // The dialog blurs the omnibox when it takes activation, like any other
-  // window (see `BlurForWindowDeactivation()`). The WebUI input may already
-  // have lost DOM focus, e.g. to the "+" button, but keeps reporting the last
-  // selection the input had. Clicking or arrowing in an elided URL unelides it
-  // without starting an edit, and the selection is then in the full URL.
-  const bool show_full_url =
-      !controller()->edit_model()->user_input_in_progress() &&
-      popup_handler->show_full_url();
-  focus_state_before_modal_dialog_ = FocusStateBeforeModalDialog{
-      .had_focus = true,
-      .text = GetOmniboxText(show_full_url),
-      .selection = popup_handler->latest_selection(),
-      .show_full_url = show_full_url};
+  // window (see `BlurForWindowDeactivation()`). Blurring saves the omnibox's
+  // selection in the popup view, which restores it when the omnibox is
+  // refocused once the dialog closes. A draft keeps the popup open while the
+  // omnibox isn't focused; it's reopened, still unfocused, instead.
+  had_focus_before_modal_dialog_ = controller()->edit_model()->has_focus();
   BlurIfBrowserOrPopupInactiveSoon();
 }
 
@@ -858,12 +945,12 @@ void OmniboxPopupFullPresenter::BlurIfBrowserOrPopupInactiveSoon() {
 
 void OmniboxPopupFullPresenter::OnModalDialogClosed() {
   // Wait for `OnFileDialogClosed()` to tell whether a file was selected.
-  if (!focus_state_before_modal_dialog_ || file_dialog_open_) {
+  if (!had_focus_before_modal_dialog_ || file_dialog_open_) {
     return;
   }
   // The dialog didn't blur the omnibox, or it has already been refocused.
   if (controller()->edit_model()->has_focus()) {
-    ClearFocusStateBeforeModalDialog();
+    ClearModalDialogState();
     return;
   }
   // Some platforms reactivate the browser window before notifying that the
@@ -875,30 +962,11 @@ void OmniboxPopupFullPresenter::OnModalDialogClosed() {
                      weak_factory_.GetWeakPtr()));
 }
 
-std::optional<OmniboxPopupFullPresenter::FocusStateToRestore>
-OmniboxPopupFullPresenter::TakeFocusStateToRestoreAfterModalDialog() {
-  // Only a refocus restores the selection. Refocusing an already focused
-  // omnibox, e.g. while the dialog is opening, leaves it to be restored later.
-  if (!focus_state_before_modal_dialog_ ||
-      controller()->edit_model()->has_focus()) {
-    return std::nullopt;
-  }
-  const FocusStateBeforeModalDialog state = *focus_state_before_modal_dialog_;
-  ClearFocusStateBeforeModalDialog();
-  if (!state.had_focus || state.text != GetOmniboxText(state.show_full_url) ||
-      state.selection.GetMax() > state.text.length()) {
-    return std::nullopt;
-  }
-  return FocusStateToRestore{.text = state.text,
-                             .selection = state.selection,
-                             .show_full_url = state.show_full_url};
-}
-
 void OmniboxPopupFullPresenter::OnTabChanged() {
-  if (!focus_state_before_modal_dialog_) {
+  if (!had_focus_before_modal_dialog_) {
     return;
   }
-  ClearFocusStateBeforeModalDialog();
+  ClearModalDialogState();
   // Unless the new tab's omnibox is focused, don't restore the location bar
   // when the window is reactivated either. See `BlurForWindowDeactivation()`.
   if (controller()->edit_model()->has_focus()) {
@@ -912,18 +980,33 @@ void OmniboxPopupFullPresenter::OnTabChanged() {
   }
 }
 
+bool OmniboxPopupFullPresenter::DeferReshowPopup() {
+#if BUILDFLAG(IS_MAC)
+  views::Widget* browser_widget = GetBrowserWidget();
+  if (browser_widget && !browser_widget->IsVisibleOnScreen()) {
+    // `Hide()` stops observing the browser window when the popup closes,
+    // unless a modal dialog is pending.
+    if (!browser_widget_observation_.IsObserving()) {
+      browser_widget_observation_.Observe(browser_widget);
+    }
+    return true;
+  }
+#endif  // BUILDFLAG(IS_MAC)
+  return false;
+}
+
 void OmniboxPopupFullPresenter::RestoreFocusAfterModalDialog() {
   // While the omnibox is focused, the dialog hasn't blurred it yet, or it has
   // already been refocused. While a file dialog from the "+" menu is open, wait
   // for `OnFileDialogClosed()`, which runs this again if no file was selected.
-  if (!focus_state_before_modal_dialog_ ||
+  if (!had_focus_before_modal_dialog_ ||
       controller()->edit_model()->has_focus() || file_dialog_open_) {
     return;
   }
   // Something else opened a popup since, such as AI Mode.
   if (controller()->popup_state_manager()->popup_state() !=
       OmniboxPopupState::kNone) {
-    ClearFocusStateBeforeModalDialog();
+    ClearModalDialogState();
     return;
   }
   if (!location_bar() || !IsBrowserOrPopupActive() ||
@@ -932,16 +1015,16 @@ void OmniboxPopupFullPresenter::RestoreFocusAfterModalDialog() {
   }
   // The omnibox wasn't focused, but a draft kept the popup open. Reopen it,
   // still unfocused.
-  if (!focus_state_before_modal_dialog_->had_focus) {
-    ClearFocusStateBeforeModalDialog();
+  if (!*had_focus_before_modal_dialog_) {
+    ClearModalDialogState();
     if (auto* popup_view = location_bar()->GetOmniboxPopupView()) {
       popup_view->ReshowPopup();
     }
     return;
   }
   // Focus the location bar, as `FocusManager` does when it restores focus on
-  // window reactivation. This hands focus to the popup, which takes the
-  // selection to restore.
+  // window reactivation. This hands focus to the popup, which restores the
+  // selection it saved when the dialog blurred the omnibox.
   if (auto* focus_manager = GetBrowserFocusManager()) {
     if (auto* restore_view = delegate().GetLocationBarFocusRestoreView()) {
       focus_manager->SetFocusedView(restore_view);
@@ -949,35 +1032,21 @@ void OmniboxPopupFullPresenter::RestoreFocusAfterModalDialog() {
   }
   // Refocus the popup directly if focusing the location bar didn't, e.g. if it
   // already had Views focus.
-  if (focus_state_before_modal_dialog_) {
+  if (had_focus_before_modal_dialog_) {
     if (auto* popup_view = location_bar()->GetOmniboxPopupView()) {
       popup_view->OnFocus(/*query_zps=*/false, /*select_all=*/false,
                           /*show_full_url=*/false);
     }
   }
-  ClearFocusStateBeforeModalDialog();
+  ClearModalDialogState();
 }
 
-void OmniboxPopupFullPresenter::ClearFocusStateBeforeModalDialog() {
-  focus_state_before_modal_dialog_.reset();
+void OmniboxPopupFullPresenter::ClearModalDialogState() {
+  had_focus_before_modal_dialog_.reset();
   // Stop observing the browser window if `Hide()` kept observing it.
   if (!IsShown()) {
     browser_widget_observation_.Reset();
   }
-}
-
-std::u16string OmniboxPopupFullPresenter::GetOmniboxText(bool show_full_url) {
-  OmniboxEditModel* edit_model = controller()->edit_model();
-  if (edit_model->user_input_in_progress()) {
-    return edit_model->user_text();
-  }
-  if (show_full_url) {
-    if (std::u16string full_url = controller()->client()->GetFormattedFullURL();
-        !full_url.empty()) {
-      return full_url;
-    }
-  }
-  return edit_model->GetPermanentDisplayText();
 }
 
 void OmniboxPopupFullPresenter::FocusPopupContent() {
@@ -1084,6 +1153,16 @@ void OmniboxPopupFullPresenter::DeactivatePopupAndKillFocus(
           controller()->client()->FocusWebContents();
         }
       });
+
+#if BUILDFLAG(IS_MAC)
+  // The toolbar may have hidden before the blur finished.
+  if (IsImmersiveToolbarHidden() &&
+      controller()->popup_state_manager()->popup_state() ==
+          OmniboxPopupState::kFull) {
+    controller()->popup_state_manager()->SetPopupState(
+        OmniboxPopupState::kNone);
+  }
+#endif  // BUILDFLAG(IS_MAC)
 }
 
 void OmniboxPopupFullPresenter::OnWidgetPresentedChanged(bool presented) {
@@ -1098,6 +1177,10 @@ OmniboxPopupFullPresenter::CreateWebUIContent(
   return std::make_unique<OmniboxFullPopupWebUIContent>(
       /*content_delegate=*/this, /*sizer=*/this, /*config=*/config(),
       location_bar(), controller(), std::move(contents));
+}
+
+bool OmniboxPopupFullPresenter::NeedsWebUIContentBeforeShow() const {
+  return true;
 }
 
 void OmniboxPopupFullPresenter::OnWebUIContentsAdopted() {
@@ -1152,6 +1235,22 @@ void OmniboxPopupFullPresenter::NotifyPopupHandlerReadyIfBound() {
 }
 
 void OmniboxPopupFullPresenter::OnEvent(const ui::Event& event) {
+  if (event.type() == ui::EventType::kTouchReleased ||
+      event.type() == ui::EventType::kTouchCancelled) {
+    // `RequestFocus()` doesn't activate the popup while a touch on the browser
+    // window is down. Once the last touch is released, hand focus back to the
+    // popup if the omnibox is still focused. The request is deferred, so a tap
+    // that opens a menu (e.g. the app menu) is dispatched first, and the
+    // request then leaves the menu alone.
+    if (!IsTouchDown() && IsShown() && GetWidget() &&
+        !GetWidget()->IsActive() &&
+        controller()->popup_state_manager()->popup_state() ==
+            OmniboxPopupState::kFull &&
+        controller()->edit_model()->has_focus()) {
+      RequestFocus();
+    }
+    return;
+  }
   if (event.type() != ui::EventType::kMousePressed &&
       event.type() != ui::EventType::kTouchPressed) {
     return;
@@ -1273,15 +1372,6 @@ OmniboxFullPopupWebUIContent* OmniboxPopupFullPresenter::GetWebUIContent() {
       OmniboxPopupPresenterBase::GetWebUIContent());
 }
 
-bool OmniboxPopupFullPresenter::IsBrowserOrPopupActive() {
-  views::Widget* browser_widget = GetBrowserWidget();
-  if (!browser_widget) {
-    return false;
-  }
-  return browser_widget->IsActive() ||
-         (GetWidget() && GetWidget()->IsActive());
-}
-
 bool OmniboxPopupFullPresenter::CanTakeFocus() {
   if (IsBrowserOrPopupActive()) {
     return true;
@@ -1296,11 +1386,6 @@ bool OmniboxPopupFullPresenter::CanTakeFocus() {
 #else
   return false;
 #endif  // BUILDFLAG(IS_MAC)
-}
-
-views::Widget* OmniboxPopupFullPresenter::GetBrowserWidget() {
-  views::Widget* widget = delegate().GetLocationBarWidget();
-  return widget ? widget->GetTopLevelWidget() : nullptr;
 }
 
 views::FocusManager* OmniboxPopupFullPresenter::GetBrowserFocusManager() {

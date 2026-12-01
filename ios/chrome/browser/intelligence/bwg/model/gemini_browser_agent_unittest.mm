@@ -35,6 +35,7 @@
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_controller.h"
 #import "ios/chrome/browser/intelligence/bwg/coordinator/gemini_container_mediator.h"
 #import "ios/chrome/browser/intelligence/bwg/metrics/gemini_metrics.h"
+#import "ios/chrome/browser/intelligence/bwg/model/gemini_capabilities_manager_factory.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_configuration.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_page_context.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_session_handler.h"
@@ -63,6 +64,7 @@
 #import "ios/chrome/browser/shared/public/commands/snackbar_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/public/snackbar/snackbar_message.h"
+#import "ios/chrome/browser/signin/model/authentication_service_factory.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
 #import "ios/chrome/browser/signin/model/identity_test_environment_browser_state_adaptor.h"
@@ -104,11 +106,6 @@ NSString* const kAutoSubmitPrompt = @"Explain this page";
 
 // UMA histogram key for Gemini Live dormant reasons.
 constexpr char kLiveDormantReasonHistogram[] = "IOS.Gemini.Live.DormantReason";
-
-std::unique_ptr<KeyedService> BuildFeatureEngagementMockTracker(
-    ProfileIOS* profile) {
-  return std::make_unique<feature_engagement::test::MockTracker>();
-}
 
 // Test web state that allows intercepting TakeSnapshot calls.
 class TestWebState : public web::FakeWebState {
@@ -164,11 +161,12 @@ class GeminiBrowserAgentTest : public PlatformTest {
         OptimizationGuideServiceFactory::GetDefaultFactory());
     profile_builder.AddTestingFactory(
         feature_engagement::TrackerFactory::GetInstance(),
-        base::BindRepeating(&BuildFeatureEngagementMockTracker));
+        base::BindOnce(
+            &std::make_unique<feature_engagement::test::MockTracker>));
     profile_builder.AddTestingFactory(
         IdentityManagerFactory::GetInstance(),
-        base::BindRepeating(IdentityTestEnvironmentBrowserStateAdaptor::
-                                BuildIdentityManagerForTests));
+        base::BindOnce(&IdentityTestEnvironmentBrowserStateAdaptor::
+                           BuildIdentityManagerForTests));
     personal_profile_ =
         profile_manager_.AddProfileWithBuilder(std::move(profile_builder));
 
@@ -183,7 +181,14 @@ class GeminiBrowserAgentTest : public PlatformTest {
     browser_ = std::make_unique<TestBrowser>(personal_profile_, scene_state_);
     InitFullscreenCoordinatorIfNeeded();
     PersistTabContextBrowserAgent::CreateForBrowser(browser_.get());
-    GeminiBrowserAgent::CreateForBrowser(browser_.get());
+    GeminiBrowserAgent::CreateForBrowser(
+        browser_.get(),
+        IdentityManagerFactory::GetForProfile(personal_profile_.get()),
+        AuthenticationServiceFactory::GetForProfile(personal_profile_.get()),
+        feature_engagement::TrackerFactory::GetForProfile(
+            personal_profile_.get()),
+        GeminiCapabilitiesManagerFactory::GetForProfile(
+            personal_profile_.get()));
     gemini_browser_agent_ = GeminiBrowserAgent::FromBrowser(browser_.get());
 
     optimization_guide_service_ =
@@ -548,7 +553,13 @@ TEST_F(GeminiBrowserAgentTest, TestActiveWebStateChanged) {
   if (IsFullscreenRefactoringEnabled()) {
     FullscreenBrowserAgent::CreateForBrowser(scoped_browser.get());
   }
-  GeminiBrowserAgent::CreateForBrowser(scoped_browser.get());
+  GeminiBrowserAgent::CreateForBrowser(
+      scoped_browser.get(),
+      IdentityManagerFactory::GetForProfile(personal_profile_.get()),
+      AuthenticationServiceFactory::GetForProfile(personal_profile_.get()),
+      feature_engagement::TrackerFactory::GetForProfile(
+          personal_profile_.get()),
+      GeminiCapabilitiesManagerFactory::GetForProfile(personal_profile_.get()));
   GeminiBrowserAgent* agent =
       GeminiBrowserAgent::FromBrowser(scoped_browser.get());
 
@@ -1183,7 +1194,7 @@ TEST_F(GeminiBrowserAgentTest,
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitWithFeatures(
       {kAssistantContainer, kIOSGeminiBottomSheetMigration, kGeminiLive,
-       kGeminiLiveDormantReasons},
+       kEnableGeminiLiveInBottomSheet, kGeminiLiveDormantReasons},
       {});
   base::HistogramTester histogram_tester;
 
@@ -2047,4 +2058,41 @@ TEST_F(GeminiBrowserAgentTest,
       ios::provider::GeminiViewState::kExpanded);
   EXPECT_OCMOCK_VERIFY(mediator);
   [mediator stopMocking];
+}
+
+// Tests that `SetLastShownViewState` only records view state transition user
+// actions when transitioning between `kExpanded` and `kCollapsed`, and that
+// `DismissFloaty` resets the last shown view state to `kUnknown`.
+TEST_F(GeminiBrowserAgentTest, TestSetLastShownViewStateMetrics) {
+  base::UserActionTester user_action_tester;
+
+  // Initial transition from `kUnknown` to `kExpanded` should not record
+  // `MobileGeminiFloatyCollapsedToExpanded`.
+  gemini_browser_agent_->SetLastShownViewState(
+      ios::provider::GeminiViewState::kExpanded);
+  EXPECT_EQ(0, user_action_tester.GetActionCount(
+                   "MobileGeminiFloatyCollapsedToExpanded"));
+  EXPECT_EQ(0, user_action_tester.GetActionCount(
+                   "MobileGeminiFloatyExpandedToCollapsed"));
+
+  // Transitioning from `kExpanded` to `kCollapsed` records the collapse action.
+  gemini_browser_agent_->SetLastShownViewState(
+      ios::provider::GeminiViewState::kCollapsed);
+  EXPECT_EQ(1, user_action_tester.GetActionCount(
+                   "MobileGeminiFloatyExpandedToCollapsed"));
+
+  // Transitioning from `kCollapsed` to `kExpanded` records the expand action.
+  gemini_browser_agent_->SetLastShownViewState(
+      ios::provider::GeminiViewState::kExpanded);
+  EXPECT_EQ(1, user_action_tester.GetActionCount(
+                   "MobileGeminiFloatyCollapsedToExpanded"));
+
+  // Dismissing the floaty resets `last_shown_view_state_` to `kUnknown`, so a
+  // subsequent initial `kCollapsed` state does not record a false collapse.
+  SetIsFloatyInvoked(true);
+  gemini_browser_agent_->DismissFloaty();
+  gemini_browser_agent_->SetLastShownViewState(
+      ios::provider::GeminiViewState::kCollapsed);
+  EXPECT_EQ(1, user_action_tester.GetActionCount(
+                   "MobileGeminiFloatyExpandedToCollapsed"));
 }

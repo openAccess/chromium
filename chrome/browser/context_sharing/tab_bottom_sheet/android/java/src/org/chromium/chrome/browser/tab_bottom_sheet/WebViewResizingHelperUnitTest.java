@@ -51,6 +51,7 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowChoreographer;
 import org.robolectric.shadows.ShadowLooper;
 
 import org.chromium.base.ActivityState;
@@ -365,6 +366,7 @@ public class WebViewResizingHelperUnitTest {
     public void testUpdateBounds_EarlyReturn() {
         mHelper.setThinWebView(mMockThinWebView, mMockWebContents);
         FrameLayout container = (FrameLayout) mHelper.getResizingContainer();
+        layoutResizingContainer(100, 200);
 
         clearInvocations(mMockWebContents);
         clearInvocations(mMockThinWebView);
@@ -816,14 +818,77 @@ public class WebViewResizingHelperUnitTest {
         container.layout(0, 0, 100, 200);
 
         ResizeLock lock = mHelper.requestResize();
+        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS);
+        View placeholder = mHelper.getPlaceholderCoordinator().getView();
+        assertEquals(View.VISIBLE, placeholder.getVisibility());
         clearInvocations(mMockThinWebView);
 
         // Size did not change; unlocking should trigger onNextFrameAfterResize directly
-        // without registering a runOnNextFrame callback.
+        // without registering a runOnNextFrame callback or applying a fade-in delay.
+        ShadowChoreographer.setPaused(true);
+        try {
+            lock.unlock();
+
+            verify(mMockThinWebView, never()).runOnNextFrame(any());
+            assertEquals(View.VISIBLE, mView.getVisibility());
+            assertEquals(0.0f, mView.getAlpha(), 0.01f);
+
+            // Advance one frame to commit the animator's start time, then 200ms (> 150ms duration).
+            ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS);
+            ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS);
+            assertEquals(View.VISIBLE, mView.getVisibility());
+            assertEquals(1.0f, mView.getAlpha(), 0.01f);
+            assertEquals(View.INVISIBLE, placeholder.getVisibility());
+        } finally {
+            ShadowChoreographer.setPaused(false);
+        }
+    }
+
+    @Test
+    public void testDisableResizingMode_SizeChanged_DelaysFadeInAfterNextFrame() {
+        mHelper.setThinWebView(mMockThinWebView, mMockWebContents);
+        mView.layout(0, 0, 100, 200);
+        FrameLayout container = (FrameLayout) mHelper.getResizingContainer();
+
+        doAnswer(invocation -> null).when(mMockThinWebView).runOnNextFrame(any());
+
+        ResizeLock lock = mHelper.requestResize();
+        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS);
+        View placeholder = mHelper.getPlaceholderCoordinator().getView();
+        assertEquals(View.VISIBLE, placeholder.getVisibility());
+
+        container.measure(
+                View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(200, View.MeasureSpec.EXACTLY));
+        container.layout(0, 0, 100, 200);
+
+        ArgumentCaptor<Runnable> frameCallbackCaptor = ArgumentCaptor.forClass(Runnable.class);
         lock.unlock();
 
-        verify(mMockThinWebView, never()).runOnNextFrame(any());
-        assertEquals(View.VISIBLE, mView.getVisibility());
+        verify(mMockThinWebView).runOnNextFrame(frameCallbackCaptor.capture());
+        assertEquals(0.0f, mView.getAlpha(), 0.01f);
+        assertEquals(View.VISIBLE, placeholder.getVisibility());
+
+        ShadowChoreographer.setPaused(true);
+        try {
+            frameCallbackCaptor.getValue().run();
+
+            // Fade-in has a 250ms start delay when size changed, so it has not started at 216ms.
+            ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS);
+            ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS);
+            assertEquals(0.0f, mView.getAlpha(), 0.01f);
+            assertEquals(View.VISIBLE, placeholder.getVisibility());
+
+            // Advance past the 250ms start delay (to 266ms) to start, then 200ms (> 150ms
+            // duration).
+            ShadowLooper.idleMainLooper(50, TimeUnit.MILLISECONDS);
+            ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS);
+            assertEquals(View.VISIBLE, mView.getVisibility());
+            assertEquals(1.0f, mView.getAlpha(), 0.01f);
+            assertEquals(View.INVISIBLE, placeholder.getVisibility());
+        } finally {
+            ShadowChoreographer.setPaused(false);
+        }
     }
 
     @Test
@@ -907,6 +972,7 @@ public class WebViewResizingHelperUnitTest {
 
         when(mMockWebContents.getWidth()).thenReturn(ViewUtils.pxToDp(mContext, 100));
         when(mMockWebContents.getHeight()).thenReturn(ViewUtils.pxToDp(mContext, 200));
+        layoutResizingContainer(100, 200);
 
         clearInvocations(mMockThinWebView);
 
@@ -1620,6 +1686,8 @@ public class WebViewResizingHelperUnitTest {
      * @return A focusable view outside the side panel.
      */
     private View createSidePanelHelperWithKeyboard(int webContentsHeightPx) {
+        // The ThinWebView view is sized to the decor view, and zero-sized views cannot take focus.
+        mMockDecorView.layout(0, 0, 300, 1000);
         mHelper =
                 new WebViewResizingHelper(
                         mContainerView,
@@ -3311,5 +3379,89 @@ public class WebViewResizingHelperUnitTest {
         // Reconciliation after lock.unlock()
         lock.unlock();
         verify(mMockThinWebView).resizeWebContents(500, 800);
+    }
+
+    @Test
+    @EnableFeatures({
+        ChromeFeatureList.TAB_BOTTOM_SHEET,
+        ChromeFeatureList.TAB_BOTTOM_SHEET_EDGE_TO_EDGE,
+        ChromeFeatureList.GLIC_NO_WEBVIEW
+    })
+    public void testReset_ClearsWebContents_DoesNotResizeDetachedWebContents() {
+        mHelper.setThinWebView(mMockThinWebView, mMockWebContents);
+        layoutResizingContainer(1080, 532);
+
+        clearInvocations(mMockThinWebView, mMockWebContents);
+        when(mMockBottomSheetController.getEdgeToEdgeBottomInset()).thenReturn(48);
+        mHelper.reset();
+
+        layoutResizingContainer(1080, 789);
+
+        verify(mMockThinWebView, never()).resizeWebContents(anyInt(), anyInt());
+        verify(mMockWebContents, never()).setSize(anyInt(), anyInt());
+        verify(mMockWebContents, never()).setDisplayCutoutSafeArea(any());
+    }
+
+    @Test
+    public void testSetThinWebView_ForcesInitialResize_WhenWebContentsSizeMatches() {
+        layoutResizingContainer(100, 200);
+        when(mMockWebContents.getWidth()).thenReturn(ViewUtils.pxToDp(mContext, 100));
+        when(mMockWebContents.getHeight()).thenReturn(ViewUtils.pxToDp(mContext, 200));
+
+        mHelper.setThinWebView(mMockThinWebView, mMockWebContents);
+
+        verify(mMockThinWebView, times(1)).resizeWebContents(100, 200);
+
+        clearInvocations(mMockThinWebView);
+        layoutResizingContainer(101, 201);
+        verify(mMockThinWebView, never()).resizeWebContents(anyInt(), anyInt());
+    }
+
+    @Test
+    public void testSetThinWebView_DeferredLayout_ForcesInitialResize_WhenWebContentsSizeMatches() {
+        when(mMockWebContents.getWidth()).thenReturn(ViewUtils.pxToDp(mContext, 100));
+        when(mMockWebContents.getHeight()).thenReturn(ViewUtils.pxToDp(mContext, 200));
+
+        // Container is 0x0 during setThinWebView(), so initial resize is deferred.
+        mHelper.setThinWebView(mMockThinWebView, mMockWebContents);
+        verify(mMockThinWebView, never()).resizeWebContents(anyInt(), anyInt());
+
+        layoutResizingContainer(100, 200);
+        verify(mMockThinWebView, times(1)).resizeWebContents(100, 200);
+
+        clearInvocations(mMockThinWebView);
+        layoutResizingContainer(101, 201);
+        verify(mMockThinWebView, never()).resizeWebContents(anyInt(), anyInt());
+    }
+
+    @Test
+    public void testSetThinWebView_SplitScreenCollapseAndReattach_ForcesResize() {
+        when(mMockWebContents.getWidth()).thenReturn(ViewUtils.pxToDp(mContext, 1080));
+        when(mMockWebContents.getHeight()).thenReturn(ViewUtils.pxToDp(mContext, 532));
+
+        mHelper.setThinWebView(mMockThinWebView, mMockWebContents);
+        layoutResizingContainer(1080, 532);
+        verify(mMockThinWebView).resizeWebContents(1080, 532);
+
+        // Collapse to PEEK destroys the ThinWebView and resets the helper.
+        mHelper.reset();
+        clearInvocations(mMockWebContents);
+
+        // While detached (e.g., split-screen IME dismissal), container expands to 789px without
+        // mutating the detached WebContents.
+        layoutResizingContainer(1080, 789);
+        verify(mMockWebContents, never()).setSize(anyInt(), anyInt());
+
+        // Re-expanding attaches a new ThinWebView; even if WebContents already reports 789px,
+        // resizeWebContents() must still be called to sync the new physical backing size.
+        ThinWebView newThinWebView = mock(ThinWebView.class);
+        View newView = new View(mContext);
+        when(newThinWebView.getView()).thenReturn(newView);
+        when(mMockWebContents.getHeight()).thenReturn(ViewUtils.pxToDp(mContext, 789));
+
+        mHelper.setThinWebView(newThinWebView, mMockWebContents);
+
+        verify(newThinWebView).resizeWebContents(1080, 789);
+        verify(mMockWebContents, never()).setSize(anyInt(), anyInt());
     }
 }

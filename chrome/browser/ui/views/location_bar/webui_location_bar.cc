@@ -88,6 +88,7 @@
 #include "ui/views/button_drag_utils.h"
 #include "ui/views/controls/menu/menu_controller.h"
 #include "ui/views/focus/focus_manager.h"
+#include "ui/views/view.h"
 #include "ui/views/widget/widget.h"
 
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
@@ -127,8 +128,9 @@ WebUILocationBar::WebUILocationBar(BrowserWindowInterface* browser,
       delegate_(delegate),
       content_setting_image_control_(this),
       page_action_control_(
-          browser ? BrowserActions::From(browser)->root_action_item()
-                  : nullptr),
+          browser && BrowserActions::From(browser)
+              ? BrowserActions::From(browser)->root_action_item()
+              : nullptr),
       using_full_popup_(omnibox::internal::IsWebUIOmniboxFullPopupEnabled()) {
   permission_dashboard_ = std::make_unique<WebUIPermissionDashboard>(this);
   permission_dashboard_controller_ =
@@ -170,7 +172,6 @@ void WebUILocationBar::Init(WebUIToolbarControlDelegate* delegate) {
         /*omnibox_view=*/omnibox_view_.get(),
         /*controller=*/omnibox_controller_.get(), /*location_bar=*/this,
         std::move(presenter));
-    popup_view->set_presenter(omnibox_popup_presenter_);
     omnibox_popup_view_ = std::move(popup_view);
   } else {
     auto presenter = std::make_unique<OmniboxPopupPresenter>(
@@ -180,7 +181,6 @@ void WebUILocationBar::Init(WebUIToolbarControlDelegate* delegate) {
     auto popup_view = std::make_unique<OmniboxPopupViewWebUI>(
         /*omnibox_view=*/omnibox_view_.get(), omnibox_controller_.get(),
         /*location_bar=*/this, std::move(presenter));
-    popup_view->set_presenter(omnibox_popup_presenter_);
     omnibox_popup_view_ = std::move(popup_view);
   }
 
@@ -336,6 +336,47 @@ WebUILocationBar::OnOmniboxAction(
   UpdateLocationBarFlagsState();
   UpdateSelectedKeywordState();
   return result;
+}
+
+void WebUILocationBar::SetDomFocusWithin(bool focused) {
+  dom_focus_within_ = focused;
+  UpdateFocusWithin();
+}
+
+void WebUILocationBar::RestoreFocusWithinIfDomFocused() {
+  // Full-popup mode derives `IsFocusWithin()` from the omnibox edit model and
+  // handles reactivation in `OnToolbarFocused()`. Also skip while a Views menu
+  // is active (matching `OnToolbarFocused()`).
+  if (using_full_popup_ || views::MenuController::GetActiveInstance() ||
+      !dom_focus_within_) {
+    return;
+  }
+  const views::View* web_view =
+      toolbar_delegate_ ? toolbar_delegate_->GetInternalWebView() : nullptr;
+  if (!web_view || !web_view->HasFocus()) {
+    return;
+  }
+  // Only restore synchronously on `kFocusRestore` or `kDirectFocusChange` (the
+  // latter is required for `ChromeWebContentsViewFocusHelper::RestoreFocus()`,
+  // and also covers `IDC_FOCUS_TOOLBAR` via `ToolbarView::FocusToolbar()` ->
+  // `SetPaneFocus()`, after which `AdjustForToolbarFocus()` sends
+  // `kFirstFocusable` to update DOM focus). Native clicks (`kFocusNativeView`)
+  // and tab traversal (`kFocusTraversal`) may target another toolbar control,
+  // so let the renderer report post-interaction DOM focus instead.
+  if (const views::FocusManager* focus_manager = web_view->GetFocusManager()) {
+    const auto reason = focus_manager->focus_change_reason();
+    if (reason != views::FocusManager::FocusChangeReason::kFocusRestore &&
+        reason != views::FocusManager::FocusChangeReason::kDirectFocusChange) {
+      return;
+    }
+  }
+  SetFocusWithin(/*focused=*/true);
+}
+
+void WebUILocationBar::UpdateFocusWithin() {
+  const views::View* web_view =
+      toolbar_delegate_ ? toolbar_delegate_->GetInternalWebView() : nullptr;
+  SetFocusWithin(dom_focus_within_ && web_view && web_view->HasFocus());
 }
 
 void WebUILocationBar::SetFocusWithin(bool focused) {
@@ -1156,6 +1197,10 @@ void WebUILocationBar::AnnounceAlert(const std::u16string& announcement) {
   }
 }
 
+bool WebUILocationBar::CanAnnounceAlert() const {
+  return toolbar_delegate_ != nullptr;
+}
+
 bool WebUILocationBar::ShouldHideContentSettingImage() {
   return ShouldHideRHSIcons();
 }
@@ -1473,6 +1518,10 @@ void WebUILocationBar::RefreshAiModePageAction() {
       omnibox::AiModePageActionController::From(browser_);
   if (aim_page_action_controller) {
     aim_page_action_controller->UpdatePageAction();
+  }
+  // Keep the popup's AI Mode button in sync with the page action.
+  if (omnibox_popup_view_) {
+    omnibox_popup_view_->UpdateAimButtonVisibility();
   }
 
   // TODO(crbug.com/491707187): kShowRhsAimHint support, if relevant.

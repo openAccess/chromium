@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "base/functional/callback_forward.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/observer_list_types.h"
 #include "base/time/time.h"
@@ -38,6 +39,7 @@ class SharedURLLoaderFactory;
 namespace gcm {
 
 class Encryptor;
+class GCMRegistrationManager;
 
 // Interface that encapsulates the network communications with the Google Cloud
 // Messaging server. This interface is not supposed to be thread-safe.
@@ -116,23 +118,23 @@ class GCMClient {
   // GCMClient events and messages.
   class Observer : public base::CheckedObserver {
    public:
-    // Called when the registration completed successfully or an error occurs.
-    // |registration_info|: the specific information required for the
-    //                      registration.
-    // |registration_id|: non-empty if the registration completed successfully.
-    // |result|: the type of the error if an error occured, success otherwise.
+    // Called when a legacy GCM registration completed successfully or an error
+    // occurs.
+    // `gcm_registration_info`: registration info containing app ID and sender
+    // IDs.
+    // `registration_id`: non-empty if the registration completed successfully.
+    // `result`: the type of the error if an error occurred, success otherwise.
     virtual void OnRegisterFinished(
-        scoped_refptr<RegistrationInfo> registration_info,
+        scoped_refptr<GCMRegistrationInfo> gcm_registration_info,
         const std::string& registration_id,
         Result result) {}
 
-    // Called when the unregistration completed.
-    // |registration_info|: the specific information required for the
-    //                      registration.
-    // |result|: result of the unregistration.
+    // Called when a legacy GCM unregistration completed.
+    // `gcm_registration_info`: registration info containing app ID.
+    // `result`: result of the unregistration.
     virtual void OnUnregisterFinished(
-        scoped_refptr<RegistrationInfo> registration_info,
-        GCMClient::Result result) {}
+        scoped_refptr<GCMRegistrationInfo> gcm_registration_info,
+        Result result) {}
 
     // Called when the message is scheduled to send successfully or an error
     // occurs.
@@ -214,30 +216,24 @@ class GCMClient {
   // Stops using the GCM service. This will not erase the persisted data.
   virtual void Stop() = 0;
 
-  // Registers with the server to access the provided service.
-  // Observer::OnRegisterFinished will be called asynchronously upon completion.
-  // |registration_info|: the specific information required for the
-  //                      registration. For GCM, it will contain app id and
-  //                      sender IDs. For InstanceID, it will contain app_id,
-  //                      authorized entity and scope.
-  virtual void Register(scoped_refptr<RegistrationInfo> registration_info) = 0;
+  // Registers with the server to access the provided service (used for legacy
+  // GCM registrations only; Instance ID callers should use
+  // `GCMRegistrationManager::GetToken()`). `Observer::OnRegisterFinished()`
+  // will be called asynchronously upon completion.
+  // `gcm_registration_info`: registration info containing app ID and sender
+  // IDs.
+  virtual void Register(
+      scoped_refptr<GCMRegistrationInfo> gcm_registration_info) = 0;
 
-  // Checks that the provided |registration_id| (aka token for Instance ID
-  // registrations) matches the stored registration info. Also checks sender IDs
-  // match for GCM registrations.
-  virtual bool ValidateRegistration(
-      scoped_refptr<RegistrationInfo> registration_info,
-      const std::string& registration_id) = 0;
-
-  // Unregisters from the server to stop accessing the provided service.
-  // Observer::OnUnregisterFinished will be called asynchronously upon
+  // Unregisters from the server to stop accessing the provided service (used
+  // for legacy GCM registrations only; Instance ID callers should use
+  // `GCMRegistrationManager::DeleteToken()`).
+  // `Observer::OnUnregisterFinished()` will be called asynchronously upon
   // completion.
-  // |registration_info|: the specific information required for the
-  //                      registration. For GCM, it will contain app id (sender
-  //                      IDs can be ingored). For InstanceID, it will contain
-  //                      app id, authorized entity and scope.
+  // `gcm_registration_info`: registration info containing app ID (sender IDs
+  // can be ignored).
   virtual void Unregister(
-      scoped_refptr<RegistrationInfo> registration_info) = 0;
+      scoped_refptr<GCMRegistrationInfo> gcm_registration_info) = 0;
 
   // Sends a message to a given receiver. Observer::OnSendFinished will be
   // called asynchronously upon completion.
@@ -261,19 +257,19 @@ class GCMClient {
   // Gets internal states and statistics.
   virtual GCMStatistics GetStatistics() const = 0;
 
-  // Adds the Instance ID data for a specific app to the persistent store.
-  virtual void AddInstanceIDData(const std::string& app_id,
-                                 const std::string& instance_id,
-                                 const std::string& extra_data) = 0;
+  // Invokes `callback` once the initial push connection for the current
+  // `Start()` cycle has logged in and completed a post-login heartbeat
+  // round-trip (ensuring any server-to-device messages queued before login
+  // have been dispatched to observers first), or immediately if that has
+  // already happened. `callback` is not invoked if the client is stopped,
+  // reset, or destroyed before readiness is reached, or if the connection
+  // never succeeds.
+  virtual void WaitForInitialConnectionReady(base::OnceClosure callback) = 0;
 
-  // Removes the Instance ID data for a specific app from the persistent store.
-  virtual void RemoveInstanceIDData(const std::string& app_id) = 0;
-
-  // Retrieves the Instance ID data for a specific app from the persistent
-  // store.
-  virtual void GetInstanceIDData(const std::string& app_id,
-                                 std::string* instance_id,
-                                 std::string* extra_data) = 0;
+  // Returns the registration manager for this client.
+  // TODO(b/545115204): Move `GCMRegistrationManager` ownership to
+  // `GCMDriverDesktop::IOWorker` and remove this accessor.
+  virtual GCMRegistrationManager* GetRegistrationManager() = 0;
 };
 
 }  // namespace gcm

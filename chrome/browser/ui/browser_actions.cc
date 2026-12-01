@@ -20,6 +20,7 @@
 #include "base/metrics/user_metrics_action.h"
 #include "base/notreached.h"
 #include "base/strings/string_split.h"
+#include "base/time/time.h"
 #include "base/types/to_address.h"
 #include "build/branding_buildflags.h"
 #include "chrome/app/chrome_command_ids.h"
@@ -70,6 +71,7 @@
 #include "components/saved_tab_groups/public/tab_group_sync_service.h"
 #include "components/search_engines/ai_mode_button_config.h"
 #include "components/search_engines/ai_mode_button_service.h"
+#include "components/signin/core/browser/account_list_utils.h"
 #include "components/tab_groups/tab_group_id.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/page_zoom.h"
@@ -246,7 +248,7 @@
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/ui/ash/multi_user/multi_user_context_menu.h"
 #include "chrome/browser/ui/browser_commands_chromeos.h"
-#include "chromeos/strings/grit/chromeos_strings.h"
+#include "chromeos/resources/grit/chromeos_strings.h"
 #endif
 #include "chrome/browser/ui/lens/lens_search_controller.h"
 #include "components/lens/lens_overlay_invocation_source.h"
@@ -254,6 +256,7 @@
 #include "components/vector_icons/vector_icons.h"
 #include "components/webapps/browser/installable/installable_metrics.h"
 #include "printing/buildflags/buildflags.h"
+#include "services/on_device_model/public/cpp/buildflags.h"
 #include "third_party/omnibox_proto/chrome_aim_entry_point.pb.h"
 #include "ui/accessibility/accessibility_features.h"
 #include "ui/actions/actions.h"
@@ -271,6 +274,8 @@
 
 #if !BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.h"
+#include "chrome/browser/webauthn/passkey_unlock_manager.h"
+#include "components/trusted_vault/trusted_vault_client.h"
 #endif
 
 #if BUILDFLAG(IS_LINUX)
@@ -284,6 +289,10 @@
 #include "chrome/browser/signin/account_preview_data_service_factory.h"
 #include "chrome/browser/ui/signin/signin_view_controller.h"
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
+
+#if BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE) && BUILDFLAG(GOOGLE_CHROME_BRANDING)
+#include "chrome/browser/ai/ai_page_action_controller.h"
+#endif
 
 namespace {
 
@@ -305,13 +314,15 @@ ui::Accelerator GetAcceleratorForCommandId(int command_id) {
   return ui::Accelerator();
 }
 
-// Splits the comma-separated synonym list stored in the string resource
-// `message_id` into individual search terms. Translators may delimit the list
-// with the Arabic ('،'), ideographic ('、') or fullwidth ('，') comma instead
-// of ',', so split on all of them.
+// Translators may separate terms with localized commas instead of ',' (Arabic
+// '،', ideographic '、', fullwidth '，', Amharic '፣', Burmese '၊').
+std::vector<std::u16string> SplitSynonyms(std::u16string_view synonyms) {
+  return base::SplitString(synonyms, u",،、，፣၊", base::TRIM_WHITESPACE,
+                           base::SPLIT_WANT_NONEMPTY);
+}
+
 std::vector<std::u16string> GetSynonymsForAction(int message_id) {
-  return base::SplitString(l10n_util::GetStringUTF16(message_id), u",،、，",
-                           base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+  return SplitSynonyms(l10n_util::GetStringUTF16(message_id));
 }
 
 void MaybeLogSafetyHubNotificationClicked(
@@ -409,6 +420,15 @@ bool ShouldShowSkillsAndExtensions(Profile* profile) {
          base::FeatureList::IsEnabled(features::kSkillsAndExtensionsAppMenu);
 }
 
+// Returns the time of the input event that invoked the action, or a null time
+// if unknown.
+base::TimeTicks GetInvocationEventTime(
+    const actions::ActionInvocationContext& context) {
+  const base::TimeTicks* event_time =
+      context.GetProperty(chrome::kActionInvocationEventTimeKey);
+  return event_time ? *event_time : base::TimeTicks();
+}
+
 }  // namespace
 
 DEFINE_USER_DATA(BrowserActions);
@@ -416,6 +436,12 @@ DEFINE_USER_DATA(BrowserActions);
 // static
 BrowserActions* BrowserActions::From(BrowserWindowInterface* browser) {
   return Get(browser->GetUnownedUserDataHost());
+}
+
+// static
+std::vector<std::u16string> BrowserActions::SplitSynonymsForTesting(
+    std::u16string_view synonyms) {
+  return SplitSynonyms(synonyms);
 }
 
 // static
@@ -1194,7 +1220,8 @@ void BrowserActions::InitializeChromeMenuActions() {
                  actions::ActionInvocationContext context) {
                 CHECK(IncognitoModePrefs::IsIncognitoTypeAllowed(
                     profile, IncognitoModePrefs::IncognitoModeType::kStandard));
-                chrome::NewIncognitoWindow(profile);
+                chrome::NewIncognitoWindow(profile,
+                                           GetInvocationEventTime(context));
               },
               profile),
           kActionNewIncognitoWindow, IDS_NEW_INCOGNITO_WINDOW,
@@ -1218,7 +1245,8 @@ void BrowserActions::InitializeChromeMenuActions() {
                  actions::ActionInvocationContext context) {
                 CHECK(enterprise_isolated_mode::IsolatedModeReplacesIncognito(
                     profile));
-                chrome::NewIncognitoWindow(profile);
+                chrome::NewIncognitoWindow(profile,
+                                           GetInvocationEventTime(context));
               },
               profile),
           kActionNewIsolatedWindow, IDS_NEW_ISOLATED_WINDOW,
@@ -2399,7 +2427,7 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
           base::BindRepeating(
               [](BrowserWindowInterface* bwi, actions::ActionItem* item,
                  actions::ActionInvocationContext context) {
-                chrome::NewWindow(bwi);
+                chrome::NewWindow(bwi, GetInvocationEventTime(context));
               },
               bwi))
           .SetActionId(kActionNewWindow)
@@ -2616,6 +2644,8 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
               IDS_GLIC_TOOLBAR_ASK_ABOUT_THIS_LABEL,
               IDS_GLIC_TOOLBAR_ASK_ABOUT_THIS_LABEL,
               vector_icons::kCropAutoIcon)
+              .SetEnabled(false)
+              .SetVisible(false)
               .Build());
     }
   }
@@ -3056,6 +3086,7 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
           .SetImage(ui::ImageModel::FromVectorIcon(
               features::IsRoundedIconsEnabled() ? kFullscreenIcon
                                                 : kFullscreenRefreshOldIcon))
+          .AddSynonyms(GetSynonymsForAction(IDS_ACTION_SYNONYMS_FULLSCREEN))
           .Build());
 
   root_action_item_->AddChild(
@@ -3828,6 +3859,7 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
           .SetImage(ui::ImageModel::FromVectorIcon(
               features::IsRoundedIconsEnabled() ? kAddIcon
                                                 : kZoomPlusMenuRefreshOldIcon))
+          .AddSynonyms(GetSynonymsForAction(IDS_ACTION_SYNONYMS_ZOOM_PLUS))
           .Build());
 
   root_action_item_->AddChild(
@@ -3844,6 +3876,7 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
           .SetImage(ui::ImageModel::FromVectorIcon(
               features::IsRoundedIconsEnabled() ? kRemoveIcon
                                                 : kZoomMinusMenuRefreshOldIcon))
+          .AddSynonyms(GetSynonymsForAction(IDS_ACTION_SYNONYMS_ZOOM_MINUS))
           .Build());
 
   root_action_item_->AddChild(
@@ -3929,7 +3962,9 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
                 if (!DevToolsWindow::AllowDevToolsFor(bwi->GetProfile(),
                                                       web_contents)) {
 #if !BUILDFLAG(IS_ANDROID)
-                  DevToolsPolicyDialog::Show(web_contents);
+                  DevToolsPolicyDialog::Show(
+                      web_contents, DevToolsWindow::GetBlockReasonFor(
+                                        bwi->GetProfile(), web_contents));
 #endif  // !BUILDFLAG(IS_ANDROID)
                 } else {
                   web_contents->GetPrimaryMainFrame()->ViewSource();
@@ -4097,6 +4132,21 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
               bwi))
           .SetActionId(kActionShowSyncPassphraseDialog)
           .Build());
+
+  root_action_item_->AddChild(
+      actions::ActionItem::Builder(
+          base::BindRepeating(
+              [](BrowserWindowInterface* browser, actions::ActionItem* item,
+                 actions::ActionInvocationContext context) {
+                webauthn::PasskeyUnlockManager::
+                    OpenTabWithPasskeyUnlockChallenge(
+                        browser,
+                        trusted_vault::TrustedVaultUserActionTriggerForUMA::
+                            kPasskeyUnlockAppMenu);
+              },
+              bwi))
+          .SetActionId(kActionShowPasskeyUnlock)
+          .Build());
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 
   root_action_item_->AddChild(
@@ -4177,7 +4227,7 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
             kActionShowOffersAndLoyaltyCards,
             IDS_OFFERS_AND_LOYALTY_CARDS_SUBMENU_OPTION,
             IDS_OFFERS_AND_LOYALTY_CARDS_SUBMENU_OPTION,
-            vector_icons::kLoyaltyProgramsIcon,
+            vector_icons::kSellIcon,
             /*is_pinnable=*/false)
             .Build());
   }
@@ -4363,10 +4413,11 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
                   if (!identity_manager->HasPrimaryAccount(
                           signin::ConsentLevel::kSignin)) {
                     AccountInfo account_for_promos =
-                        signin_ui_util::GetSingleAccountForPromos(
+                        signin::GetSingleAccountForPromos(
                             identity_manager,
                             AccountPreviewDataServiceFactory::GetForProfile(
-                                profile));
+                                profile),
+                            g_browser_process->local_state());
                     if (!account_for_promos.IsEmpty()) {
                       SigninViewController::From(bwi)->ShowChromeSigninBubble(
                           account_for_promos,
@@ -4521,7 +4572,7 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
           base::BindRepeating(
               [](BrowserWindowInterface* bwi, actions::ActionItem* item,
                  actions::ActionInvocationContext context) {
-                chrome::ShowSettingsSubPage(bwi, chrome::kManageProfileSubPage);
+                chrome::ShowEditProfile(bwi);
               },
               bwi),
           kActionCustomizeChrome, IDS_CUSTOMIZE_CHROME, IDS_CUSTOMIZE_CHROME,
@@ -4667,6 +4718,7 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
               features::IsRoundedIconsEnabled()
                   ? vector_icons::kInfoIcon
                   : vector_icons::kInfoRefreshOldIcon))
+          .AddSynonyms(GetSynonymsForAction(IDS_ACTION_SYNONYMS_ABOUT))
           .Build());
 
   root_action_item_->AddChild(
@@ -5198,7 +5250,9 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
                 }
                 if (!DevToolsWindow::AllowDevToolsFor(bwi->GetProfile(),
                                                       web_contents)) {
-                  DevToolsPolicyDialog::Show(web_contents);
+                  DevToolsPolicyDialog::Show(
+                      web_contents, DevToolsWindow::GetBlockReasonFor(
+                                        bwi->GetProfile(), web_contents));
                 } else {
                   chrome::ToggleJavaScriptFromAppleEventsAllowed(bwi);
                 }
@@ -5420,6 +5474,28 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
             /*is_pinnable=*/true)
             .Build());
   }
+
+#if BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE) && BUILDFLAG(GOOGLE_CHROME_BRANDING)
+  if (base::FeatureList::IsEnabled(kOnDeviceAiPageAction)) {
+    root_action_item_->AddChild(
+        actions::ActionItem::Builder(
+            base::BindRepeating(
+                [](BrowserWindowInterface* bwi, actions::ActionItem* item,
+                   actions::ActionInvocationContext) {
+                  if (auto* controller = AIPageActionController::From(bwi)) {
+                    controller->ShowBubble(item);
+                  }
+                },
+                bwi))
+            .SetActionId(kActionOnDeviceAi)
+            .SetText(l10n_util::GetStringUTF16(IDS_ON_DEVICE_AI_READY_TITLE))
+            .SetTooltipText(
+                l10n_util::GetStringUTF16(IDS_ON_DEVICE_AI_READY_TITLE))
+            .SetImage(ui::ImageModel::FromVectorIcon(
+                vector_icons::kWebAssetSparkIcon))
+            .Build());
+  }
+#endif
 #endif  // !BUILDFLAG(IS_ANDROID)
 }
 

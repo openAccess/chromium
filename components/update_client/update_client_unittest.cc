@@ -45,6 +45,7 @@
 #include "components/prefs/testing_pref_service.h"
 #include "components/services/unzip/in_process_unzipper.h"
 #include "components/update_client/activity_data_service.h"
+#include "components/update_client/cancellation.h"
 #include "components/update_client/crx_downloader_factory.h"
 #include "components/update_client/crx_update_item.h"
 #include "components/update_client/network.h"
@@ -731,7 +732,6 @@ TEST_F(UpdateClientTest, OneCrxNoUpdate) {
       EXPECT_EQ(1u, context->components_to_check_for_updates.size());
       const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
       EXPECT_EQ(id, context->components_to_check_for_updates.front());
-      EXPECT_EQ(1u, context->components.count(id));
 
       auto& component = context->components.at(id);
 
@@ -754,7 +754,7 @@ TEST_F(UpdateClientTest, OneCrxNoUpdate) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       ADD_FAILURE();
       return base::DoNothing();
     }
@@ -815,7 +815,8 @@ TEST_F(UpdateClientTest, CancelUnknownIdReturnsFalse) {
       base::MakeRefCounted<UpdateClientImpl>(
           config(), base::MakeRefCounted<MockPingManagerImpl>(config()),
           mock_update_checker_factory.GetFactory());
-  EXPECT_FALSE(update_client->Cancel("jebgalgnebhfojomionfpkfelancnnkf"));
+  EXPECT_FALSE(update_client->Cancel("jebgalgnebhfojomionfpkfelancnnkf",
+                                     CancelMode::kDeletePartialDownload));
 }
 
 // Cancelling the id of a queued update cancels that CRX only: the running
@@ -875,7 +876,7 @@ TEST_F(UpdateClientTest, CancelQueuedUpdate) {
 
    private:
     ~MockCrxDownloader() override = default;
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       ADD_FAILURE();
       return base::DoNothing();
     }
@@ -916,7 +917,8 @@ TEST_F(UpdateClientTest, CancelQueuedUpdate) {
       base::BindRepeating(&MockCrxStateChangeReceiver::Receive, receiver),
       /*is_foreground=*/true, ExpectErrorThenQuit(second_loop, Error::NONE));
 
-  EXPECT_TRUE(update_client->Cancel("abagagagagagagagagagagagagagagag"));
+  EXPECT_TRUE(update_client->Cancel("abagagagagagagagagagagagagagagag",
+                                    CancelMode::kDeletePartialDownload));
 
   first_loop.Run();
   second_loop.Run();
@@ -968,7 +970,7 @@ TEST_F(UpdateClientTest, CancelDuringUpdateCheck) {
 
    private:
     ~MockCrxDownloader() override = default;
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       ADD_FAILURE();
       return base::DoNothing();
     }
@@ -999,7 +1001,8 @@ TEST_F(UpdateClientTest, CancelDuringUpdateCheck) {
         .WillOnce([&update_client] {
           // Cancel the update during the update check.
           EXPECT_TRUE(
-              update_client->Cancel("jebgalgnebhfojomionfpkfelancnnkf"));
+              update_client->Cancel("jebgalgnebhfojomionfpkfelancnnkf",
+                                    CancelMode::kDeletePartialDownload));
         });
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
@@ -1076,7 +1079,7 @@ TEST_F(UpdateClientTest, CancelWithQueuedPingAndCheckTasks) {
 
    private:
     ~MockCrxDownloader() override = default;
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       ADD_FAILURE();
       return base::DoNothing();
     }
@@ -1113,8 +1116,10 @@ TEST_F(UpdateClientTest, CancelWithQueuedPingAndCheckTasks) {
       base::BindRepeating(&MockCrxStateChangeReceiver::Receive, receiver),
       /*is_foreground=*/true, ExpectErrorThenQuit(check_loop, Error::NONE));
 
-  EXPECT_TRUE(update_client->Cancel("jebgalgnebhfojomionfpkfelancnnkf"));
-  EXPECT_TRUE(update_client->Cancel("abagagagagagagagagagagagagagagag"));
+  EXPECT_TRUE(update_client->Cancel("jebgalgnebhfojomionfpkfelancnnkf",
+                                    CancelMode::kDeletePartialDownload));
+  EXPECT_TRUE(update_client->Cancel("abagagagagagagagagagagagagagagag",
+                                    CancelMode::kDeletePartialDownload));
 
   update_loop.Run();
   ping_loop.Run();
@@ -1127,9 +1132,25 @@ TEST_F(UpdateClientTest, CancelWithQueuedPingAndCheckTasks) {
   EXPECT_EQ(static_cast<int>(ServiceError::CANCELLED), items.back().error_code);
 }
 
-// Cancelling the id of a running update cancels its download and the update
-// ends in an error state.
-TEST_F(UpdateClientTest, CancelRunningUpdateCancelsActiveDownload) {
+class UpdateClientCancelModeTest
+    : public UpdateClientTest,
+      public testing::WithParamInterface<CancelMode> {};
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         UpdateClientCancelModeTest,
+                         testing::Values(CancelMode::kDeletePartialDownload,
+                                         CancelMode::kKeepPartialDownload),
+                         [](const testing::TestParamInfo<CancelMode>& info) {
+                           return info.param ==
+                                          CancelMode::kDeletePartialDownload
+                                      ? "Delete"
+                                      : "Keep";
+                         });
+
+// Cancelling the id of a running update cancels its download, propagating the
+// first call's `CancelMode` to the downloader, and the update ends in an error
+// state.
+TEST_P(UpdateClientCancelModeTest, CancelRunningUpdateCancelsActiveDownload) {
   class DataCallbackMock {
    public:
     static void Callback(
@@ -1153,12 +1174,13 @@ TEST_F(UpdateClientTest, CancelRunningUpdateCancelsActiveDownload) {
   // A downloader that never completes on its own and expects to be cancelled.
   class MockCrxDownloader : public CrxDownloader {
    public:
-    MockCrxDownloader() = default;
+    explicit MockCrxDownloader(CancelMode expected_mode)
+        : expected_mode_(expected_mode) {}
 
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       EXPECT_EQ("/download/jebgalgnebhfojomionfpkfelancnnkf.crx",
                 url.GetPath());
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
@@ -1170,21 +1192,21 @@ TEST_F(UpdateClientTest, CancelRunningUpdateCancelsActiveDownload) {
                             base::WrapRefCounted(this), url);
     }
 
-    void Cancel(const GURL& url) {
-      DownloadMetrics download_metrics;
-      download_metrics.url = url;
-      download_metrics.downloader = DownloadMetrics::kNone;
-      download_metrics.error = static_cast<int>(CrxDownloaderError::CANCELLED);
-      download_metrics.downloaded_bytes = 10;
-      download_metrics.total_bytes = 1015;
-      download_metrics.download_time_ms = 0;
-      Result result;
-      result.error = static_cast<int>(CrxDownloaderError::CANCELLED);
+    void Cancel(const GURL& url, CancelMode mode) {
+      EXPECT_EQ(expected_mode_, mode);
+      const DownloadMetrics download_metrics = {
+          .url = url,
+          .error = std::to_underlying(CrxDownloaderError::CANCELLED),
+          .downloaded_bytes = 10,
+          .total_bytes = 1015};
+      const Result result = {.error = download_metrics.error};
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(&MockCrxDownloader::OnDownloadComplete,
                                     base::Unretained(this), true, result,
                                     download_metrics));
     }
+
+    const CancelMode expected_mode_;
   };
 
   class MockPingManager : public MockPingManagerImpl {
@@ -1204,7 +1226,9 @@ TEST_F(UpdateClientTest, CancelRunningUpdateCancelsActiveDownload) {
     }
   };
 
-  SetMockCrxDownloader<MockCrxDownloader>();
+  config()->SetCrxDownloaderFactory(
+      base::MakeRefCounted<MockCrxDownloaderFactory>(
+          base::MakeRefCounted<MockCrxDownloader>(GetParam())));
   scoped_refptr<UpdateClient> update_client =
       base::MakeRefCounted<UpdateClientImpl>(
           config(), base::MakeRefCounted<MockPingManager>(config()),
@@ -1226,10 +1250,17 @@ TEST_F(UpdateClientTest, CancelRunningUpdateCancelsActiveDownload) {
                          item.state == ComponentState::kDownloading;
                 })))
         .Times(AtLeast(1))
-        .WillRepeatedly([&update_client] {
-          // Cancel the update during the download.
+        .WillRepeatedly([&update_client, mode = GetParam()] {
+          // Cancel the update during the download; a repeated call with a
+          // different mode must not override the first call's mode.
+          const CancelMode other_mode =
+              mode == CancelMode::kDeletePartialDownload
+                  ? CancelMode::kKeepPartialDownload
+                  : CancelMode::kDeletePartialDownload;
           EXPECT_TRUE(
-              update_client->Cancel("jebgalgnebhfojomionfpkfelancnnkf"));
+              update_client->Cancel("jebgalgnebhfojomionfpkfelancnnkf", mode));
+          EXPECT_TRUE(update_client->Cancel("jebgalgnebhfojomionfpkfelancnnkf",
+                                            other_mode));
         });
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
@@ -1295,22 +1326,17 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoUpdate) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
-      DownloadMetrics download_metrics;
-      download_metrics.url = url;
-      download_metrics.downloader = DownloadMetrics::kNone;
-      download_metrics.error = 0;
-      download_metrics.downloaded_bytes = 1015;
-      download_metrics.total_bytes = 1015;
-      download_metrics.download_time_ms = 1000;
+    CancelCallback DoStartDownload(const GURL& url) override {
+      const DownloadMetrics download_metrics = {.url = url,
+                                                .downloaded_bytes = 1015,
+                                                .total_bytes = 1015,
+                                                .download_time_ms = 1000};
 
       base::FilePath path;
       EXPECT_TRUE(MakeTestFile(
           GetTestFilePath("jebgalgnebhfojomionfpkfelancnnkf.crx"), &path));
 
-      Result result;
-      result.error = 0;
-      result.response = path;
+      const Result result = {.response = path};
 
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(&MockCrxDownloader::OnDownloadProgress,
@@ -1478,22 +1504,17 @@ TEST_F(UpdateClientTest, TwoCrxUpdateFirstServerIgnoresSecond) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
-      DownloadMetrics download_metrics;
-      download_metrics.url = url;
-      download_metrics.downloader = DownloadMetrics::kNone;
-      download_metrics.error = 0;
-      download_metrics.downloaded_bytes = 1015;
-      download_metrics.total_bytes = 1015;
-      download_metrics.download_time_ms = 1000;
+    CancelCallback DoStartDownload(const GURL& url) override {
+      const DownloadMetrics download_metrics = {.url = url,
+                                                .downloaded_bytes = 1015,
+                                                .total_bytes = 1015,
+                                                .download_time_ms = 1000};
 
       base::FilePath path;
       EXPECT_TRUE(MakeTestFile(
           GetTestFilePath("jebgalgnebhfojomionfpkfelancnnkf.crx"), &path));
 
-      Result result;
-      result.error = 0;
-      result.response = path;
+      const Result result = {.response = path};
 
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(&MockCrxDownloader::OnDownloadProgress,
@@ -1646,23 +1667,20 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoCrxComponentData) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       DownloadMetrics download_metrics;
       base::FilePath path;
       Result result;
       if (url.GetPath() == "/download/jebgalgnebhfojomionfpkfelancnnkf.crx") {
-        download_metrics.url = url;
-        download_metrics.downloader = DownloadMetrics::kNone;
-        download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 1015;
-        download_metrics.total_bytes = 1015;
-        download_metrics.download_time_ms = 1000;
+        download_metrics = {.url = url,
+                            .downloaded_bytes = 1015,
+                            .total_bytes = 1015,
+                            .download_time_ms = 1000};
 
         EXPECT_TRUE(MakeTestFile(
             GetTestFilePath("jebgalgnebhfojomionfpkfelancnnkf.crx"), &path));
 
-        result.error = 0;
-        result.response = path;
+        result = {.response = path};
       } else {
         ADD_FAILURE();
       }
@@ -1792,7 +1810,7 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoCrxComponentDataAtAll) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       ADD_FAILURE();
       return base::DoNothing();
     }
@@ -1888,34 +1906,30 @@ TEST_F(UpdateClientTest, TwoCrxUpdateDownloadTimeout) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       DownloadMetrics download_metrics;
       base::FilePath path;
       Result result;
       if (url.GetPath() == "/download/jebgalgnebhfojomionfpkfelancnnkf.crx") {
-        download_metrics.url = url;
-        download_metrics.downloader = DownloadMetrics::kNone;
-        download_metrics.error = -118;
-        download_metrics.downloaded_bytes = 0;
-        download_metrics.total_bytes = 0;
-        download_metrics.download_time_ms = 1000;
+        download_metrics = {.url = url,
+                            .error = -118,
+                            .downloaded_bytes = 0,
+                            .total_bytes = 0,
+                            .download_time_ms = 1000};
 
         // The result must not include a file path in the case of errors.
-        result.error = -118;
+        result = {.error = -118};
       } else if (url.GetPath() ==
                  "/download/ihfokbkgjpifnbbojhneepfflplebdkc_1.crx") {
-        download_metrics.url = url;
-        download_metrics.downloader = DownloadMetrics::kNone;
-        download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 54014;
-        download_metrics.total_bytes = 54014;
-        download_metrics.download_time_ms = 2000;
+        download_metrics = {.url = url,
+                            .downloaded_bytes = 54014,
+                            .total_bytes = 54014,
+                            .download_time_ms = 2000};
 
         EXPECT_TRUE(MakeTestFile(
             GetTestFilePath("ihfokbkgjpifnbbojhneepfflplebdkc_1.crx"), &path));
 
-        result.error = 0;
-        result.response = path;
+        result = {.response = path};
       } else {
         ADD_FAILURE();
       }
@@ -2225,38 +2239,32 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdate) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       DownloadMetrics download_metrics;
       base::FilePath path;
       Result result;
       if (url.GetPath() == "/download/ihfokbkgjpifnbbojhneepfflplebdkc_1.crx") {
-        download_metrics.url = url;
-        download_metrics.downloader = DownloadMetrics::kNone;
-        download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 54014;
-        download_metrics.total_bytes = 54014;
-        download_metrics.download_time_ms = 2000;
+        download_metrics = {.url = url,
+                            .downloaded_bytes = 54014,
+                            .total_bytes = 54014,
+                            .download_time_ms = 2000};
 
         EXPECT_TRUE(MakeTestFile(
             GetTestFilePath("ihfokbkgjpifnbbojhneepfflplebdkc_1.crx"), &path));
 
-        result.error = 0;
-        result.response = path;
+        result = {.response = path};
       } else if (url.GetPath() ==
                  "/download/ihfokbkgjpifnbbojhneepfflplebdkc_1to2.puff") {
-        download_metrics.url = url;
-        download_metrics.downloader = DownloadMetrics::kNone;
-        download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 1680;
-        download_metrics.total_bytes = 1680;
-        download_metrics.download_time_ms = 1000;
+        download_metrics = {.url = url,
+                            .downloaded_bytes = 1680,
+                            .total_bytes = 1680,
+                            .download_time_ms = 1000};
 
         EXPECT_TRUE(MakeTestFile(
             GetTestFilePath("ihfokbkgjpifnbbojhneepfflplebdkc_1to2.puff"),
             &path));
 
-        result.error = 0;
-        result.response = path;
+        result = {.response = path};
       } else {
         ADD_FAILURE() << url.GetPath();
       }
@@ -2533,22 +2541,17 @@ TEST_F(UpdateClientTest, OneCrxInstallError) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
-      DownloadMetrics download_metrics;
-      download_metrics.url = url;
-      download_metrics.downloader = DownloadMetrics::kNone;
-      download_metrics.error = 0;
-      download_metrics.downloaded_bytes = 1015;
-      download_metrics.total_bytes = 1015;
-      download_metrics.download_time_ms = 1000;
+    CancelCallback DoStartDownload(const GURL& url) override {
+      const DownloadMetrics download_metrics = {.url = url,
+                                                .downloaded_bytes = 1015,
+                                                .total_bytes = 1015,
+                                                .download_time_ms = 1000};
 
       base::FilePath path;
       EXPECT_TRUE(MakeTestFile(
           GetTestFilePath("jebgalgnebhfojomionfpkfelancnnkf.crx"), &path));
 
-      Result result;
-      result.error = 0;
-      result.response = path;
+      const Result result = {.response = path};
 
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(&MockCrxDownloader::OnDownloadProgress,
@@ -2839,49 +2842,42 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdateFailsFullUpdateSucceeds) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       DownloadMetrics download_metrics;
       base::FilePath path;
       Result result;
       if (url.GetPath() == "/download/ihfokbkgjpifnbbojhneepfflplebdkc_1.crx") {
-        download_metrics.url = url;
-        download_metrics.downloader = DownloadMetrics::kNone;
-        download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 54014;
-        download_metrics.total_bytes = 54014;
-        download_metrics.download_time_ms = 2000;
+        download_metrics = {.url = url,
+                            .downloaded_bytes = 54014,
+                            .total_bytes = 54014,
+                            .download_time_ms = 2000};
 
         EXPECT_TRUE(MakeTestFile(
             GetTestFilePath("ihfokbkgjpifnbbojhneepfflplebdkc_1.crx"), &path));
 
-        result.error = 0;
-        result.response = path;
+        result = {.response = path};
       } else if (url.GetPath() ==
                  "/download/ihfokbkgjpifnbbojhneepfflplebdkc_1to2.puff") {
         // A download error is injected on this execution path.
-        download_metrics.url = url;
-        download_metrics.downloader = DownloadMetrics::kNone;
-        download_metrics.error = -1;
-        download_metrics.downloaded_bytes = 0;
-        download_metrics.total_bytes = 1680;
-        download_metrics.download_time_ms = 1000;
+        download_metrics = {.url = url,
+                            .error = -1,
+                            .downloaded_bytes = 0,
+                            .total_bytes = 1680,
+                            .download_time_ms = 1000};
 
         // The response must not include a file path in the case of errors.
-        result.error = -1;
+        result = {.error = -1};
       } else if (url.GetPath() ==
                  "/download/ihfokbkgjpifnbbojhneepfflplebdkc_2.crx") {
-        download_metrics.url = url;
-        download_metrics.downloader = DownloadMetrics::kNone;
-        download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 54409;
-        download_metrics.total_bytes = 54409;
-        download_metrics.download_time_ms = 1000;
+        download_metrics = {.url = url,
+                            .downloaded_bytes = 54409,
+                            .total_bytes = 54409,
+                            .download_time_ms = 1000};
 
         EXPECT_TRUE(MakeTestFile(
             GetTestFilePath("ihfokbkgjpifnbbojhneepfflplebdkc_2.crx"), &path));
 
-        result.error = 0;
-        result.response = path;
+        result = {.response = path};
       }
 
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
@@ -3076,7 +3072,6 @@ TEST_F(UpdateClientTest, OneCrxNoUpdateQueuedCall) {
       EXPECT_EQ(1u, context->components_to_check_for_updates.size());
       const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
       EXPECT_EQ(id, context->components_to_check_for_updates.front());
-      EXPECT_EQ(1u, context->components.count(id));
 
       auto& component = context->components.at(id);
 
@@ -3099,7 +3094,7 @@ TEST_F(UpdateClientTest, OneCrxNoUpdateQueuedCall) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       ADD_FAILURE();
       return base::DoNothing();
     }
@@ -3208,23 +3203,20 @@ TEST_F(UpdateClientTest, OneCrxInstall) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       DownloadMetrics download_metrics;
       base::FilePath path;
       Result result;
       if (url.GetPath() == "/download/jebgalgnebhfojomionfpkfelancnnkf.crx") {
-        download_metrics.url = url;
-        download_metrics.downloader = DownloadMetrics::kNone;
-        download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 1015;
-        download_metrics.total_bytes = 1015;
-        download_metrics.download_time_ms = 1000;
+        download_metrics = {.url = url,
+                            .downloaded_bytes = 1015,
+                            .total_bytes = 1015,
+                            .download_time_ms = 1000};
 
         EXPECT_TRUE(MakeTestFile(
             GetTestFilePath("jebgalgnebhfojomionfpkfelancnnkf.crx"), &path));
 
-        result.error = 0;
-        result.response = path;
+        result = {.response = path};
       } else {
         ADD_FAILURE();
       }
@@ -3363,7 +3355,7 @@ TEST_F(UpdateClientTest, OneCrxInstallNoCrxComponentData) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       ADD_FAILURE();
       return base::DoNothing();
     }
@@ -3455,7 +3447,6 @@ TEST_F(UpdateClientTest, ConcurrentInstallSameCRX) {
       EXPECT_EQ(1u, context->components_to_check_for_updates.size());
       const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
       EXPECT_EQ(id, context->components_to_check_for_updates.front());
-      EXPECT_EQ(1u, context->components.count(id));
 
       // Verify that calling Install sets |is_foreground| for the component.
       EXPECT_TRUE(context->components.at(id)->is_foreground());
@@ -3477,7 +3468,7 @@ TEST_F(UpdateClientTest, ConcurrentInstallSameCRX) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       ADD_FAILURE();
       return base::DoNothing();
     }
@@ -3564,7 +3555,7 @@ TEST_F(UpdateClientTest, EmptyIdList) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       ADD_FAILURE();
       return base::DoNothing();
     }
@@ -3622,7 +3613,7 @@ TEST_F(UpdateClientTest, DiskFull) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       ADD_FAILURE();
       return base::DoNothing();
     }
@@ -3880,23 +3871,20 @@ TEST_F(UpdateClientTest, DiskFullDiff) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       DownloadMetrics download_metrics;
       base::FilePath path;
       Result result;
       if (url.GetPath() == "/download/ihfokbkgjpifnbbojhneepfflplebdkc_1.crx") {
-        download_metrics.url = url;
-        download_metrics.downloader = DownloadMetrics::kNone;
-        download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 54014;
-        download_metrics.total_bytes = 54014;
-        download_metrics.download_time_ms = 2000;
+        download_metrics = {.url = url,
+                            .downloaded_bytes = 54014,
+                            .total_bytes = 54014,
+                            .download_time_ms = 2000};
 
         EXPECT_TRUE(MakeTestFile(
             GetTestFilePath("ihfokbkgjpifnbbojhneepfflplebdkc_1.crx"), &path));
 
-        result.error = 0;
-        result.response = path;
+        result = {.response = path};
       } else {
         ADD_FAILURE();
       }
@@ -4073,14 +4061,16 @@ INSTANTIATE_TEST_SUITE_P(SendPingTestCases,
                          SendPingTest,
                          ::testing::ValuesIn(std::vector<SendPingTestCase>{
                              // Install ping.
-                             {protocol_request::kEventInstall, 1, 2, 3},
+                             {.event_type = protocol_request::kEventInstall,
+                              .result = 1,
+                              .error_code = 2,
+                              .extra_code1 = 3},
 
                              // Uninstall ping.
-                             {protocol_request::kEventUninstall,
-                              1,
-                              {},
-                              10,
-                              base::Version("1.2.3.4")},
+                             {.event_type = protocol_request::kEventUninstall,
+                              .result = 1,
+                              .extra_code1 = 10,
+                              .previous_version = base::Version("1.2.3.4")},
                          }));
 
 TEST_P(SendPingTest, SendPingTestCases) {
@@ -4100,7 +4090,7 @@ TEST_P(SendPingTest, SendPingTestCases) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       return base::DoNothing();
     }
   };
@@ -4208,7 +4198,7 @@ TEST_F(UpdateClientTest, RetryAfter) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       ADD_FAILURE();
       return base::DoNothing();
     }
@@ -4337,23 +4327,20 @@ TEST_F(UpdateClientTest, TwoCrxUpdateOneUpdateDisabled) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       DownloadMetrics download_metrics;
       base::FilePath path;
       Result result;
       if (url.GetPath() == "/download/ihfokbkgjpifnbbojhneepfflplebdkc_1.crx") {
-        download_metrics.url = url;
-        download_metrics.downloader = DownloadMetrics::kNone;
-        download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 54014;
-        download_metrics.total_bytes = 54014;
-        download_metrics.download_time_ms = 2000;
+        download_metrics = {.url = url,
+                            .downloaded_bytes = 54014,
+                            .total_bytes = 54014,
+                            .download_time_ms = 2000};
 
         EXPECT_TRUE(MakeTestFile(
             GetTestFilePath("ihfokbkgjpifnbbojhneepfflplebdkc_1.crx"), &path));
 
-        result.error = 0;
-        result.response = path;
+        result = {.response = path};
       } else {
         ADD_FAILURE();
       }
@@ -4507,23 +4494,19 @@ TEST_F(UpdateClientTest, OneCrxUpdateDownloadTimeout) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
-      DownloadMetrics download_metrics;
-      download_metrics.url = url;
-      download_metrics.downloader = DownloadMetrics::kNone;
-      download_metrics.error = 200;
-      download_metrics.extra_code1 = -2147012894;
-      download_metrics.downloaded_bytes = 1015 / 2;
-      download_metrics.total_bytes = 1015;
-      download_metrics.download_time_ms = 1000;
+    CancelCallback DoStartDownload(const GURL& url) override {
+      const DownloadMetrics download_metrics = {.url = url,
+                                                .error = 200,
+                                                .extra_code1 = -2147012894,
+                                                .downloaded_bytes = 1015 / 2,
+                                                .total_bytes = 1015,
+                                                .download_time_ms = 1000};
 
       base::FilePath path;
       EXPECT_TRUE(MakeTestFile(
           GetTestFilePath("jebgalgnebhfojomionfpkfelancnnkf.crx"), &path));
 
-      Result result;
-      result.error = 200;
-      result.extra_code1 = -2147012894;
+      const Result result = {.error = 200, .extra_code1 = -2147012894};
 
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(&MockCrxDownloader::OnDownloadProgress,
@@ -4676,7 +4659,7 @@ TEST_F(UpdateClientTest, OneCrxUpdateCheckFails) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       ADD_FAILURE();
       return base::DoNothing();
     }
@@ -4831,7 +4814,7 @@ TEST_F(UpdateClientTest, OneCrxErrorUnknownApp) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       ADD_FAILURE();
       return base::DoNothing();
     }
@@ -5005,23 +4988,20 @@ TEST_F(UpdateClientTest, ActionRun_Install) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       DownloadMetrics download_metrics;
       base::FilePath path;
       Result result;
       if (url.GetPath() == "/download/runaction_test_win.crx3") {
-        download_metrics.url = url;
-        download_metrics.downloader = DownloadMetrics::kNone;
-        download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 48141;
-        download_metrics.total_bytes = 48141;
-        download_metrics.download_time_ms = 1000;
+        download_metrics = {.url = url,
+                            .downloaded_bytes = 48141,
+                            .total_bytes = 48141,
+                            .download_time_ms = 1000};
 
         EXPECT_TRUE(
             MakeTestFile(GetTestFilePath("runaction_test_win.crx3"), &path));
 
-        result.error = 0;
-        result.response = path;
+        result = {.response = path};
       } else {
         ADD_FAILURE();
       }
@@ -5135,7 +5115,7 @@ TEST_F(UpdateClientTest, ActionRun_NoUpdate) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       ADD_FAILURE();
       return base::DoNothing();
     }
@@ -5273,7 +5253,6 @@ TEST_F(UpdateClientTest, CustomAttributeNoUpdate) {
       EXPECT_EQ(1u, context->components_to_check_for_updates.size());
       const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
       EXPECT_EQ(id, context->components_to_check_for_updates.front());
-      EXPECT_EQ(1u, context->components.count(id));
 
       auto& component = context->components.at(id);
 
@@ -5298,7 +5277,7 @@ TEST_F(UpdateClientTest, CustomAttributeNoUpdate) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       ADD_FAILURE();
       return base::DoNothing();
     }
@@ -5323,9 +5302,9 @@ TEST_F(UpdateClientTest, CustomAttributeNoUpdate) {
   EXPECT_CALL(observer, OnEvent(_))
       .WillRepeatedly([](const CrxUpdateItem& item) {
         if (item.state == ComponentState::kUpToDate) {
-          ASSERT_TRUE(item.custom_updatecheck_data.contains("_example"));
-          EXPECT_EQ("example_value",
-                    item.custom_updatecheck_data.at("_example"));
+          const auto it = item.custom_updatecheck_data.find("_example");
+          ASSERT_NE(it, item.custom_updatecheck_data.end());
+          EXPECT_EQ("example_value", it->second);
         }
       });
 
@@ -5413,23 +5392,20 @@ TEST_F(UpdateClientTest, CancelInstallBeforeTaskStart) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       DownloadMetrics download_metrics;
       base::FilePath path;
       Result result;
       if (url.GetPath() == "/download/jebgalgnebhfojomionfpkfelancnnkf.crx") {
-        download_metrics.url = url;
-        download_metrics.downloader = DownloadMetrics::kNone;
-        download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 1015;
-        download_metrics.total_bytes = 1015;
-        download_metrics.download_time_ms = 1000;
+        download_metrics = {.url = url,
+                            .downloaded_bytes = 1015,
+                            .total_bytes = 1015,
+                            .download_time_ms = 1000};
 
         EXPECT_TRUE(MakeTestFile(
             GetTestFilePath("jebgalgnebhfojomionfpkfelancnnkf.crx"), &path));
 
-        result.error = 0;
-        result.response = path;
+        result = {.response = path};
       } else {
         ADD_FAILURE();
       }
@@ -5483,7 +5459,8 @@ TEST_F(UpdateClientTest, CancelInstallBeforeTaskStart) {
   EXPECT_EQ(0u, items.size());
 }
 
-// Tests cancellation of an install before the component installer runs.
+// Tests cancellation of an install before the component installer runs, and
+// verifies that `Install()`'s cancel closure passes `kDeletePartialDownload`.
 TEST_F(UpdateClientTest, CancelInstallBeforeInstall) {
   class DataCallbackMock {
    public:
@@ -5512,23 +5489,20 @@ TEST_F(UpdateClientTest, CancelInstallBeforeInstall) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       DownloadMetrics download_metrics;
       base::FilePath path;
       Result result;
       if (url.GetPath() == "/download/jebgalgnebhfojomionfpkfelancnnkf.crx") {
-        download_metrics.url = url;
-        download_metrics.downloader = DownloadMetrics::kNone;
-        download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 1015;
-        download_metrics.total_bytes = 1015;
-        download_metrics.download_time_ms = 1000;
+        download_metrics = {.url = url,
+                            .downloaded_bytes = 1015,
+                            .total_bytes = 1015,
+                            .download_time_ms = 1000};
 
         EXPECT_TRUE(MakeTestFile(
             GetTestFilePath("jebgalgnebhfojomionfpkfelancnnkf.crx"), &path));
 
-        result.error = 0;
-        result.response = path;
+        result = {.response = path};
       } else {
         ADD_FAILURE();
       }
@@ -5543,8 +5517,11 @@ TEST_F(UpdateClientTest, CancelInstallBeforeInstall) {
           FROM_HERE, base::BindOnce(&MockCrxDownloader::OnDownloadComplete,
                                     base::Unretained(this), true, result,
                                     download_metrics));
-      return base::DoNothing();
+      EXPECT_CALL(cancel_callback_, Run(CancelMode::kDeletePartialDownload));
+      return cancel_callback_.Get();
     }
+
+    base::MockCallback<CancelCallback> cancel_callback_;
   };
 
   class MockPingManager : public MockPingManagerImpl {
@@ -5651,23 +5628,20 @@ TEST_F(UpdateClientTest, CancelInstallBeforeDownload) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       DownloadMetrics download_metrics;
       base::FilePath path;
       Result result;
       if (url.GetPath() == "/download/jebgalgnebhfojomionfpkfelancnnkf.crx") {
-        download_metrics.url = url;
-        download_metrics.downloader = DownloadMetrics::kNone;
-        download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 1015;
-        download_metrics.total_bytes = 1015;
-        download_metrics.download_time_ms = 1000;
+        download_metrics = {.url = url,
+                            .downloaded_bytes = 1015,
+                            .total_bytes = 1015,
+                            .download_time_ms = 1000};
 
         EXPECT_TRUE(MakeTestFile(
             GetTestFilePath("jebgalgnebhfojomionfpkfelancnnkf.crx"), &path));
 
-        result.error = 0;
-        result.response = path;
+        result = {.response = path};
       } else {
         ADD_FAILURE();
       }
@@ -5781,7 +5755,6 @@ TEST_F(UpdateClientTest, CheckForUpdate_NoUpdate) {
       EXPECT_EQ(1u, context->components_to_check_for_updates.size());
       const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
       EXPECT_EQ(id, context->components_to_check_for_updates.front());
-      EXPECT_EQ(1u, context->components.count(id));
 
       auto& component = context->components.at(id);
 
@@ -5804,7 +5777,7 @@ TEST_F(UpdateClientTest, CheckForUpdate_NoUpdate) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       ADD_FAILURE();
       return base::DoNothing();
     }
@@ -5884,7 +5857,7 @@ TEST_F(UpdateClientTest, CheckForUpdate_UpdateAvailable) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       ADD_FAILURE();
       return base::DoNothing();
     }
@@ -5976,7 +5949,6 @@ TEST_F(UpdateClientTest, CheckForUpdate_QueueChecks) {
       EXPECT_EQ(1u, context->components_to_check_for_updates.size());
       const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
       EXPECT_EQ(id, context->components_to_check_for_updates.front());
-      EXPECT_EQ(1u, context->components.count(id));
 
       auto& component = context->components.at(id);
 
@@ -5999,7 +5971,7 @@ TEST_F(UpdateClientTest, CheckForUpdate_QueueChecks) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       ADD_FAILURE();
       return base::DoNothing();
     }
@@ -6102,7 +6074,6 @@ TEST_F(UpdateClientTest, CheckForUpdate_Stop) {
       EXPECT_EQ(1u, context->components_to_check_for_updates.size());
       const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
       EXPECT_EQ(id, context->components_to_check_for_updates.front());
-      EXPECT_EQ(1u, context->components.count(id));
 
       auto& component = context->components.at(id);
 
@@ -6125,7 +6096,7 @@ TEST_F(UpdateClientTest, CheckForUpdate_Stop) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       ADD_FAILURE();
       return base::DoNothing();
     }
@@ -6195,7 +6166,7 @@ TEST_F(UpdateClientTest, CheckForUpdate_Errors) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       ADD_FAILURE();
       return base::DoNothing();
     }
@@ -6299,7 +6270,7 @@ TEST_F(UpdateClientTest, UpdateCheck_UpdateDisabled) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       ADD_FAILURE();
       return base::DoNothing();
     }
@@ -6417,22 +6388,17 @@ TEST_F(UpdateClientTest, OneCrxCachedUpdate) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
-      DownloadMetrics download_metrics;
-      download_metrics.url = url;
-      download_metrics.downloader = DownloadMetrics::kNone;
-      download_metrics.error = 0;
-      download_metrics.downloaded_bytes = 54014;
-      download_metrics.total_bytes = 54014;
-      download_metrics.download_time_ms = 2000;
+    CancelCallback DoStartDownload(const GURL& url) override {
+      const DownloadMetrics download_metrics = {.url = url,
+                                                .downloaded_bytes = 54014,
+                                                .total_bytes = 54014,
+                                                .download_time_ms = 2000};
 
       base::FilePath path;
       EXPECT_TRUE(MakeTestFile(
           GetTestFilePath("jebgalgnebhfojomionfpkfelancnnkf.crx"), &path));
 
-      Result result;
-      result.error = 0;
-      result.response = path;
+      const Result result = {.response = path};
 
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(&MockCrxDownloader::OnDownloadProgress,
@@ -6635,7 +6601,7 @@ TEST_F(UpdateClientTest, UnsupportedOperationType) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       ADD_FAILURE() << "Intentionally forcing download to fail here.";
       return base::DoNothing();
     }
@@ -6717,11 +6683,9 @@ class UpdateClientCleanupTest : public UpdateClientTest {
   base::FilePath temp_dir_;
 
   void SetUp() override {
-#if BUILDFLAG(IS_WIN)
-    ASSERT_TRUE(base::GetSecureTempDirectory(&temp_dir_));
-#else   // BUILDFLAG(IS_WIN)
-    ASSERT_TRUE(base::GetTempDir(&temp_dir_));
-#endif  // BUILDFLAG(IS_WIN)
+    std::optional<base::FilePath> temp_dir = GetTempDirectory();
+    ASSERT_TRUE(temp_dir.has_value());
+    temp_dir_ = *temp_dir;
 
     config()->SetProdId(
         base::Uuid::GenerateRandomV4().AsLowercaseString().substr(0, 8));
@@ -6939,7 +6903,7 @@ TEST_F(UpdateClientTest,
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       ADD_FAILURE();
       return base::DoNothing();
     }
@@ -7047,15 +7011,11 @@ TEST_F(UpdateClientTest,
 
 // Tests cancellation of an active download when `UpdateClient::Stop` is called.
 TEST_F(UpdateClientTest, Install_StopCancelsActiveDownload) {
-  base::FilePath temp_dir;
-#if BUILDFLAG(IS_WIN)
-  ASSERT_TRUE(base::GetSecureTempDirectory(&temp_dir));
-#else   // BUILDFLAG(IS_WIN)
-  ASSERT_TRUE(base::GetTempDir(&temp_dir));
-#endif  // BUILDFLAG(IS_WIN)
+  std::optional<base::FilePath> temp_dir = GetTempDirectory();
+  ASSERT_TRUE(temp_dir.has_value());
 
   base::FileEnumerator(
-      temp_dir, /*recursive=*/false, base::FileEnumerator::DIRECTORIES,
+      *temp_dir, /*recursive=*/false, base::FileEnumerator::DIRECTORIES,
       base::StrCat({UTF8ToStringType(config()->GetProdId()),
                     FILE_PATH_LITERAL("_chrome_url_fetcher_")}))
       .ForEach([](const base::FilePath& path) {
@@ -7089,23 +7049,20 @@ TEST_F(UpdateClientTest, Install_StopCancelsActiveDownload) {
    private:
     ~MockCrxDownloader() override = default;
 
-    base::OnceClosure DoStartDownload(const GURL& url) override {
+    CancelCallback DoStartDownload(const GURL& url) override {
       DownloadMetrics download_metrics;
       base::FilePath path;
       Result result;
       if (url.GetPath() == "/download/jebgalgnebhfojomionfpkfelancnnkf.crx") {
-        download_metrics.url = url;
-        download_metrics.downloader = DownloadMetrics::kNone;
-        download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 1015;
-        download_metrics.total_bytes = 1015;
-        download_metrics.download_time_ms = 1000;
+        download_metrics = {.url = url,
+                            .downloaded_bytes = 1015,
+                            .total_bytes = 1015,
+                            .download_time_ms = 1000};
 
         EXPECT_TRUE(MakeTestFile(
             GetTestFilePath("jebgalgnebhfojomionfpkfelancnnkf.crx"), &path));
 
-        result.error = 0;
-        result.response = path;
+        result = {.response = path};
       } else {
         ADD_FAILURE();
       }
@@ -7121,11 +7078,12 @@ TEST_F(UpdateClientTest, Install_StopCancelsActiveDownload) {
                                     base::Unretained(this), true, result,
                                     download_metrics));
 
-      EXPECT_CALL(cancel_callback_, Run()).Times(testing::AtLeast(1));
+      EXPECT_CALL(cancel_callback_, Run(CancelMode::kDeletePartialDownload))
+          .Times(testing::AtLeast(1));
       return cancel_callback_.Get();
     }
 
-    base::MockCallback<base::OnceClosure> cancel_callback_;
+    base::MockCallback<CancelCallback> cancel_callback_;
   };
 
   class MockPingManager : public MockPingManagerImpl {
@@ -7205,7 +7163,7 @@ TEST_F(UpdateClientTest, Install_StopCancelsActiveDownload) {
   EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[4].id);
 
   base::FileEnumerator(
-      temp_dir, /*recursive=*/false, base::FileEnumerator::DIRECTORIES,
+      *temp_dir, /*recursive=*/false, base::FileEnumerator::DIRECTORIES,
       base::StrCat({UTF8ToStringType(config()->GetProdId()),
                     FILE_PATH_LITERAL("_chrome_url_fetcher_")}))
       .ForEach([](const base::FilePath& path) {

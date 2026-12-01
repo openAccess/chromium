@@ -25,16 +25,6 @@ BASE_FEATURE(kGlicAndroidOffscreenRendering, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kGlicChromeStatusIconWin, base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kGlicOSIconVariant,
-#if BUILDFLAG(IS_MAC)
-             base::FEATURE_ENABLED_BY_DEFAULT
-#else
-             base::FEATURE_DISABLED_BY_DEFAULT
-#endif
-);
-const base::FeatureParam<int> kGlicOSIconVariantParam{&kGlicOSIconVariant,
-                                                      "variant", 0};
-
 BASE_FEATURE(kGlicOrphanedReattachment, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kGlicSelectionOverlayPrompt, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -69,15 +59,6 @@ BASE_FEATURE(kGlicClearTurnIdOnPanelWillOpen,
 BASE_FEATURE(kGlicInvoke, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kGlicCreateTabAdjacent, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// When off, disables both live mode and the glic floating panel.
-BASE_FEATURE(kGlicLiveMode,
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
-             base::FEATURE_DISABLED_BY_DEFAULT
-#else
-             base::FEATURE_ENABLED_BY_DEFAULT
-#endif
-);
 
 BASE_FEATURE(kGlicSummarizeVideoSuggestion, base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -175,7 +156,13 @@ const base::FeatureParam<GlicToolbarButtonLocation>
 BASE_FEATURE(kGlicGetTabFaviconById, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kGlicSkipCookieSyncOnOpen, base::FEATURE_DISABLED_BY_DEFAULT);
-BASE_FEATURE(kGlicCookieSyncOnTokenChange, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kGlicCookieSyncOnTokenChange,
+#if BUILDFLAG(IS_ANDROID)
+             base::FEATURE_ENABLED_BY_DEFAULT
+#else
+             base::FEATURE_DISABLED_BY_DEFAULT
+#endif
+);
 const base::FeatureParam<base::TimeDelta> kGlicCookieSyncOnTokenChangeDelay{
     &kGlicCookieSyncOnTokenChange, "delay", base::Seconds(10)};
 const base::FeatureParam<bool> kGlicCookieSyncOnTokenChangeOnlyWhenFreCompleted{
@@ -185,7 +172,13 @@ const base::FeatureParam<base::TimeDelta> kGlicCookieSyncOnErrorMinInterval{
     &kGlicCookieSyncOnError, "min_interval", base::Minutes(5)};
 BASE_FEATURE(kGlicCookieSyncOnOpenEvenIfNoSyncNeeded,
              base::FEATURE_DISABLED_BY_DEFAULT);
-BASE_FEATURE(kGlicCookieSyncEarlyNoStartup, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kGlicCookieSyncEarlyNoStartup,
+#if BUILDFLAG(IS_ANDROID)
+             base::FEATURE_ENABLED_BY_DEFAULT
+#else
+             base::FEATURE_DISABLED_BY_DEFAULT
+#endif
+);
 BASE_FEATURE(kGlicReuseCookies, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kGlicWebClientLoadTimes, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -263,6 +256,9 @@ BASE_FEATURE(kGeic,
 
 const base::FeatureParam<bool> kGeicEnabledParam{&kGeic, "enabled", true};
 
+const base::FeatureParam<std::string> kGeicProductName{
+    &kGeic, "geic-product-name", "Gemini Enterprise"};
+
 BASE_FEATURE(kGeicActuation, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kGeicSsr, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -277,8 +273,27 @@ BASE_FEATURE(kGeicProviderChangePrompt,
 #endif
 );
 
+BASE_FEATURE(kGeicProviderSwitchNotice,
+#if BUILDFLAG(IS_ANDROID)
+             base::FEATURE_DISABLED_BY_DEFAULT
+#else
+             base::FEATURE_ENABLED_BY_DEFAULT
+#endif
+);
+
+BASE_FEATURE(kGeicAnchorEntryPointForOnboardedUsers,
+#if BUILDFLAG(IS_ANDROID)
+             base::FEATURE_DISABLED_BY_DEFAULT
+#else
+             base::FEATURE_ENABLED_BY_DEFAULT
+#endif
+);
+
 const base::FeatureParam<std::string> kGeicGuestURL{&kGeic, "geic-guest-url",
                                                     ""};
+
+const base::FeatureParam<std::string> kGeicSelectableStages{
+    &kGeic, "geic-selectable-stages", ""};
 
 // Default-enabled platforms: all (gates FRE completion whenever GEiC is
 // active).
@@ -316,8 +331,14 @@ BASE_FEATURE(kGlicOptInDialogA11yFix, base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kGlicStructuredYieldMetadata, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Runs the glic client in a PrivilegedWebContents instead of a webview.
-// This is a work in progress. See b/534807813.
-BASE_FEATURE(kGlicNoWebview, base::FEATURE_DISABLED_BY_DEFAULT);
+// TODO(b/587413187): Enable by default on ChromeOS once its rollout completes.
+BASE_FEATURE(kGlicNoWebview,
+#if BUILDFLAG(IS_CHROMEOS)
+             base::FEATURE_DISABLED_BY_DEFAULT
+#else
+             base::FEATURE_ENABLED_BY_DEFAULT
+#endif
+);
 BASE_FEATURE(kGlicDisableHfcr, base::FEATURE_DISABLED_BY_DEFAULT);
 // Default-enabled platforms: all (appends authuser to the NoWebview guest URL).
 BASE_FEATURE(kGlicSetAuthUser, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -347,10 +368,17 @@ BASE_FEATURE(kGlicExperimentalOptInDialogNonScrollable,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 #if BUILDFLAG(IS_ANDROID)
+// TODO(b/586590010): Enable by default and remove once the <600dp experimental
+// opt-in -> Glic bottom-sheet transition is finalized with UX.
+BASE_FEATURE(kGlicExperimentalOptInBottomSheet,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
 BASE_FEATURE(kGlicNativeFreAndroid, base::FEATURE_DISABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_ANDROID)
 
 BASE_FEATURE(kGlicActionFirstFRE, base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kGlicActionFirstSuggestions, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kGlicWarmOnNudge, base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -370,6 +398,9 @@ const base::FeatureParam<bool> kGlicShowLoaderUntilMainPageOnload{
 
 // Default-enabled platforms: all (client data storage API for the Glic guest).
 BASE_FEATURE(kGlicClientDataStorage, base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Default-enabled platforms: all (persisted guest URL query parameters).
+BASE_FEATURE(kGlicGuestUrlQueryParams, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kGlicShowNotTellTutorials, base::FEATURE_DISABLED_BY_DEFAULT);
 const base::FeatureParam<int> kGlicShowNotTellTutorialsArm{
@@ -393,7 +424,6 @@ BASE_FEATURE(kGlicRecordPeriodicInstanceCountMetrics,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kGlicWhatsNewLuminous, base::FEATURE_DISABLED_BY_DEFAULT);
-
 BASE_FEATURE(kGlicBrowserCommandFallback, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE_PARAM(std::string,
                    kGlicBrowserCommandFallbackUrl,
@@ -401,6 +431,8 @@ BASE_FEATURE_PARAM(std::string,
                    "https://support.google.com/chrome/answer/17140089");
 
 BASE_FEATURE(kGlicWhatsNewQuizzes, base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kGlicBrowserCommandInvoke, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kGlicForceFcmExperimentalTriggerFailure,
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -427,8 +459,9 @@ const base::FeatureParam<std::string> kGlicConversationSharingCaptureUrls{
 
 #if BUILDFLAG(IS_ANDROID)
 // crbug.com/577140928
+// Default-enabled platforms: Android only.
 BASE_FEATURE(kGlicExperimentalTriggeringBackgroundOptInNotification,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 const base::FeatureParam<base::TimeDelta>
     kGlicExperimentalTriggeringBackgroundOptInTimeout{
         &kGlicExperimentalTriggeringBackgroundOptInNotification,
@@ -436,5 +469,7 @@ const base::FeatureParam<base::TimeDelta>
 #endif  // BUILDFLAG(IS_ANDROID)
 BASE_FEATURE(kGlicApiBundleResource, base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kGlicDrivePicker, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kGlicCic, base::FEATURE_DISABLED_BY_DEFAULT);
+const base::FeatureParam<std::string> kGlicCicUrl{
+    &kGlicCic, "url", "https://glic-cic.apps.corp.google.com/"};
 }  // namespace features

@@ -4,6 +4,7 @@
 
 #include "content/browser/file_system_access/file_system_access_file_handle_impl.h"
 
+#include "base/byte_size.h"
 #include "base/files/file_error_or.h"
 #include "base/files/file_util.h"
 #include "base/files/safe_base_name.h"
@@ -196,19 +197,37 @@ void FileSystemAccessFileHandleImpl::AsBlob(AsBlobCallback callback) {
   }
 
   if (base::FeatureList::IsEnabled(
-          features::kFileSystemAccessDirectoryIterationBlocklistCheck)) {
-    RunWithSensitiveEntryAccess(
-        url(), display_name(), HandleType::kFile,
-        AccessTrigger::kProgrammaticRead,
-        base::BindOnce(&FileSystemAccessFileHandleImpl::DoAsBlob,
-                       weak_factory_.GetWeakPtr()),
-        base::BindOnce([](AsBlobCallback callback) {
-          std::move(callback).Run(file_system_access_error::FromStatus(
-                                      FileSystemAccessStatus::kSecurityError),
-                                  base::File::Info(), nullptr);
-        }),
-        std::move(callback));
-    return;
+          features::kFileSystemAccessAsBlobBlocklistCheck)) {
+    const bool is_non_absolute_local_path =
+        url().type() == storage::FileSystemType::kFileSystemTypeLocal &&
+        !url().path().IsAbsolute()
+#if BUILDFLAG(IS_ANDROID)
+        && !url().path().IsContentUri()
+#endif
+        ;
+    const bool is_exempt_from_read_blocklist =
+        handle_state().read_blocklist_exempt_path.has_value() &&
+        *handle_state().read_blocklist_exempt_path == url().path() &&
+        !is_non_absolute_local_path
+#if BUILDFLAG(IS_ANDROID)
+        && !url().path().IsContentUri()
+#endif
+        ;
+
+    if (!is_exempt_from_read_blocklist) {
+      RunWithSensitiveEntryAccess(
+          url(), display_name(), HandleType::kFile,
+          AccessTrigger::kProgrammaticRead,
+          base::BindOnce(&FileSystemAccessFileHandleImpl::DoAsBlob,
+                         weak_factory_.GetWeakPtr()),
+          base::BindOnce([](AsBlobCallback callback) {
+            std::move(callback).Run(file_system_access_error::FromStatus(
+                                        FileSystemAccessStatus::kSecurityError),
+                                    base::File::Info(), nullptr);
+          }),
+          std::move(callback));
+      return;
+    }
   }
 
   DoAsBlob(std::move(callback));
@@ -521,10 +540,10 @@ void FileSystemAccessFileHandleImpl::IsSameEntryImpl(
   }
 
   // The two handles are the same if they serialize to the same value.
-  auto serialization = manager()->SerializeURL(
+  std::string serialization = manager()->SerializeURLForEqualityComparison(
       url(), FileSystemAccessPermissionContext::HandleType::kFile);
-  auto other_serialization =
-      manager()->SerializeURL(other->url(), other->type());
+  std::string other_serialization =
+      manager()->SerializeURLForEqualityComparison(other->url(), other->type());
   std::move(callback).Run(file_system_access_error::Ok(),
                           serialization == other_serialization);
 }
@@ -596,13 +615,18 @@ void FileSystemAccessFileHandleImpl::DidResolveMimeTypeForBlob(
       blink::mojom::SerializedBlob::New(uuid, content_type, info.size,
                                         std::move(blob_remote)));
 
+  std::optional<base::ByteSize> file_size;
+  if (info.size >= 0) {
+    file_size = base::ByteSize(static_cast<uint64_t>(info.size));
+  }
+
   GetIOThreadTaskRunner({})->PostTask(
       FROM_HERE,
       base::BindOnce(
           &ChromeBlobStorageContext::CreateFileSystemBlobWithFileAccess,
           base::WrapRefCounted(manager()->blob_context()),
           base::WrapRefCounted(file_system_context()), std::move(blob_receiver),
-          url(), std::move(uuid), std::move(content_type), info.size,
+          url(), std::move(uuid), std::move(content_type), file_size,
           info.last_modified, CreateFileAccessCallback(context().url)));
 }
 
@@ -1014,8 +1038,7 @@ bool FileSystemAccessFileHandleImpl::CanUseCowSwapFile() const {
 void FileSystemAccessFileHandleImpl::GetCloudIdentifiers(
     GetCloudIdentifiersCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DoGetCloudIdentifiers(FileSystemAccessPermissionContext::HandleType::kFile,
-                        std::move(callback));
+  DoGetCloudIdentifiers(std::move(callback));
 }
 
 base::WeakPtr<FileSystemAccessHandleBase>

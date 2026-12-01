@@ -11,16 +11,19 @@
 #include "base/check.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
-#include "base/notimplemented.h"
-#include "base/types/optional_ref.h"
+#include "base/location.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/types/optional_util.h"
 #include "chrome/browser/actor/actor_keyed_service.h"
+#include "chrome/browser/actor/actor_surface.h"
 #include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/actor/actor_surface_registry.h"
 #include "chrome/browser/actor/actor_task.h"
+#include "chrome/browser/actor/actor_task_options.h"
 #include "chrome/browser/actor/execution_engine.h"
 #include "chrome/browser/actor/ui/actor_ui_state_manager.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/common/actor/action_result.h"
 #include "chrome/common/actor_webui.mojom.h"
 #include "components/actor/core/task_source_info.h"
 #include "components/actor/public/mojom/actor_types.mojom.h"
@@ -241,6 +244,20 @@ void PopulateBrowserObservations(
   }
 }
 
+// Returns STATUS_OK if `actor_surface_handle` names a registered surface that
+// no task owns, or the failure status otherwise.
+proto::StartTaskResponse::Status ValidateExistingSurface(
+    ActorKeyedService& actor_service,
+    ActorSurfaceHandle actor_surface_handle) {
+  if (!actor_service.GetSurfaceRegistry().Get(actor_surface_handle)) {
+    return proto::StartTaskResponse::STATUS_TARGET_TAB_NOT_FOUND;
+  }
+  if (actor_service.GetTaskFromActorSurface(actor_surface_handle)) {
+    return proto::StartTaskResponse::STATUS_TARGET_TAB_OWNED_BY_ANOTHER_TASK;
+  }
+  return proto::StartTaskResponse::STATUS_OK;
+}
+
 }  // namespace
 
 ActorKeyedServiceAdapter::ActorKeyedServiceAdapter(
@@ -256,13 +273,13 @@ ActorKeyedServiceAdapter::~ActorKeyedServiceAdapter() = default;
 
 void ActorKeyedServiceAdapter::StartTask(const proto::StartTaskRequest& request,
                                          StartTaskCallback callback) {
-  auto options = webui::mojom::TaskOptions::New();
+  ActorTaskOptions options;
+  options.webui_task_options = webui::mojom::TaskOptions::New();
   if (!request.task_title().empty()) {
-    options->title = request.task_title();
+    options.webui_task_options->title = request.task_title();
   }
 
   proto::StartTaskResponse response;
-  auto execution_mode = ActorKeyedService::ExecutionMode::kHeaded;
   // TODO(crbug.com/576384635): Support binding multiple initial target surfaces
   // and failing task creation on unbindable tabs in ActorKeyedService.
   if (!request.target_surfaces().empty()) {
@@ -273,41 +290,53 @@ void ActorKeyedServiceAdapter::StartTask(const proto::StartTaskRequest& request,
     // the registry lookup below finds no surface.
     if (surface.tab_id() == 0 &&
         surface.execution_mode() == proto::TargetSurface::HEADLESS) {
-      execution_mode = ActorKeyedService::ExecutionMode::kHeadless;
-    } else if (actor_service_->GetSurfaceRegistry().Get(
-                   ActorSurfaceHandle::FromRawValue(surface.tab_id()))) {
-      options->actuation_tab_id = surface.tab_id();
+      options.execution_mode = proto::TargetSurface::HEADLESS;
     } else {
-      response.set_status(
-          proto::StartTaskResponse::STATUS_TARGET_TAB_NOT_FOUND);
-      std::move(callback).Run(TaskId(), std::move(response));
-      return;
+      const proto::StartTaskResponse::Status status = ValidateExistingSurface(
+          *actor_service_, ActorSurfaceHandle::FromRawValue(surface.tab_id()));
+      if (status != proto::StartTaskResponse::STATUS_OK) {
+        response.set_status(status);
+        std::move(callback).Run(TaskId(), std::move(response));
+        return;
+      }
+      options.webui_task_options->actuation_tab_id = surface.tab_id();
     }
+  }
+
+  options.delegate = weak_ptr_factory_.GetWeakPtr();
+  if (request.has_agent_container_config()) {
+    options.agent_container_config = request.agent_container_config();
   }
 
   TaskId task_id = actor_service_->CreateTaskWithOptions(
       TaskSourceInfo(TaskSourceInfo::Client::kBrowserActuator,
                      /*id=*/std::nullopt),
-      enterprise_policy_checker_, std::move(options),
-      weak_ptr_factory_.GetWeakPtr(),
+      enterprise_policy_checker_,
       ui::ActorUiStateManager::Get(actor_service_->GetProfile()),
-      /*initial_invocation_source=*/std::nullopt,
-      ActorKeyedService::AllowedSchemes::kRequireHttpsOrHttp,
-      request.has_agent_container_config()
-          ? base::optional_ref(request.agent_container_config())
-          : std::nullopt,
-      execution_mode);
+      std::move(options));
 
   if (!request.target_surfaces().empty()) {
-    // The task's initial surface is either the surface in `tab_id` or the
-    // headless surface that ActorKeyedService created for the task.
     ActorTask* task = actor_service_->GetTask(task_id);
     CHECK(task);
+    // A new task's last actuated surface is the surface it bound at creation:
+    // the surface in `tab_id` or a new headless surface.
+    const ActorSurfaceHandle bound_handle = task->GetLastActuatedActorSurface();
+    const ActorSurface* bound_actor_surface =
+        actor_service_->GetSurfaceRegistry().Get(bound_handle);
+    if (!bound_actor_surface) {
+      actor_service_->StopTask(task_id,
+                               ActorTask::StoppedReason::kChromeFailure);
+      response.set_status(
+          proto::StartTaskResponse::STATUS_TARGET_TAB_NOT_FOUND);
+      std::move(callback).Run(TaskId(), std::move(response));
+      return;
+    }
     proto::StartTaskResponse::BoundSurface* bound_surface =
         response.add_bound_surfaces();
-    bound_surface->set_tab_id(task->GetLastActuatedActorSurface().raw_value());
-    bound_surface->set_execution_mode(
-        request.target_surfaces(0).execution_mode());
+    bound_surface->set_tab_id(bound_handle.raw_value());
+    bound_surface->set_execution_mode(bound_actor_surface->IsTab()
+                                          ? proto::TargetSurface::HEADED
+                                          : proto::TargetSurface::HEADLESS);
   }
 
   response.set_status(proto::StartTaskResponse::STATUS_OK);
@@ -464,9 +493,12 @@ void ActorKeyedServiceAdapter::RequestToShowCredentialSelectionDialog(
     const base::flat_map<std::string, gfx::Image>& icons,
     const std::vector<actor_login::Credential>& credentials,
     CredentialSelectedCallback callback) {
-  // TODO(crbug.com/565389892): Forward credential selection request over
-  // transport.
-  NOTIMPLEMENTED();
+  // TODO(crbug.com/591850687): Forward credential selection request over
+  // transport instead of failing the task.
+  auto response = webui::mojom::SelectCredentialDialogResponse::New();
+  response->task_id = task_id.value();
+  FailTaskForUnsupportedRequest(
+      task_id, base::BindOnce(std::move(callback), std::move(response)));
 }
 
 void ActorKeyedServiceAdapter::RequestToShowUserConfirmationDialog(
@@ -474,18 +506,33 @@ void ActorKeyedServiceAdapter::RequestToShowUserConfirmationDialog(
     const url::Origin& navigation_origin,
     bool for_blocklisted_origin,
     UserConfirmationDialogCallback callback) {
-  // TODO(crbug.com/565389892): Forward user confirmation request over
-  // transport.
-  NOTIMPLEMENTED();
+  // TODO(crbug.com/591851144): Forward user confirmation request over
+  // transport instead of failing the task.
+  FailTaskForUnsupportedRequest(
+      task_id,
+      base::BindOnce(
+          std::move(callback),
+          webui::mojom::UserConfirmationDialogResponse::New(
+              webui::mojom::ConfirmationRequestResult::NewPermissionGranted(
+                  false))));
 }
 
 void ActorKeyedServiceAdapter::RequestToConfirmNavigation(
     TaskId task_id,
     const url::Origin& navigation_origin,
     NavigationConfirmationCallback callback) {
-  // TODO(crbug.com/565389892): Forward navigation confirmation request over
-  // transport.
-  NOTIMPLEMENTED();
+  // TODO(crbug.com/591850700): Forward navigation confirmation request over
+  // transport. Until then, auto-approve without stopping the task so
+  // navigations can complete, and revisit the `Actor.NavigationGating` metrics
+  // this records. The response is posted so the requesting tool is never
+  // re-entered.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          std::move(callback),
+          webui::mojom::NavigationConfirmationResponse::New(
+              webui::mojom::ConfirmationRequestResult::NewPermissionGranted(
+                  true))));
 }
 
 void ActorKeyedServiceAdapter::RequestToShowAutofillSuggestionsDialog(
@@ -493,25 +540,69 @@ void ActorKeyedServiceAdapter::RequestToShowAutofillSuggestionsDialog(
     std::vector<autofill::ActorFormFillingRequest> requests,
     base::WeakPtr<AutofillSelectionDialogEventHandler> event_handler,
     AutofillSuggestionSelectedCallback callback) {
-  // TODO(crbug.com/565389892): Forward autofill suggestions request over
-  // transport.
-  NOTIMPLEMENTED();
+  // TODO(crbug.com/591851968): Forward autofill suggestions request over
+  // transport instead of failing the task.
+  FailTaskForUnsupportedRequest(
+      task_id,
+      base::BindOnce(
+          std::move(callback),
+          webui::mojom::SelectAutofillSuggestionsDialogResponse::New(
+              task_id.value(),
+              webui::mojom::SelectAutofillSuggestionsDialogResult::
+                  NewErrorReason(
+                      webui::mojom::SelectAutofillSuggestionsDialogErrorReason::
+                          kNoActorTaskDelegate))));
 }
 
 void ActorKeyedServiceAdapter::RequestToShowGmailOtpOptInDialog(
     TaskId task_id,
     GmailOtpOptInCallback callback) {
-  // TODO(crbug.com/565389892): Forward Gmail OTP opt-in request over transport.
-  NOTIMPLEMENTED();
+  // TODO(crbug.com/591851224): Forward Gmail OTP opt-in request over transport
+  // instead of failing the task.
+  FailTaskForUnsupportedRequest(
+      task_id,
+      base::BindOnce(
+          std::move(callback),
+          webui::mojom::GmailOtpOptInResult::NewErrorReason(
+              webui::mojom::GmailOtpErrorReason::kRequestPromiseNoSubscriber)));
 }
 
 void ActorKeyedServiceAdapter::RequestToShowGmailOtpConfirmationDialog(
     TaskId task_id,
     const std::string& verification_code,
+    const std::string& sender_address,
     GmailOtpConfirmationCallback callback) {
-  // TODO(crbug.com/565389892): Forward Gmail OTP confirmation request over
-  // transport.
-  NOTIMPLEMENTED();
+  // TODO(crbug.com/591850809): Forward Gmail OTP confirmation request over
+  // transport instead of failing the task.
+  FailTaskForUnsupportedRequest(
+      task_id,
+      base::BindOnce(
+          std::move(callback),
+          webui::mojom::GmailOtpConfirmationResult::NewErrorReason(
+              webui::mojom::GmailOtpErrorReason::kRequestPromiseNoSubscriber)));
+}
+
+void ActorKeyedServiceAdapter::FailTaskForUnsupportedRequest(
+    TaskId task_id,
+    base::OnceClosure respond) {
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&ActorKeyedServiceAdapter::RespondAndStopTask,
+                                weak_ptr_factory_.GetWeakPtr(), task_id,
+                                std::move(respond)));
+}
+
+void ActorKeyedServiceAdapter::RespondAndStopTask(TaskId task_id,
+                                                  base::OnceClosure respond) {
+  std::move(respond).Run();
+  actor_service_->StopTask(task_id, ActorTask::StoppedReason::kChromeFailure);
+}
+
+void ActorKeyedServiceAdapter::DidToolValidation(
+    TaskId task_id,
+    const ToolRequest& request,
+    ToolValidationCallback callback) {
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(std::move(callback), MakeOkResult()));
 }
 
 }  // namespace actor

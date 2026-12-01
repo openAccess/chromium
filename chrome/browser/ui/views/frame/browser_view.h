@@ -5,6 +5,7 @@
 #ifndef CHROME_BROWSER_UI_VIEWS_FRAME_BROWSER_VIEW_H_
 #define CHROME_BROWSER_UI_VIEWS_FRAME_BROWSER_VIEW_H_
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
@@ -15,8 +16,8 @@
 #include "base/containers/enum_set.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
-#include "base/task/cancelable_task_tracker.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "build/build_config.h"
@@ -83,8 +84,6 @@ class ContentsContainerView;
 class ContentsWebView;
 class CustomFloatingCorner;
 struct DropData;
-class ExclusiveAccessBubbleViews;
-class ExclusiveAccessBubbleViewsContext;
 class GlobalErrorService;
 class InfoBarContainerView;
 class LocationBarView;
@@ -329,13 +328,6 @@ class BrowserView : public BrowserWindow,
 
   // Setter for the BrowserView's TabSearchBubbleHost instance.
   void UpdateTabSearchBubbleHost();
-
-  // Accessor for the ExclusiveAccessBubble.
-  ExclusiveAccessBubbleViews* GetExclusiveAccessBubble();
-
-  // Test-specific accessor for the bubble view context.
-  ExclusiveAccessBubbleViewsContext*
-  GetExclusiveAccessBubbleViewsContextForTesting();
 
   // Returns true if the top UI are visible on screen.
   bool GetTabStripVisible() const;
@@ -637,7 +629,6 @@ class BrowserView : public BrowserWindow,
       base::OnceClosure failure_callback,
       const SurveyBitsData& product_specific_bits_data,
       const SurveyStringData& product_specific_string_data) override;
-  ExclusiveAccessContext* GetExclusiveAccessContext() override;
   std::string GetWorkspace() const override;
   bool IsVisibleOnAllWorkspaces() const override;
 
@@ -660,7 +651,7 @@ class BrowserView : public BrowserWindow,
       TabStripModel* tab_strip_model,
       const TabStripModelChange& change,
       const TabStripSelectionChange& selection) override;
-  void OnTabBlockedStateChanged(tabs::TabInterface* tab) override;
+  void OnTabBlockedStateChanged(tabs::TabHandle tab) override;
   void OnSplitTabChanged(const SplitTabChange& change) override;
   void TabStripEmpty() override;
   void WillCloseAllTabs(TabStripModel* tab_strip_model) override;
@@ -847,6 +838,8 @@ class BrowserView : public BrowserWindow,
   void DeleteBrowserWindow() final;
 
  private:
+  friend class BrowserViewExclusiveAccessContext;
+
   // Do not friend BrowserViewLayout. Use the BrowserViewLayoutDelegate
   // interface to keep these two classes decoupled and testable.
   friend class BrowserViewLayoutDelegateImpl;
@@ -1101,12 +1094,6 @@ class BrowserView : public BrowserWindow,
   // `frame_timing_details` contains the paint timing information of the frame.
   void OnFirstPresentation(const viz::FrameTimingDetails& frame_timing_details);
 
-  // TODO(crbug.com/461955649): Move ExclusiveAccessContextImpl out of
-  // BrowserView and make it shared so BrowserWindowFeatures can own it
-  // directly.
-  class ExclusiveAccessContextImpl;
-  std::unique_ptr<ExclusiveAccessContextImpl> exclusive_access_context_;
-
   // The BrowserWidget that owns this view.
   std::unique_ptr<BrowserWidget> browser_widget_;
 
@@ -1357,10 +1344,19 @@ class BrowserView : public BrowserWindow,
           base::BindRepeating(&BrowserView::TouchModeChanged,
                               base::Unretained(this)));
 
-  // If the Window Placement experiment is enabled and fullscreen is requested
-  // on a particular display, this closure will be called after fullscreen is
-  // exited to restore the original pre-fullscreen bounds of the window.
-  base::OnceClosure restore_pre_fullscreen_bounds_callback_;
+#if BUILDFLAG(IS_LINUX)
+  // Captures the browser window's pre-fullscreen placement and origin display
+  // so cross-screen fullscreen transitions can restore the window onto its
+  // original display even if display origins shift while in fullscreen.
+  struct PreFullscreenState {
+    gfx::Rect bounds;
+    int64_t display_id;
+    gfx::Rect display_bounds;
+    bool was_maximized = false;
+    bool restore_on_exit = false;
+  };
+  std::optional<PreFullscreenState> pre_fullscreen_state_;
+#endif
 
   base::ScopedObservation<views::FocusManager, views::FocusChangeListener>
       focus_manager_observation_{this};
@@ -1395,6 +1391,8 @@ class BrowserView : public BrowserWindow,
 
   // True if the browser window has been shown at least once.
   bool window_has_shown_ = false;
+
+  bool document_pip_create_result_recorded_ = false;
 
 #if BUILDFLAG(IS_WIN)
   class PipExclusionObserverImpl;

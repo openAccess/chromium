@@ -19,6 +19,7 @@
 #include "components/permissions/permission_prompt.h"
 #include "components/permissions/permission_request_manager.h"
 #include "components/permissions/permission_util.h"
+#include "components/permissions/resolvers/permission_prompt_options.h"
 #include "ui/views/view_tracker.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_observer.h"
@@ -141,7 +142,8 @@ class ChipController : public permissions::PermissionRequestManager::Observer,
   ContentSettingBubbleContents* GetContentSettingBubbleContentsForTesting();
 
   void ClosePermissionPrompt();
-  void PromptDecided(permissions::PermissionAction action);
+  void PromptDecided(permissions::PermissionAction action,
+                     const PromptOptions& prompt_options = std::monostate());
 
   PermissionPromptChipModel* permission_prompt_model() {
     return permission_prompt_model_.get();
@@ -228,15 +230,17 @@ class ChipController : public permissions::PermissionRequestManager::Observer,
   void ShowPermissionUi(
       base::WeakPtr<permissions::PermissionPrompt::Delegate> delegate);
 
-  // Permission prompt bubble functiontionality.
-  void OpenPermissionPromptBubble();
+  // Permission prompt bubble functionality. `user_initiated` is true when
+  // the bubble is opened because the user pressed the chip, as opposed to it
+  // opening directly as a result of JS API invocation.
+  void OpenPermissionPromptBubble(bool user_initiated);
 
   // Called from `chip_->WaitForAnchor()` once the chip's anchor is ready.
   // For native Views, this is invoked synchronously; for WebUI, this may be
   // invoked asynchronously once the WebUI element registers over Mojo. The
   // loud bubble then looks up the chip anchor itself when it's created, and
   // the quiet bubble anchors to the location bar.
-  void OnPromptBubbleAnchorReady();
+  void OnPromptBubbleAnchorReady(bool user_initiated);
   void ClosePermissionPromptBubbleWithReason(
       views::Widget::ClosedReason reason);
 
@@ -244,7 +248,7 @@ class ChipController : public permissions::PermissionRequestManager::Observer,
 
   // Event handling.
   void ObservePromptBubble();
-  void OnPromptBubbleDismissed();
+  void OnPromptBubbleDismissed(const PromptOptions& prompt_options);
   void OnPromptExpired();
   void OnRequestChipButtonPressed();
 
@@ -316,6 +320,7 @@ class ChipController : public permissions::PermissionRequestManager::Observer,
 
   // Keep prompt's decision until the prompt's widget is removed.
   std::optional<permissions::PermissionAction> prompt_decision_;
+  PromptOptions prompt_options_ = std::monostate();
 
   base::ScopedClosureRunner disallowed_custom_cursors_scope_;
 

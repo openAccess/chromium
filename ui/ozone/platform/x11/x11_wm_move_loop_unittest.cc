@@ -7,11 +7,14 @@
 #include <memory>
 
 #include "base/memory/raw_ptr.h"
+#include "base/task/single_thread_task_runner.h"
+#include "base/test/bind.h"
 #include "base/test/task_environment.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/events/platform/x11/x11_event_source.h"
 #include "ui/gfx/geometry/vector2d.h"
 #include "ui/gfx/x/connection.h"
+#include "ui/gfx/x/keysyms/keysyms.h"
 #include "ui/gfx/x/xinput.h"
 #include "ui/gfx/x/xproto.h"
 
@@ -77,6 +80,29 @@ TEST_F(X11WmMoveLoopTest, ReturnsImmediatelyWithoutButtonPressed) {
     EXPECT_TRUE(move_loop.Run(gfx::Vector2d(10, 10), window_mapped));
     EXPECT_FALSE(IsRawButtonReleaseSelected(*connection_));
   }
+}
+
+// Escape cancels the move loop, so the drag can be reverted. Input is not
+// faked with XTest since tests may share the X server.
+TEST_F(X11WmMoveLoopTest, EscapeCancels) {
+  class ButtonDownMoveLoop : public X11WmMoveLoop {
+   public:
+    using X11WmMoveLoop::X11WmMoveLoop;
+    bool IsLeftButtonDown() override { return true; }
+  };
+  ButtonDownMoveLoop move_loop(*connection_, connection_->default_root(),
+                               window_);
+
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindLambdaForTesting([&]() {
+        x11::Input::RawDeviceEvent key_press{
+            .opcode = x11::Input::RawDeviceEvent::RawKeyPress,
+            .detail =
+                static_cast<uint32_t>(connection_->KeysymToKeycode(XK_Escape)),
+        };
+        connection_->DispatchEvent(x11::Event(false, std::move(key_press)));
+      }));
+  EXPECT_FALSE(move_loop.Run(gfx::Vector2d(), /*window_mapped=*/false));
 }
 
 }  // namespace ui

@@ -993,7 +993,7 @@ void PageInfo::OpenContentSettingsExceptions(
 #if BUILDFLAG(IS_ANDROID)
   NOTREACHED();
 #else
-  RecordPageInfoAction(page_info::PAGE_INFO_CONNECTION_HELP_OPENED);
+  RecordPageInfoAction(page_info::PAGE_INFO_SITE_SETTINGS_OPENED);
   delegate_->OpenContentSettingsExceptions(content_settings_type);
 #endif
 }
@@ -1075,6 +1075,18 @@ void PageInfo::ComputeUIInputs(const GURL& url) {
 #if BUILDFLAG(IS_ANDROID)
     identity_status_description_android_ =
         l10n_util::GetStringUTF16(IDS_PAGE_INFO_INTERNAL_PAGE);
+#endif
+    site_connection_status_ = SITE_CONNECTION_STATUS_INTERNAL_PAGE;
+    return;
+  }
+
+  if (url.SchemeIs(content::kChromeDevToolsScheme)) {
+    // On Android, internal and DevTools pages are handled by PageInfo rather
+    // than InternalPageInfoBubbleView.
+    site_identity_status_ = SITE_IDENTITY_STATUS_DEVTOOLS_PAGE;
+#if BUILDFLAG(IS_ANDROID)
+    identity_status_description_android_ =
+        l10n_util::GetStringUTF16(IDS_PAGE_INFO_DEVTOOLS_PAGE);
 #endif
     site_connection_status_ = SITE_CONNECTION_STATUS_INTERNAL_PAGE;
     return;

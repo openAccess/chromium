@@ -221,6 +221,7 @@ public class ChromeContextMenuPopulatorTest {
         mAutomotiveRule.setIsAutomotive(false);
         DownloadUtils.setIsDownloadRestrictedByPolicyForTesting(TriState.FALSE);
         NativeLibraryTestUtils.loadNativeLibraryNoBrowserProcess();
+        GlicEnabling.setEnabledForTesting(false);
         ExternalAuthUtils.setInstanceForTesting(mExternalAuthUtils);
         SendTabToSelfAndroidBridgeJni.setInstanceForTesting(mSendTabToSelfAndroidBridgeNatives);
         when(mSendTabToSelfAndroidBridgeNatives.getEntryPointDisplayReason(any(), anyString()))
@@ -4336,6 +4337,7 @@ public class ChromeContextMenuPopulatorTest {
     @UiThreadTest
     @DisableFeatures(ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU)
     public void testAskGeminiForLinkIneligibleWhenFlagDisabled() {
+        GlicEnabling.setEnabledForTesting(true);
         ContextMenuParams params = getHttpLinkParams();
         initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, params);
         assertFalse(mPopulator.shouldShowAskGeminiForLink());
@@ -4449,7 +4451,6 @@ public class ChromeContextMenuPopulatorTest {
     @UiThreadTest
     @EnableFeatures({
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
-        ChromeFeatureList.GLIC_SHARE_IMAGE,
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
     public void testAskGeminiForImageEligibleWhenFlagAndParamEnabled() {
@@ -4468,9 +4469,9 @@ public class ChromeContextMenuPopulatorTest {
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
-    @DisableFeatures(ChromeFeatureList.GLIC_SHARE_IMAGE)
     public void testAskGeminiForImageIneligibleWhenShareImageDisabled() {
         GlicEnabling.setEnabledForTesting(true);
+        GlicEnabling.setShareImageEnabledForTesting(false);
         ContextMenuParams params = getImageParams();
         initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, params);
         assertFalse(mPopulator.shouldShowAskGeminiForImage());
@@ -4481,7 +4482,6 @@ public class ChromeContextMenuPopulatorTest {
     @UiThreadTest
     @EnableFeatures({
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU,
-        ChromeFeatureList.GLIC_SHARE_IMAGE,
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
     public void testAskGeminiForImageIneligibleWhenParamDisabled() {
@@ -4497,7 +4497,6 @@ public class ChromeContextMenuPopulatorTest {
     @UiThreadTest
     @EnableFeatures({
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
-        ChromeFeatureList.GLIC_SHARE_IMAGE,
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
     public void testAskGeminiForImageIneligibleWhenIncognito() {
@@ -4514,7 +4513,6 @@ public class ChromeContextMenuPopulatorTest {
     @UiThreadTest
     @EnableFeatures({
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
-        ChromeFeatureList.GLIC_SHARE_IMAGE,
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
     public void testAskGeminiForImageIneligibleOnAutomotive() {
@@ -4530,7 +4528,6 @@ public class ChromeContextMenuPopulatorTest {
     @UiThreadTest
     @EnableFeatures({
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
-        ChromeFeatureList.GLIC_SHARE_IMAGE,
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
     public void testBuildContextMenu_askGeminiImageIncludedWhenEnabled() {
@@ -4551,10 +4548,10 @@ public class ChromeContextMenuPopulatorTest {
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
-    @DisableFeatures(ChromeFeatureList.GLIC_SHARE_IMAGE)
     public void testBuildContextMenu_askGeminiImageOmittedWhenDisabled() {
         setAllMandatoryFlowsComplete();
         GlicEnabling.setEnabledForTesting(true);
+        GlicEnabling.setShareImageEnabledForTesting(false);
         ContextMenuParams params = getImageParams();
         initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, params);
         List<ModelList> menuState = mPopulator.buildContextMenu();
@@ -4566,7 +4563,6 @@ public class ChromeContextMenuPopulatorTest {
     @UiThreadTest
     @EnableFeatures({
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
-        ChromeFeatureList.GLIC_SHARE_IMAGE,
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
     public void testOnItemSelected_askGemini_image() {
@@ -4701,7 +4697,6 @@ public class ChromeContextMenuPopulatorTest {
     @UiThreadTest
     @EnableFeatures({
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
-        ChromeFeatureList.GLIC_SHARE_IMAGE,
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
     public void testOnMenuClosed_imageLinkImageClicked_recordsLinkIgnoredAndImageExecuted() {

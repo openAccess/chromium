@@ -38,6 +38,7 @@ import org.chromium.chrome.browser.tab.WebContentsState;
 import org.chromium.chrome.browser.tabmodel.TabGroupMergeNotificationType;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabRemover;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.base.WindowAndroid;
 
 import java.util.Collections;
@@ -135,7 +136,7 @@ public class LiveBackgroundTabTest {
         Tab attached = mLiveBackgroundTab.attachTab(mTabModel, 2, placeholderState);
 
         assertSame(mTab, attached);
-        verify(mTab).setTabGroupId(placeholderGroupToken);
+        verify(mTab).setTabGroupId(TabGroupId.fromOptionalToken(placeholderGroupToken));
         assertNull(placeholderState.contentsState);
         verify(mTabModel).pinTab(TAB_ID, /* showUngroupDialog= */ false);
         verify(mTabModel).moveTab(TAB_ID, 2);
@@ -289,7 +290,7 @@ public class LiveBackgroundTabTest {
         mLiveBackgroundTab =
                 new LiveBackgroundTab(mPool, mTab, PLACEHOLDER_TAB_ID, /* originalTabIndex= */ 1);
 
-        Token groupId = Token.createRandom();
+        TabGroupId groupId = TabGroupId.generateNew();
         when(mTabModel.indexOf(mTab)).thenReturn(TabModel.INVALID_TAB_INDEX);
         when(mTabModel.getTabById(PLACEHOLDER_TAB_ID)).thenReturn(mPlaceholderTab);
         when(mTabModel.indexOf(mPlaceholderTab)).thenReturn(1);

@@ -14,6 +14,7 @@
 #import "base/containers/to_vector.h"
 #import "base/functional/bind.h"
 #import "base/functional/callback.h"
+#import "base/i18n/language_tag.h"
 #import "base/memory/ptr_util.h"
 #import "base/notreached.h"
 #import "base/strings/string_util.h"
@@ -34,6 +35,7 @@
 #import "components/autofill/core/browser/logging/log_manager.h"
 #import "components/autofill/core/browser/logging/log_router.h"
 #import "components/autofill/core/browser/payments/payments_network_interface.h"
+#import "components/autofill/core/browser/permissions/autofill_ai/autofill_ai_permission_util.h"
 #import "components/autofill/core/browser/permissions/autofill_policy_service.h"
 #import "components/autofill/core/browser/permissions/device_reauth_util.h"
 #import "components/autofill/core/browser/single_field_fillers/single_field_fill_router.h"
@@ -93,6 +95,7 @@
 #import "ios/chrome/browser/infobars/model/infobar_ios.h"
 #import "ios/chrome/browser/infobars/model/infobar_utils.h"
 #import "ios/chrome/browser/intelligence/actor/model/actor_tab_helper.h"
+#import "ios/chrome/browser/intelligence/actor/public/actor_control_state.h"
 #import "ios/chrome/browser/intelligence/bwg/utils/gemini_availability.h"
 #import "ios/chrome/browser/intelligence/bwg/utils/gemini_prefs.h"
 #import "ios/chrome/browser/metrics/model/google_groups_manager_factory.h"
@@ -117,12 +120,26 @@
 #import "ios/chrome/common/channel_info.h"
 #import "ios/web/public/web_state.h"
 #import "services/network/public/cpp/shared_url_loader_factory.h"
-#import "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
 
 using personal_context::PersonalContextEligibilityService;
 using personal_context::PersonalContextEligibilityState;
 
 namespace autofill {
+
+namespace {
+
+// Returns true when `control_state` indicates an active actor task on the tab.
+bool IsInActorMode(actor::ActorControlState control_state) {
+  switch (control_state) {
+    case actor::ActorControlState::kInactive:
+      return false;
+    case actor::ActorControlState::kActorControlled:
+    case actor::ActorControlState::kUserControlled:
+      return true;
+  }
+}
+
+}  // namespace
 
 // Delay before allowing dismissal of the Save/Update dialog for Autofill AI
 // forms. This allows enough time to show the confirmation checkmark that the
@@ -153,6 +170,9 @@ ChromeAutofillClientIOS::ChromeAutofillClientIOS(
       ablation_study_(GetApplicationContext()->GetLocalState()),
       form_predictions_tracker_(
           std::make_unique<FormPredictionsTracker>(this)) {
+  if (infobar_manager_) {
+    infobar_manager_observation_.Observe(infobar_manager_);
+  }
   if (base::FeatureList::IsEnabled(features::kAutofillAiWithDataSchema)) {
     autofill_ai_manager_ = std::make_unique<AutofillAiManager>(
         this, StrikeDatabaseFactory::GetForProfile(profile));
@@ -206,17 +226,23 @@ ChromeAutofillClientIOS::ChromeAutofillClientIOS(
   if (web_state) {
     if (ActorTabHelper* actor_tab_helper =
             ActorTabHelper::FromWebState(web_state)) {
-      actor_actuation_state_subscription_ =
-          actor_tab_helper->AddActuationStateChangedCallback(
-              base::BindRepeating(
-                  &ChromeAutofillClientIOS::OnActorTaskStateChange,
-                  weak_ptr_factory_.GetWeakPtr()));
+      actor_control_state_subscription_ =
+          actor_tab_helper->AddControlStateChangedCallback(base::BindRepeating(
+              &ChromeAutofillClientIOS::OnActorTaskStateChange,
+              weak_ptr_factory_.GetWeakPtr()));
     }
   }
 }
 
 ChromeAutofillClientIOS::~ChromeAutofillClientIOS() {
   HideSuggestions(SuggestionHidingReason::kTabGone, /*product=*/std::nullopt);
+}
+
+void ChromeAutofillClientIOS::OnManagerWillBeDestroyed(
+    infobars::InfoBarManager* manager) {
+  CHECK(infobar_manager_observation_.IsObservingSource(manager));
+  infobar_manager_observation_.Reset();
+  infobar_manager_ = nullptr;
 }
 
 void ChromeAutofillClientIOS::SetBaseViewController(
@@ -242,8 +268,7 @@ bool ChromeAutofillClientIOS::IsOffTheRecord() const {
 
 scoped_refptr<network::SharedURLLoaderFactory>
 ChromeAutofillClientIOS::GetURLLoaderFactory() {
-  return base::MakeRefCounted<network::WeakWrapperSharedURLLoaderFactory>(
-      web_state()->GetBrowserState()->GetURLLoaderFactory());
+  return web_state()->GetBrowserState()->GetSharedURLLoaderFactory();
 }
 
 AutofillCrowdsourcingManager&
@@ -524,6 +549,9 @@ void ChromeAutofillClientIOS::ConfirmSaveAddressProfile(
     const AutofillProfile* original_profile,
     SaveAddressBubbleType save_address_bubble_type,
     AddressProfileSavePromptCallback callback) {
+  if (!infobar_manager_) {
+    return;
+  }
   for (infobars::InfoBar* infobar : infobar_manager_->infobars()) {
     AutofillSaveUpdateAddressProfileDelegateIOS* existing_delegate =
         AutofillSaveUpdateAddressProfileDelegateIOS::FromInfobarDelegate(
@@ -551,8 +579,7 @@ void ChromeAutofillClientIOS::ConfirmSaveAddressProfile(
   }
 
   auto delegate = std::make_unique<AutofillSaveUpdateAddressProfileDelegateIOS>(
-      profile, original_profile, GetUserEmail(),
-      std::string(GetAppLocale().tag_string()),
+      profile, original_profile, GetUserEmail(), GetAppLocale(),
       save_address_bubble_type == SaveAddressBubbleType::kMigrateToAccount,
       std::move(callback));
 
@@ -798,7 +825,7 @@ bool ChromeAutofillClientIOS::IsTabInActorMode() const {
     return true;
   }
   ActorTabHelper* actor_tab_helper = ActorTabHelper::FromWebState(web_state());
-  return actor_tab_helper && actor_tab_helper->IsActuating();
+  return actor_tab_helper && IsInActorMode(actor_tab_helper->GetControlState());
 }
 
 bool ChromeAutofillClientIOS::ShouldFormatForLargeKeyboardAccessory() const {
@@ -896,6 +923,9 @@ PasswordFormClassification ChromeAutofillClientIOS::ClassifyAsPasswordForm(
 
 AutofillSaveCardInfoBarDelegateIOS*
 ChromeAutofillClientIOS::GetAutofillSaveCardInfoBarDelegateIOS() {
+  if (!infobar_manager_) {
+    return nullptr;
+  }
   const auto save_card_infobar = std::ranges::find(
       infobar_manager_->infobars(),
       infobars::InfoBarDelegate::AUTOFILL_CC_INFOBAR_DELEGATE_MOBILE,
@@ -907,6 +937,9 @@ ChromeAutofillClientIOS::GetAutofillSaveCardInfoBarDelegateIOS() {
 }
 
 void ChromeAutofillClientIOS::RemoveAutofillSaveCardInfoBar() {
+  if (!infobar_manager_) {
+    return;
+  }
   const auto save_card_infobar = std::ranges::find(
       infobar_manager_->infobars(),
       infobars::InfoBarDelegate::AUTOFILL_CC_INFOBAR_DELEGATE_MOBILE,
@@ -924,7 +957,7 @@ void ChromeAutofillClientIOS::ShowEntityImportBubble(
     EntityImportPromptResultCallback prompt_result_callback) {
   // Enhanced Autofill is only available to signed-in users.
   std::optional<std::u16string> user_email = GetUserEmail();
-  if (!user_email.has_value()) {
+  if (!user_email.has_value() || !infobar_manager_) {
     std::move(prompt_result_callback)
         .Run(AutofillAiBubbleResult::kUnknown, std::nullopt, {});
     return;
@@ -940,22 +973,13 @@ void ChromeAutofillClientIOS::ShowEntityImportBubble(
     infobar_manager_->RemoveInfoBar(*existing_infobar);
   }
 
-  // TODO(crbug.com/573949431): Update the logic to decide
-  // `show_explicit_decline_button` using Emmett Account Location:
-  // 1. GDPR countries: `show_explicit_decline_button = true`.
-  // 2. Non-GDPR countries: `show_explicit_decline_button = false`.
-  // 3. Unavailable or unknown Emmett country: Suppress the save prompt.
   const bool show_explicit_decline_button =
-      base::FeatureList::IsEnabled(
-          features::kAutofillRegionalizedPrivatePassesUxRefine) &&
-      GetWalletPassType(new_entity.type(), new_entity.record_type()) ==
-          EntityInstance::WalletPassType::kPrivate;
+      MustShowEquallyWeightedButtons(identity_manager_, new_entity.type());
 
   SaveEntityParams params(
       std::move(new_entity), std::move(old_entity), *std::move(user_email),
       save_is_synchronous, std::move(prompt_result_callback),
-      std::move(public_passes_notice),
-      /*show_explicit_decline_button=*/show_explicit_decline_button);
+      std::move(public_passes_notice), show_explicit_decline_button);
 
   auto delegate = std::make_unique<AutofillAiSaveEntityInfoBarDelegateIOS>(
       std::move(params),
@@ -997,6 +1021,9 @@ void ChromeAutofillClientIOS::ShowAutofillAiFetchEntityFailureNotification() {
 }
 
 void ChromeAutofillClientIOS::ShowAutofillAiPreFetchFailureNotification() {
+  if (!infobar_manager_) {
+    return;
+  }
   const auto existing_infobar =
       std::ranges::find(infobar_manager_->infobars(),
                         infobars::InfoBarDelegate::
@@ -1020,6 +1047,9 @@ void ChromeAutofillClientIOS::ShowAutofillAiPrivateInferenceNotice() {
 
 AutofillAiSaveEntityInfoBarDelegateIOS*
 ChromeAutofillClientIOS::GetAutofillAiSaveEntityInfoBarDelegateIOS() {
+  if (!infobar_manager_) {
+    return nullptr;
+  }
   const auto existing_infobar = std::ranges::find(
       infobar_manager_->infobars(),
       infobars::InfoBarDelegate::AUTOFILL_AI_SAVE_ENTITY_INFOBAR_DELEGATE_IOS,
@@ -1055,8 +1085,10 @@ void ChromeAutofillClientIOS::ShowAutofillAiSaveUpdateUI() {
   }
 }
 
-void ChromeAutofillClientIOS::OnActorTaskStateChange(bool is_actuating) {
-  if (is_actuating) {
+void ChromeAutofillClientIOS::OnActorTaskStateChange(
+    actor::ActorControlState previous_state,
+    actor::ActorControlState new_state) {
+  if (!IsInActorMode(previous_state) && IsInActorMode(new_state)) {
     if (AutofillManager* manager = GetAutofillManagerForPrimaryMainFrame()) {
       manager->TriggerFormExtractionInAllFrames(/*force=*/true,
                                                 base::DoNothing());

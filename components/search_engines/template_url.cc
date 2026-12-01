@@ -1340,10 +1340,9 @@ std::string TemplateURLRef::HandleReplacements(
           std::vector<uint8_t> serialized_searchbox_stats(searchbox_stats_size);
           search_terms_args.searchbox_stats.SerializeWithCachedSizesToArray(
               &serialized_searchbox_stats[0]);
-          std::string encoded_searchbox_stats;
-          base::Base64UrlEncode(serialized_searchbox_stats,
-                                base::Base64UrlEncodePolicy::OMIT_PADDING,
-                                &encoded_searchbox_stats);
+          std::string encoded_searchbox_stats =
+              base::Base64UrlEncode(serialized_searchbox_stats,
+                                    base::Base64UrlEncodePolicy::OMIT_PADDING);
           HandleReplacement("gs_lcrp", encoded_searchbox_stats, replacement,
                             &url);
           base::UmaHistogramCounts1000(
@@ -1982,6 +1981,16 @@ std::string TemplateURL::GetSuggestionClient(
             !search_terms_args.current_page_url.empty()) {
           return "chrome-omni";
         } else {
+#if BUILDFLAG(IS_ANDROID)
+          // On Android the composebox uses the mobile client by default (see
+          // `kComposeboxClientOverride`). Desktop Android uses the Desktop
+          // client instead, for the WebUI NTP composebox and for the omnibox
+          // composebox, so that the server applies the same suggest
+          // configuration as on Desktop.
+          if (ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_DESKTOP) {
+            return "chrome-compose";
+          }
+#endif  // BUILDFLAG(IS_ANDROID)
           return omnibox::kComposeboxClientOverride.Get();
         }
       } else {

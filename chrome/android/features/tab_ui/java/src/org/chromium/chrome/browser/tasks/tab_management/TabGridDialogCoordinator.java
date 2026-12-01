@@ -75,6 +75,8 @@ import org.chromium.components.collaboration.CollaborationService;
 import org.chromium.components.collaboration.ServiceStatus;
 import org.chromium.components.data_sharing.DataSharingService;
 import org.chromium.components.tab_groups.TabGroupColorPickerUtils;
+import org.chromium.components.tab_groups.TabGroupId;
+import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modelutil.LayoutViewBuilder;
 import org.chromium.ui.modelutil.PropertyModel;
@@ -125,6 +127,7 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
 
     TabGridDialogCoordinator(
             Activity activity,
+            WindowAndroid windowAndroid,
             BrowserControlsStateProvider browserControlsStateProvider,
             BottomSheetController bottomSheetController,
             DataSharingTabManager dataSharingTabManager,
@@ -219,6 +222,7 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
             mMediator =
                     new TabGridDialogMediator(
                             activity,
+                            windowAndroid,
                             this,
                             mModel,
                             currentTabModelSupplier,
@@ -399,11 +403,14 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
             return null;
         }
         return new FlatTabListDataProvider(
-                mCurrentTabModelSupplier,
+                TabListDataProvider.createSingleModelListSupplier(mCurrentTabModelSupplier),
+                /* highlightTabModelSupplier= */ null,
                 tab -> {
                     Token id = mCurrentTabGroupId.get();
-                    return id != null && id.equals(tab.getTabGroupId());
-                });
+                    return id != null && id.equals(TabGroupId.toOptionalToken(tab.getTabGroupId()));
+                },
+                /* comparator= */ null,
+                /* supportsMultipleModels= */ false);
     }
 
     private View.OnClickListener getColorIconClickListener() {
@@ -541,7 +548,10 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
     public void resetWithListOfTabs(@Nullable List<Tab> tabs) {
         mAttachViewCallback.onResult(mDialogView);
         // Set before the list reset so the data provider's filter sees the new group.
-        mCurrentTabGroupId.set(tabs == null || tabs.isEmpty() ? null : tabs.get(0).getTabGroupId());
+        mCurrentTabGroupId.set(
+                tabs == null || tabs.isEmpty()
+                        ? null
+                        : TabGroupId.toOptionalToken(tabs.get(0).getTabGroupId()));
         mTabListCoordinator.resetWithListOfTabs(
                 tabs, /* tabGroupSyncIds= */ null, /* quickMode= */ false);
         boolean startedToShow = mMediator.onReset(tabs);

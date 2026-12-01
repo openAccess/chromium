@@ -92,13 +92,15 @@ BrowserNativeWidgetAuraLinux::GetWindowClass() const {
         BrowserInitState::From(&browser)->create_params().app_name;
     CHECK(!app_name.empty());
     CHECK(!browser.GetProfile()->GetPath().empty());
-    window_class.wayland_app_id = shell_integration_linux::GetXdgAppIdForWebApp(
-        app_name, browser.GetProfile()->GetPath());
+    const std::string desktop_id =
+        shell_integration_linux::GetXdgAppIdForWebApp(
+            app_name, browser.GetProfile()->GetPath());
+    // --class overrides the app ID, like it overrides the X11 res_class.
+    window_class.wayland_app_id =
+        shell_integration_linux::GetProgramClassClassForDesktopId(desktop_id);
     if (base::StartsWith(app_name, web_app::kCrxAppPrefix)) {
-      window_class.wm_class_name = window_class.wayland_app_id;
-      window_class.wm_class_class =
-          shell_integration_linux::GetProgramClassClassForDesktopId(
-              window_class.wayland_app_id);
+      window_class.wm_class_name = desktop_id;
+      window_class.wm_class_class = window_class.wayland_app_id;
     }
   } else {
     window_class.wayland_app_id = window_class.wm_class_class;
@@ -115,7 +117,7 @@ BrowserNativeWidgetAuraLinux::GetWindowClass() const {
         window_class.wm_class_class =
             shell_integration_linux::GetProgramClassClassForDesktopId(
                 desktop_id);
-        window_class.wayland_app_id = desktop_id;
+        window_class.wayland_app_id = window_class.wm_class_class;
       }
     }
   }
@@ -153,15 +155,22 @@ bool BrowserNativeWidgetAuraLinux::UseCustomFrame() const {
     return true;
   }
 
-  // Normal browser windows get a custom frame (per the user's preference).
-  if (use_custom_frame_pref_.GetValue() && browser_view()->GetIsNormalType()) {
+  // Floating windows always get a custom frame.
+  if (browser_view()->GetIsFloatingType()) {
     return true;
   }
 
-  // Hosted app windows get a custom frame (if the desktop PWA experimental
-  // feature is enabled), or if the window is a floating window.
-  return browser_view()->GetIsWebAppType() ||
-         browser_view()->GetIsFloatingType();
+  // Web apps that draw into the title bar area need a custom frame.
+  if (browser_view()->AppUsesWindowControlsOverlay() ||
+      browser_view()->AppUsesUnframedMode()) {
+    return true;
+  }
+
+  // Normal browser windows and web app windows get a custom frame per the
+  // user's preference.
+  return use_custom_frame_pref_.GetValue() &&
+         (browser_view()->GetIsNormalType() ||
+          browser_view()->GetIsWebAppType());
 }
 
 void BrowserNativeWidgetAuraLinux::TabDraggingKindChanged(

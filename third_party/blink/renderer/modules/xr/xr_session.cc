@@ -37,6 +37,8 @@
 #include "third_party/blink/renderer/core/probe/async_task_context.h"
 #include "third_party/blink/renderer/core/resize_observer/resize_observer.h"
 #include "third_party/blink/renderer/core/resize_observer/resize_observer_entry.h"
+#include "third_party/blink/renderer/core/timing/dom_window_performance.h"
+#include "third_party/blink/renderer/core/timing/window_performance.h"
 #include "third_party/blink/renderer/modules/event_target_modules.h"
 #include "third_party/blink/renderer/modules/xr/vr_service_type_converters.h"
 #include "third_party/blink/renderer/modules/xr/xr_anchor_set.h"
@@ -2024,6 +2026,23 @@ void XRSession::UpdatePresentationFrameState(
   if (ended_)
     return;
 
+  // Immersive frames are displayed later than the animation frame time, when
+  // the device knows when.
+  predicted_display_time_ = timestamp;
+  if (immersive() && frame_data && frame_data->predicted_display_time) {
+    DOMHighResTimeStamp display_time =
+        DOMWindowPerformance::performance(
+            *To<LocalDOMWindow>(xr_->GetExecutionContext()))
+            ->MonotonicTimeToDOMHighResTimeStamp(
+                *frame_data->predicted_display_time);
+    if (display_time < timestamp) {
+      DVLOG(1) << __func__ << ": predicted_display_time (" << display_time
+               << ") earlier than timestamp (" << timestamp << "), clamping";
+    } else {
+      predicted_display_time_ = display_time;
+    }
+  }
+
   // If there are pending render state changes, apply them now, as they may
   // update the depthNear/Far used by the views.
   // TODO(crbug.com/452595360): Apply pending frame data on frame submit.
@@ -2457,8 +2476,14 @@ void XRSession::OnFrame(double timestamp,
     for (auto& binding : graphics_bindings_) {
       gpu::SyncToken camera_sync_token = binding->OnFrameEnd();
       if (camera_sync_token.HasData()) {
-        transport_delegate->VerifySyncToken(camera_sync_token);
-        camera_sync_tokens.push_back(camera_sync_token);
+        if (!camera_sync_token.verified_flush()) {
+          if (auto* binding_delegate = binding->GetTransportDelegate()) {
+            binding_delegate->VerifySyncToken(camera_sync_token);
+          }
+        }
+        if (camera_sync_token.verified_flush()) {
+          camera_sync_tokens.push_back(camera_sync_token);
+        }
       }
     }
 
@@ -2473,6 +2498,8 @@ void XRSession::OnFrame(double timestamp,
     } else {
       xr_->frameProvider()->SubmitFrame(transport_delegate);
     }
+
+    layer_shared_image_manager_.Reset();
 
     // Ensure the XRFrame cannot be used outside the callbacks.
     animation_frame_->Deactivate();

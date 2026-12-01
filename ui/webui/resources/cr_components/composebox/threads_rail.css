@@ -11,38 +11,41 @@
  * #css_wrapper_metadata_end */
 
 :host {
+  --threads-rail-icon-size: 20px;
   background-color: var(--color-new-tab-page-threads-rail-background);
   display: block;
   height: 100%;
 }
 
+/* Search: google3/java/com/google/search/next/aim/ui/lhspanel/lhs_panel.scss
+ * &ColumnIcons */
 #rail {
   align-items: center;
   box-sizing: border-box;
   cursor: e-resize;
-  display: inline-flex;
+  display: flex;
   flex-direction: column;
-  gap: 18px;
   height: 100%;
-  padding: 30px 12px 20px 12px;
-}
-
-:host([suppress-pointer-hover_]) #rail,
-:host([suppress-pointer-hover_]) cr-icon-button {
-  pointer-events: none;
+  inline-size: 64px;
+  padding-block: 0 24px;
+  position: relative;
 }
 
 :host-context([dir='rtl']) #rail {
   cursor: w-resize;
 }
 
+/* Search: lhs_panel.scss &MinimizedTopGroup */
 #iconsContainer {
+  align-items: center;
   display: flex;
   flex-direction: column;
+  gap: 0;
+  margin-block-start: 88px;
 }
 
 cr-icon-button {
-  --cr-icon-button-icon-size: 22px;
+  --cr-icon-button-icon-size: var(--threads-rail-icon-size);
   --cr-icon-button-size: 40px;
   --cr-icon-button-focus-outline-color: var(--threads-rail-focus-outline-color);
   --cr-icon-button-fill-color:
@@ -54,27 +57,7 @@ cr-icon-button {
   display: flex;
   justify-content: center;
   margin: 0;
-}
-
-cr-tooltip {
-  --paper-tooltip-duration-in: 150ms;
-  --paper-tooltip-duration-out: 150ms;
-  --paper-tooltip-opacity: 1;
-}
-
-cr-tooltip::part(tooltip) {
-  align-items: center;
-  border-radius: 4px;
-  box-shadow: var(--cr-elevation-2);
-  display: inline-flex;
-  font-size: 12px;
-  font-weight: 400;
-  gap: 8px;
-  justify-content: center;
-  line-height: 16px;
-  min-width: 0;
-  padding: 2px 6px;
-  white-space: nowrap;
+  pointer-events: var(--lhs-folded-pointer-events, auto);
 }
 
 #logoButton {
@@ -85,6 +68,9 @@ cr-tooltip::part(tooltip) {
   background-position: center;
   background-repeat: no-repeat;
   background-size: 26px;
+  inset-block-start: 30px;
+  inset-inline-start: 12px;
+  position: absolute;
 }
 
 @media (forced-colors: active) {

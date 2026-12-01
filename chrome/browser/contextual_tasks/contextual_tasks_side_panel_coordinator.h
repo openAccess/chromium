@@ -242,6 +242,7 @@ class ContextualTasksSidePanelCoordinator
   void ShowPageInfoBubble(bool is_pointer_interaction) override;
   void OnLogoPointerDown() override;
   ContextualTasksPermissionController* permission_controller() override;
+  void AnnounceAlert(const std::u16string& text) override;
 #if !BUILDFLAG(IS_ANDROID)
   ContextualTasksOnboardingTooltipController*
   onboarding_controller_for_testing() {
@@ -560,9 +561,6 @@ class ContextualTasksSidePanelCoordinator
   // caching it.
   views::BubbleAnchor GetSuperGButtonAnchor();
 #endif
-
-  // Returns the browser window hosting this side panel.
-  BrowserWindowInterface* GetBrowserWindow() const;
 
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE) && !BUILDFLAG(IS_ANDROID)
   void OnSeeExtensionsClicked();

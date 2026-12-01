@@ -60,6 +60,7 @@ if (is_linux) {
 }
 
 if (use_blink) {
+  import("//build/config/devtools.gni")
   import("//chrome/common/features.gni")
   import("//v8/gni/snapshot_toolchain.gni")
 }
@@ -391,6 +392,7 @@ group("gn_all") {
       deps += [
         "//base:base_junit_tests",
         "//base/android/linker:chromium_android_linker",
+        "//build/android/bytecode:bytecode_rewriter_java",
         "//build/android/gyp/test:hello_world",
         "//build/android/stacktrace:java_deobfuscate",
         "//build/config/android/test/proto:test_build_protos",
@@ -1539,6 +1541,33 @@ if (use_blink && !is_cronet_build) {
     if (is_ios) {
       data += [ "//third_party/blink/web_tests/IOSTestExpectations" ]
     }
+  }
+
+  group("devtools_api_tests") {
+    testonly = true
+    data_deps = [ "//$devtools_root_location/test/api:devtools_api_tests" ]
+  }
+
+  group("devtools_e2e_tests") {
+    testonly = true
+    data_deps = [ "//$devtools_root_location/test/e2e:devtools_e2e_tests" ]
+  }
+
+  group("devtools_node_unit_tests") {
+    testonly = true
+    data_deps =
+        [ "//$devtools_root_location/test/unit:devtools_node_unit_tests" ]
+  }
+
+  group("devtools_script_tests") {
+    testonly = true
+    data_deps =
+        [ "//$devtools_root_location/test/scripts:devtools_script_tests" ]
+  }
+
+  group("devtools_unit_tests") {
+    testonly = true
+    data_deps = [ "//$devtools_root_location/test/unit:devtools_unit_tests" ]
   }
 }
 

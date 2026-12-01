@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/i18n/language_tag.h"
 #include "base/test/task_environment.h"
 #include "components/autofill/core/browser/autofill_field.h"
 #include "components/autofill/core/browser/autofill_trigger_source.h"
@@ -47,7 +48,7 @@ class ProfileTokenQualityTest : public testing::Test,
  public:
   ProfileTokenQualityTest() {
     InitAutofillClient();
-    CreateAutofillDriver();
+    CreateAndActivateAutofillDriver();
   }
 
   // Creates a form and registers it with the `autofill_manager()` as-if it had

@@ -58,6 +58,13 @@
 /// The currently active tool.
 @property(nonatomic, assign) ComposeboxMode activeTool;
 
+/// Whether the entrypoint's default tool is active, meaning no tool is
+/// explicitly selected (regular search, or plain AI Mode for Cobrowse).
+@property(nonatomic, assign) BOOL defaultToolActive;
+
+/// Whether the input plate has at least one attachment.
+@property(nonatomic, assign) BOOL hasAttachments;
+
 /// Whether the given attachment option should be hidden.
 - (BOOL)isAttachmentHidden:(ComposeboxAttachmentOption)option;
 

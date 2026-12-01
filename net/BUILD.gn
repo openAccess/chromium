@@ -715,6 +715,7 @@ component("net") {
     "http/http_auth_handler_factory.h",
     "http/http_auth_handler_ntlm.cc",
     "http/http_auth_handler_ntlm.h",
+    "http/http_auth_mechanism.cc",
     "http/http_auth_mechanism.h",
     "http/http_auth_multi_round_parse.cc",
     "http/http_auth_multi_round_parse.h",
@@ -2164,8 +2165,6 @@ source_set("net_deps") {
     if (!optimize_for_size) {
       public_deps += [ "//third_party/zstd:compress" ]
     }
-  } else {
-    public_deps += [ "//third_party/zstd:headers" ]
   }
 }
 
@@ -2974,11 +2973,14 @@ if (!is_cronet_build) {
       "cert/qwac_fuzztest.cc",
       "cert/x509_certificate_fuzztest.cc",
       "http/http_cookie_indices_fuzztest.cc",
+      "http/http_no_vary_search_data_fuzztest.cc",
       "http/http_security_headers_hsts_fuzzer.cc",
     ]
 
     fuzztests = [
       "CookieIndicesFuzzTest.FuzzParseFromHeader",
+      "HttpNoVarySearchDataFuzzTest.DeserializeFromPickleAndCompareUrls",
+      "HttpNoVarySearchDataFuzzTest.ParseHeaderAndCompareUrls",
       "HttpSecurityHeadersHstsFuzzer.TestParseHSTSHeader",
       "QwacFuzzTest.FuzzParseQcStatements",
       "QwacFuzzTest.FuzzParseQcTypeInfo",
@@ -2993,8 +2995,10 @@ if (!is_cronet_build) {
 
     deps = [
       ":net",
+      "//base",
       "//testing/gtest",
       "//third_party/fuzztest:fuzztest_gtest_main",
+      "//url",
     ]
   }
 }
@@ -3472,10 +3476,26 @@ target(_test_target_type, "net_unittests") {
     "HttpUtilTest.ParseFetchSingleRangeNeverCrashes",
     "PickleTest.FuzzRoundTrip",
     "ParseProxyListFuzzer.TestOneInput",
+    "QuicheDataWriterFuzzTest.WriterAndReaderStayInSync",
     "QuicheHostnameUtilsFuzzTest.FuzzPropertyNormalizationIsIdempotentForValidSni",
+    "QuicInlinedStringViewFuzzTest.AccessorsAreCorrect16",
+    "QuicInlinedStringViewFuzzTest.AccessorsAreCorrect24",
+    "QuicInlinedStringViewFuzzTest.AccessorsAreCorrect254",
+    "QuicInlinedStringViewFuzzTest.IsEmptyAfterClear16",
+    "QuicInlinedStringViewFuzzTest.IsEmptyAfterClear24",
+    "QuicInlinedStringViewFuzzTest.IsEmptyAfterClear254",
+    "QuicInlinedStringViewFuzzTest.NonEmptyStringHasDifferentDataPointerWhenInlined16",
+    "QuicInlinedStringViewFuzzTest.NonEmptyStringHasDifferentDataPointerWhenInlined24",
+    "QuicInlinedStringViewFuzzTest.NonEmptyStringHasDifferentDataPointerWhenInlined254",
     "QuicVersionsFuzzTest.ParseSerializeParseIdentityProperty",
     "SchemefulSiteTest.FuzzSchemefulSite",
     "SocketPoolAdditionalCapacityTest.ValidateRandomizedInputs",
+    "StableBlockListFuzzTest.StableBlockListMatchesStdListCap1",
+    "StableBlockListFuzzTest.StableBlockListMatchesStdListCap2",
+    "StableBlockListFuzzTest.StableBlockListMatchesStdListCap4",
+    "StableBlockListFuzzTest.StableBlockListMatchesStdListCap16",
+    "StableBlockListFuzzTest.StableBlockListMatchesStdListCap32",
+    "StableBlockListFuzzTest.StableBlockListMatchesStdListCap64",
     "TransportParametersFuzzTest.ParseTransportParametersDoesNotCrash",
     "UrlUnescapeIteratorTest.SameOutputAsUnescapePercentEncodedUrl",
   ]

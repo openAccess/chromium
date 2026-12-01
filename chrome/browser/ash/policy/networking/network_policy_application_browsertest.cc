@@ -52,6 +52,7 @@
 #include "chromeos/ash/components/network/network_connection_handler.h"
 #include "chromeos/ash/components/network/network_handler.h"
 #include "chromeos/ash/components/network/network_policy_observer.h"
+#include "chromeos/ash/components/network/test_support/scoped_network_policy_application_observer.h"
 #include "chromeos/ash/components/system/fake_statistics_provider.h"
 #include "chromeos/ash/services/network_config/cros_network_config.h"
 #include "chromeos/dbus/power/fake_power_manager_client.h"
@@ -92,6 +93,7 @@ namespace policy {
 namespace {
 
 namespace network_mojom = ::chromeos::network_config::mojom;
+using ::ash::ScopedNetworkPolicyApplicationObserver;
 using ::base::test::DictionaryHasValue;
 using ::base::test::DictionaryHasValues;
 using ::testing::ElementsAre;
@@ -333,59 +335,6 @@ class ConfigureServiceObserver {
   const std::string service_type_;
 
   int configure_count_ = 0;
-};
-
-// Registers itself as ash::NetworkPolicyObserver and records events for
-// ash::NetworkPolicyObserver::PoliciesApplied and
-// ash::NetworkPolicyObserver::PolicyAppliedtoNetwork.
-class ScopedNetworkPolicyApplicationObserver
-    : public ash::NetworkPolicyObserver {
- public:
-  ScopedNetworkPolicyApplicationObserver() {
-    ash::ManagedNetworkConfigurationHandler*
-        managed_network_configuration_handler =
-            ash::NetworkHandler::Get()->managed_network_configuration_handler();
-    managed_network_configuration_handler->AddObserver(this);
-  }
-
-  ~ScopedNetworkPolicyApplicationObserver() override {
-    ash::ManagedNetworkConfigurationHandler*
-        managed_network_configuration_handler =
-            ash::NetworkHandler::Get()->managed_network_configuration_handler();
-    managed_network_configuration_handler->RemoveObserver(this);
-  }
-
-  void PoliciesApplied(const std::string& userhash) override {
-    policies_applied_events_.push_back(userhash);
-    policies_applied_wait_loop_[userhash].Quit();
-  }
-
-  void PolicyAppliedToNetwork(const std::string& service_path) override {
-    policy_applied_to_network_events_.push_back(service_path);
-  }
-
-  const std::vector<std::string>& policies_applied_events() {
-    return policies_applied_events_;
-  }
-  const std::vector<std::string>& policy_applied_to_network_events() {
-    return policy_applied_to_network_events_;
-  }
-
-  // Clears all recorded events.
-  void ResetEvents() {
-    policies_applied_events_.clear();
-    policy_applied_to_network_events_.clear();
-  }
-
-  void WaitPoliciesApplied(const std::string& userhash) {
-    policies_applied_wait_loop_[userhash].Run();
-  }
-
- private:
-  std::vector<std::string> policies_applied_events_;
-  std::vector<std::string> policy_applied_to_network_events_;
-
-  std::map<std::string, base::RunLoop> policies_applied_wait_loop_;
 };
 
 class ScopedNetworkCertLoaderRefreshWaiter
@@ -1150,21 +1099,6 @@ class NetworkPolicyApplicationEphemeralActionsEnabledUnenrolledTest
     scoped_feature_list_.InitAndEnableFeature(
         ash::features::kEphemeralNetworkPolicies);
     stub_install_attributes_.Get()->Clear();
-  }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-// A variant of NetworkPolicyApplicationTest which activates the "kill switch"
-// for the eth policy re-application fix (b/467741000) by disabling the
-// corresponding feature.
-class NetworkPolicyApplicationNoEthFixTest
-    : public NetworkPolicyApplicationTest {
- public:
-  NetworkPolicyApplicationNoEthFixTest() {
-    scoped_feature_list_.InitAndDisableFeature(
-        ash::features::kFixStaticIpForTwoManagedEthPorts);
   }
 
  private:
@@ -2634,76 +2568,6 @@ IN_PROC_BROWSER_TEST_F(NetworkPolicyApplicationTest,
     ASSERT_TRUE(shill_properties);
     EXPECT_THAT(GetStaticIPAddressFromShillProperties(*shill_properties),
                 IsEmpty());
-  }
-}
-
-// Tests that re-applying network policy sends back all eth entries to shill if
-// the feature kFixStaticIpForTwoManagedEthPorts is disabled.
-IN_PROC_BROWSER_TEST_F(NetworkPolicyApplicationNoEthFixTest,
-                       AllEthEntriesReapplied) {
-  // Set the properties for an IP Config object.
-  const std::string kTestIPConfigPath("test_ip_config_path");
-  const std::string kEtheretAnyService("/service/100");
-  const std::string kInitialIpAddr("192.168.1.10");
-
-  base::DictValue ipv4;
-  ipv4.Set(shill::kAddressProperty, kInitialIpAddr);
-  ipv4.Set(shill::kMethodProperty, shill::kTypeIPv4);
-
-  shill_ip_config_client_test_->AddIPConfig(kTestIPConfigPath, std::move(ipv4));
-  // chrome  / policy_applicator.cc needs the static IP config to be in "UIData"
-  // too..
-  base::DictValue ui_data = CreateUIDataWithIPAddr(kInitialIpAddr);
-
-  constexpr char kEthernetGuid[] = "{EthernetGuid}";
-
-  shill_service_client_test_->AddServiceWithIPConfig(
-      kEtheretAnyService, "orig_guid_ethernet_any", "ethernet_any",
-      shill::kTypeEthernet, shill::kStateOnline, kTestIPConfigPath,
-      /*visible=*/true);
-  ASSERT_NO_FATAL_FAILURE(SetUIDataDict(kEtheretAnyService, ui_data));
-  shill_profile_client_test_->AddService(kSharedProfilePath,
-                                         kEtheretAnyService);
-  shill_service_client_test_->AddService(kServiceEth1, "orig_guid_ethernet_1",
-                                         "ethernet_1", shill::kTypeEthernet,
-                                         shill::kStateIdle, /*visible=*/true);
-  shill_profile_client_test_->AddService(kSharedProfilePath, kServiceEth1);
-  shill_service_client_test_->AddService(kServiceEth2, "orig_guid_ethernet_2",
-                                         "ethernet_2", shill::kTypeEthernet,
-                                         shill::kStateIdle, /*visible=*/true);
-  shill_profile_client_test_->AddService(kSharedProfilePath, kServiceEth2);
-
-  {
-    std::string kDeviceONCEverythingRecommended =
-        base::StringPrintf(R"(
-    {
-      "NetworkConfigurations": [
-        {
-          "GUID": "%s",
-          "Name": "EthernetName",
-          "Type": "Ethernet",
-          "Ethernet": {
-             "Authentication": "None"
-          },
-          "StaticIPConfig": {
-             "Recommended": ["Gateway", "IPAddress", "RoutingPrefix",
-                             "NameServers"]
-          },
-          "Recommended": ["IPAddressConfigType", "NameServersConfigType"]
-        }
-      ]
-    })",
-
-                           kEthernetGuid);
-
-    ConfigureServiceObserver observer(shill_manager_client_test_,
-                                      shill::kTypeEthernet);
-    SetDeviceOpenNetworkConfiguration(kDeviceONCEverythingRecommended,
-                                      /*wait_applied=*/true);
-
-    // Verify that a ConfigureService call happened once per existing Eth
-    // service.
-    EXPECT_EQ(observer.GetConfigureCount(), 3);
   }
 }
 

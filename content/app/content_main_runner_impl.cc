@@ -781,11 +781,6 @@ NO_STACK_PROTECTOR int RunOtherNamedProcessTypeMain(
   });
 
   base::MemoryPressureSource memory_pressure_source;
-  // TODO(406578344): Remove `memory_pressure_listener_registry` when the
-  // base::MemoryPressureListener API is deleted in favor of
-  // base::MemoryConsumer. Must be created immediately after
-  // `memory_pressure_source`.
-  base::MemoryPressureListenerRegistry memory_pressure_listener_registry;
   // Create the memory coordinator as early as possible to support
   // MemoryConsumers that register very early in the process lifetime.
   ChildMemoryCoordinator child_memory_coordinator;
@@ -931,6 +926,9 @@ int ContentMainRunnerImpl::Initialize(ContentMainParams params) {
   g_fds->Set(kPseudonymizationSaltDescriptor,
              kPseudonymizationSaltDescriptor +
                  base::GlobalDescriptors::kBaseDescriptor);
+  g_fds->Set(kRendererProcessSecurityStateDescriptor,
+             kRendererProcessSecurityStateDescriptor +
+                 base::GlobalDescriptors::kBaseDescriptor);
 #endif  // !BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_OPENBSD)
@@ -1014,6 +1012,13 @@ int ContentMainRunnerImpl::Initialize(ContentMainParams params) {
     // TODO(evanm): move this to some shared subprocess-init function.
     if (!base::debug::BeingDebugged())
       signal(SIGINT, SIG_IGN);
+
+    // SIGHUP is also often delivered to every process of the browser, e.g.
+    // when the session ends or with `killall -HUP`. The browser handles it by
+    // shutting down gracefully. Child processes ignore it; otherwise the
+    // browser would have to relaunch them (e.g. the GPU process) while
+    // shutting down, which can fail and crash the browser.
+    signal(SIGHUP, SIG_IGN);
   }
 #endif
 
@@ -1297,7 +1302,6 @@ int ContentMainRunnerImpl::RunBrowser(MainFunctionParams main_params,
     }
 
     memory_pressure_source_.emplace();
-    memory_pressure_listener_registry_.emplace();
     browser_memory_coordinator_ =
         std::make_unique<BrowserMemoryCoordinatorImpl>();
 

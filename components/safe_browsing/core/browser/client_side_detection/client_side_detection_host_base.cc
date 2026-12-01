@@ -4,6 +4,7 @@
 
 #include "components/safe_browsing/core/browser/client_side_detection/client_side_detection_host_base.h"
 
+#include <algorithm>
 #include <string_view>
 #include <utility>
 
@@ -14,6 +15,7 @@
 #include "base/files/file.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/metrics/field_trial.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/notreached.h"
 #include "base/rand_util.h"
@@ -47,6 +49,60 @@
 namespace safe_browsing {
 
 namespace {
+
+bool ShouldRecordFinchActiveGroup(std::string_view group) {
+  const bool is_experimental =
+      group.contains("Enabled") || group.contains("Control");
+  const bool is_excluded =
+      group.contains("Preperiod") || group.contains("Launch");
+  return is_experimental && !is_excluded;
+}
+
+bool HasSafeBrowsingPrefix(std::string_view name) {
+  return name.starts_with("ClientSideDetection") ||
+         name.starts_with("SafeBrowsing");
+}
+
+// Populates `population`'s `finch_active_groups` from active non-low-anonymity
+// field trials whose trial name or associated feature name(s) start with
+// `ClientSideDetection` or `SafeBrowsing`.
+void AddCsdFinchActiveGroups(ChromeUserPopulation* population) {
+  const base::FieldTrial* second_force_request_trial =
+      base::FeatureList::GetFieldTrial(
+          kClientSideDetectionSecondForceRequestWithDelay);
+  const base::FieldTrial* keyboard_lock_delay_trial =
+      base::FeatureList::GetFieldTrial(
+          kClientSideDetectionKeyboardLockUniformPageDelay);
+
+  base::FieldTrial::ActiveGroups active_groups;
+  base::FieldTrialList::GetActiveFieldTrialGroups(&active_groups);
+  base::FeatureList* feature_list = base::FeatureList::GetInstance();
+  for (const auto& active : active_groups) {
+    // Skip trials which have their own more detailed custom per-ping
+    // tags added in `AddMiscellaneousMetadataToClientPhishingRequest`.
+    if ((second_force_request_trial &&
+         active.trial_name == second_force_request_trial->trial_name()) ||
+        (keyboard_lock_delay_trial &&
+         active.trial_name == keyboard_lock_delay_trial->trial_name()) ||
+        !ShouldRecordFinchActiveGroup(active.group_name)) {
+      continue;
+    }
+    const bool matches =
+        HasSafeBrowsingPrefix(active.trial_name) ||
+        (feature_list &&
+         std::ranges::any_of(feature_list->GetFeaturesAssociatedWithTrial(
+                                 {.trial_name = active.trial_name}),
+                             HasSafeBrowsingPrefix));
+    if (!matches) {
+      continue;
+    }
+    std::string entry =
+        base::StrCat({active.trial_name, ".", active.group_name});
+    if (!std::ranges::contains(population->finch_active_groups(), entry)) {
+      population->add_finch_active_groups(std::move(entry));
+    }
+  }
+}
 
 PhishingDetectorResult ToPhishingDetectorResult(
     PhishingClassifier::Result result) {
@@ -600,6 +656,7 @@ void ClientSideDetectionHostBase::CancelPendingRequests() {
   has_triggered_second_force_request_ = false;
   second_force_request_url_ = GURL();
   ResetUniformImageRetryState();
+  keyboard_lock_uniform_image_outcome_.reset();
   base_weak_factory_.InvalidateWeakPtrs();
   if (intelligent_scan_id_.has_value()) {
     intelligent_scan_delegate_->CancelIntelligentScan(*intelligent_scan_id_);
@@ -806,6 +863,12 @@ void ClientSideDetectionHostBase::MaybeSendClientPhishingRequest(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   std::string_view request_type_name =
       GetRequestTypeName(verdict->client_side_detection_type());
+  if (verdict->client_side_detection_type() ==
+      ClientSideDetectionType::KEYBOARD_LOCK_REQUESTED) {
+    // A new keyboard-lock request must never inherit the outcome of an
+    // earlier one that was never sent.
+    keyboard_lock_uniform_image_outcome_.reset();
+  }
   if (result != PhishingDetectorResult::CLASSIFICATION_SKIPPED) {
     ClassifyPhishingThroughThresholds(verdict.get());
     base::UmaHistogramBoolean("SBClientPhishing.LocalModelDetectsPhishing",
@@ -1344,22 +1407,10 @@ void ClientSideDetectionHostBase::
         bool is_invalid_ip) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   *verdict->mutable_population() = GetUserPopulation();
-  verdict->mutable_population()->add_finch_active_groups(
-      base::FeatureList::IsEnabled(kConditionalImageResize)
-          ? "ConditionalImageResize.Enabled"
-          : "ConditionalImageResize.Control");
+  AddCsdFinchActiveGroups(verdict->mutable_population());
 
-  verdict->mutable_population()->add_finch_active_groups(
-      base::FeatureList::IsEnabled(
-          kClientSideDetectionScamDetectionRequestWithUrl)
-          ? "ClientSideDetectionScamDetectionRequestWithUrl.Enabled"
-          : "ClientSideDetectionScamDetectionRequestWithUrl.Control");
-
-  verdict->mutable_population()->add_finch_active_groups(
-      base::FeatureList::IsEnabled(kClientSideDetectionIncludeTitleInInnerText)
-          ? "ClientSideDetectionIncludeTitleInInnerText.Enabled"
-          : "ClientSideDetectionIncludeTitleInInnerText.Control");
-
+  // Add non-conforming per-ping runtime tags that encode state beyond Finch
+  // group membership (e.g. ping order or uniform-image retry outcome).
   if (verdict->client_side_detection_type() ==
       ClientSideDetectionType::FORCE_REQUEST) {
     if (base::FeatureList::IsEnabled(
@@ -1379,53 +1430,36 @@ void ClientSideDetectionHostBase::
     }
   }
 
-  verdict->mutable_population()->add_finch_active_groups(
-      base::FeatureList::IsEnabled(kClientSideDetectionServerModelMultimodal)
-          ? "ClientSideDetectionServerModelMultimodal.Enabled"
-          : "ClientSideDetectionServerModelMultimodal.Control");
-
-  verdict->mutable_population()->add_finch_active_groups(
-      base::FeatureList::IsEnabled(kClientSideDetectionIframeInnerText)
-          ? "ClientSideDetectionIframeInnerText.Enabled"
-          : "ClientSideDetectionIframeInnerText.Control");
-
   if (verdict->client_side_detection_type() ==
       ClientSideDetectionType::KEYBOARD_LOCK_REQUESTED) {
     if (base::FeatureList::IsEnabled(
             kClientSideDetectionKeyboardLockUniformPageDelay)) {
-      verdict->mutable_population()->add_finch_active_groups(
-          "ClientSideDetectionKeyboardLockUniformPageDelay.Enabled." +
-          base::NumberToString(
-              kCsdKeyboardLockUniformPageDelayDurationMs.Get()));
+      constexpr std::string_view kEnabledPrefix =
+          "ClientSideDetectionKeyboardLockUniformPageDelay.Enabled.";
+      const std::string delay_ms = base::NumberToString(
+          kCsdKeyboardLockUniformPageDelayDurationMs.Get());
+      // When the uniform-image outcome is known, encode it in the arm tag so
+      // pings can be grouped by whether the initial capture was uniform, how
+      // many retries were taken, and whether the final capture was still
+      // uniform. Otherwise (e.g. the capture sent was never checked) fall back
+      // to the bare arm tag.
+      if (std::optional<KeyboardLockUniformImageOutcome> outcome =
+              std::exchange(keyboard_lock_uniform_image_outcome_,
+                            std::nullopt)) {
+        verdict->mutable_population()->add_finch_active_groups(base::StrCat(
+            {kEnabledPrefix, delay_ms, ".InitialUniform.",
+             outcome->initial_image_uniform ? "1" : "0", ".Retries.",
+             base::NumberToString(outcome->retry_count), ".FinalUniform.",
+             outcome->final_image_uniform ? "1" : "0"}));
+      } else {
+        verdict->mutable_population()->add_finch_active_groups(
+            base::StrCat({kEnabledPrefix, delay_ms}));
+      }
     } else {
       verdict->mutable_population()->add_finch_active_groups(
           "ClientSideDetectionKeyboardLockUniformPageDelay.Control");
     }
   }
-
-  if (base::FeatureList::IsEnabled(kClientSideDetectionNewObservers)) {
-    verdict->mutable_population()->add_finch_active_groups(
-        "ClientSideDetectionNewObservers.Enabled." +
-        base::NumberToString(kCsdClassificationDelay.Get()));
-  } else {
-    verdict->mutable_population()->add_finch_active_groups(
-        "ClientSideDetectionNewObservers.Control");
-  }
-
-  if (base::FeatureList::IsEnabled(kClientSideDetectionLocalResourceCheckFix)) {
-    if (is_invalid_ip) {
-      verdict->mutable_population()->add_finch_active_groups(
-          "ClientSideDetectionLocalResourceCheckFix.Enabled");
-    }
-  } else {
-    verdict->mutable_population()->add_finch_active_groups(
-        "ClientSideDetectionLocalResourceCheckFix.Control");
-  }
-
-  verdict->mutable_population()->add_finch_active_groups(
-      base::FeatureList::IsEnabled(kClientSideDetectionCopyFromSurface)
-          ? "ClientSideDetectionCopyFromSurface.Enabled"
-          : "ClientSideDetectionCopyFromSurface.Control");
 
   if (cache_manager_) {
     ChromeUserPopulation::PageLoadToken token =
@@ -1513,6 +1547,7 @@ void ClientSideDetectionHostBase::SendRequest(
       &ClientSideDetectionHostBase::MaybeShowPhishingWarning,
       base_weak_factory_.GetWeakPtr(),
       /*is_from_cache=*/false, verdict->client_side_detection_type(),
+      /*cached_request_type=*/std::nullopt,
       did_match_high_confidence_allowlist);
 
   base::WeakPtr<ClientSideDetectionServiceBase> csd_service =
@@ -1676,6 +1711,18 @@ void ClientSideDetectionHostBase::PhishingImageEmbeddingDone(
       base::UmaHistogramCounts100(
           "SBClientPhishing.KeyboardLock.UniformImageRetryCount",
           keyboard_lock_uniform_image_retry_count_);
+      // This capture is the one that will be sent. Retries are only scheduled
+      // for uniform captures, so `retry_count > 0` implies the initial one was
+      // uniform. Skip when no image was extracted so the ping falls back to
+      // the bare arm tag.
+      if (verdict->visual_features().has_image()) {
+        keyboard_lock_uniform_image_outcome_ = KeyboardLockUniformImageOutcome{
+            .initial_image_uniform =
+                keyboard_lock_uniform_image_retry_count_ > 0 || is_uniform,
+            .retry_count = keyboard_lock_uniform_image_retry_count_,
+            .final_image_uniform = is_uniform,
+        };
+      }
     }
 
     if (image_feature_embedding.has_value()) {
@@ -1854,6 +1901,17 @@ void ClientSideDetectionHostBase::StartIntelligentScan(
     base::UmaHistogramCounts10M(
         "SBClientPhishing.Multimodal.ScreenshotCaptureSize",
         tab_screenshot->size());
+    const int max_screenshot_bytes =
+        kClientSideDetectionServerModelMultimodalMaxScreenshotBytes.Get();
+    const bool exceeds_max_size =
+        max_screenshot_bytes >= 0 &&
+        tab_screenshot->size() > static_cast<size_t>(max_screenshot_bytes);
+    base::UmaHistogramBoolean(
+        "SBClientPhishing.Multimodal.ScreenshotExceedsMaxSize",
+        exceeds_max_size);
+    if (exceeds_max_size) {
+      tab_screenshot.reset();
+    }
   }
   if ((!tab_screenshot.has_value() || tab_screenshot->empty()) &&
       inner_text.size() <= kInnerTextMinThresholdBytes) {
@@ -1966,6 +2024,7 @@ void ClientSideDetectionHostBase::MaybeGetAccessToken(
 void ClientSideDetectionHostBase::MaybeShowPhishingWarning(
     bool is_from_cache,
     ClientSideDetectionType request_type,
+    std::optional<ClientSideDetectionType> cached_request_type,
     std::optional<bool> did_match_high_confidence_allowlist,
     GURL phishing_url,
     bool is_phishing,
@@ -2029,8 +2088,9 @@ void ClientSideDetectionHostBase::MaybeShowPhishingWarning(
           did_match_high_confidence_allowlist.value());
     }
 
-    ShowBlockingPage(phishing_url, request_type, intelligent_scan_verdict,
-                     is_phishing, should_show_scam_warning);
+    ShowBlockingPage(phishing_url, request_type, cached_request_type,
+                     intelligent_scan_verdict, is_phishing,
+                     should_show_scam_warning);
     CancelPendingRequests();
     return;
   }

@@ -50,7 +50,7 @@
 #endif
 
 #if BUILDFLAG(USE_ZYGOTE)
-#include "content/public/common/zygote/zygote_handle.h"  // nogncheck
+#include "content/public/common/zygote/zygote_handle.h"
 #endif
 
 namespace base {
@@ -139,7 +139,8 @@ class ChildProcessLauncherHelper
       scoped_refptr<base::RefCountedData<base::ReadOnlySharedMemoryRegion>>
           tracing_config_memory_region,
       scoped_refptr<base::RefCountedData<base::UnsafeSharedMemoryRegion>>
-          tracing_output_memory_region);
+          tracing_output_memory_region,
+      base::ReadOnlySharedMemoryRegion renderer_process_security_state_region);
 
   // The methods below are defined in the order they are called.
 
@@ -265,6 +266,8 @@ class ChildProcessLauncherHelper
   void OnSpareRendererPriorityGraduatedOnClientThread(bool is_alive);
 
   base::android::ChildBindingState GetEffectiveChildBindingState();
+
+  bool HasIsolatedUid() const;
 
   // Dumps the stack of the child process without crashing it.
   void DumpProcessStack();
@@ -414,6 +417,11 @@ class ChildProcessLauncherHelper
   // asynchronously.
   scoped_refptr<base::RefCountedData<base::UnsafeSharedMemoryRegion>>
       tracing_output_memory_region_;
+
+  // Renderer process security state shared memory region passed to the child
+  // process during launch. Released once the child has its own handle. The
+  // browser retains the writable mapping.
+  base::ReadOnlySharedMemoryRegion renderer_process_security_state_region_;
 
   // Creation time of the helper, used for metrics.
   // TODO(crbug.com/40287847): Remove when parallel launching is finished.

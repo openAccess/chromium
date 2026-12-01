@@ -49,6 +49,7 @@ import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.pdf.PdfUtils.PdfToolbarAction;
 import org.chromium.ui.base.TestActivity;
+import org.chromium.ui.hierarchicalmenu.HierarchicalMenuController;
 import org.chromium.ui.listmenu.ListMenu;
 import org.chromium.ui.listmenu.ListMenuButton;
 import org.chromium.ui.listmenu.ListMenuItemProperties;
@@ -884,6 +885,7 @@ public class PdfToolbarCoordinatorUnitTest {
         setToolbarWidth(780);
         when(mDelegate.hasChanges()).thenReturn(true);
         when(mDelegate.getDownloadUrl()).thenReturn("https://example.com/test.pdf");
+        HierarchicalMenuController.setDrillDownOverrideValueForTesting(true);
 
         ListMenuButton moreMenuButton = mPdfPageView.findViewById(R.id.more_menu_button);
         ListView listView = openMoreMenu();
@@ -894,10 +896,14 @@ public class PdfToolbarCoordinatorUnitTest {
                 mActivity.getString(R.string.pdf_download),
                 downloadItem.model.get(ListMenuItemProperties.TITLE));
 
-        // Trigger drill-down into the submenu.
+        // Trigger drill-down into the submenu (simulating ListView view reuse across
+        // measure/layout).
         var noActionWatcher =
                 HistogramWatcher.newBuilder().expectNoRecords("Android.Pdf.ToolbarAction").build();
-        downloadItem.model.get(ListMenuItemProperties.CLICK_LISTENER).onClick(listView);
+        View downloadRow = listView.getAdapter().getView(0, null, listView);
+        downloadRow = listView.getAdapter().getView(0, downloadRow, listView);
+        downloadRow.performClick();
+        assertTrue(moreMenuButton.getHost().isMenuShowing());
         noActionWatcher.assertExpected();
 
         View contentView = mPdfToolbarCoordinator.getListMenuForTesting().getContentView();
@@ -916,7 +922,7 @@ public class PdfToolbarCoordinatorUnitTest {
         assertEquals(
                 R.string.pdf_download_edited,
                 editedItem.model.get(ListMenuItemProperties.TITLE_ID));
-        editedItem.model.get(ListMenuItemProperties.CLICK_LISTENER).onClick(listView);
+        listView.getAdapter().getView(0, null, listView).performClick();
         verify(mDelegate).download(/* includeAnnotations= */ true);
         assertFalse(moreMenuButton.getHost().isMenuShowing());
         editedWatcher.assertExpected();
@@ -924,8 +930,7 @@ public class PdfToolbarCoordinatorUnitTest {
         // Reopen and drill down to verify the second option also triggers and dismisses the menu.
         listView = openMoreMenu();
         assertTrue(moreMenuButton.getHost().isMenuShowing());
-        downloadItem = (ListItem) listView.getAdapter().getItem(0);
-        downloadItem.model.get(ListMenuItemProperties.CLICK_LISTENER).onClick(listView);
+        listView.getAdapter().getView(0, null, listView).performClick();
 
         var originalWatcher =
                 HistogramWatcher.newSingleRecordWatcher(
@@ -934,7 +939,7 @@ public class PdfToolbarCoordinatorUnitTest {
         assertEquals(
                 R.string.pdf_download_original,
                 originalItem.model.get(ListMenuItemProperties.TITLE_ID));
-        originalItem.model.get(ListMenuItemProperties.CLICK_LISTENER).onClick(listView);
+        listView.getAdapter().getView(1, null, listView).performClick();
         verify(mDelegate).download(/* includeAnnotations= */ false);
         assertFalse(moreMenuButton.getHost().isMenuShowing());
         originalWatcher.assertExpected();
@@ -946,6 +951,7 @@ public class PdfToolbarCoordinatorUnitTest {
         when(mDelegate.hasChanges()).thenReturn(true);
         when(mDelegate.getDownloadUrl()).thenReturn(null);
 
+        ListMenuButton moreMenuButton = mPdfPageView.findViewById(R.id.more_menu_button);
         ListView listView = openMoreMenu();
         ListItem downloadItem = (ListItem) listView.getAdapter().getItem(0);
         assertEquals(
@@ -959,8 +965,34 @@ public class PdfToolbarCoordinatorUnitTest {
         var histogramWatcher =
                 HistogramWatcher.newSingleRecordWatcher(
                         "Android.Pdf.ToolbarAction", PdfToolbarAction.DOWNLOAD_EDITED);
-        downloadItem.model.get(ListMenuItemProperties.CLICK_LISTENER).onClick(listView);
+        listView.getAdapter().getView(0, null, listView).performClick();
         verify(mDelegate).download();
+        assertFalse(moreMenuButton.getHost().isMenuShowing());
+        histogramWatcher.assertExpected();
+    }
+
+    @Test
+    public void testDownloadViaMenu_NoChanges_DownloadsDirectly() {
+        setToolbarWidth(780);
+        when(mDelegate.hasChanges()).thenReturn(false);
+
+        ListMenuButton moreMenuButton = mPdfPageView.findViewById(R.id.more_menu_button);
+        ListView listView = openMoreMenu();
+        ListItem downloadItem = (ListItem) listView.getAdapter().getItem(0);
+        assertEquals(
+                R.string.pdf_download, downloadItem.model.get(ListMenuItemProperties.TITLE_ID));
+        assertFalse(
+                downloadItem
+                        .model
+                        .getAllProperties()
+                        .contains(ListMenuSubmenuItemProperties.SUBMENU_PROVIDER));
+
+        var histogramWatcher =
+                HistogramWatcher.newSingleRecordWatcher(
+                        "Android.Pdf.ToolbarAction", PdfToolbarAction.DOWNLOAD_ORIGINAL);
+        listView.getAdapter().getView(0, null, listView).performClick();
+        verify(mDelegate).download();
+        assertFalse(moreMenuButton.getHost().isMenuShowing());
         histogramWatcher.assertExpected();
     }
 
@@ -1376,14 +1408,54 @@ public class PdfToolbarCoordinatorUnitTest {
     @Test
     public void testZoomValueFixedWidth() {
         EditText zoomValue = mPdfPageView.findViewById(R.id.zoom_value);
-        int expectedWidth =
-                (int) Math.ceil(zoomValue.getPaint().measureText("100%"))
-                        + zoomValue.getPaddingStart()
-                        + zoomValue.getPaddingEnd();
-        assertEquals(expectedWidth, zoomValue.getMinWidth());
-        assertEquals(expectedWidth, zoomValue.getMaxWidth());
+        float density = mActivity.getResources().getDisplayMetrics().density;
+        int minWidthPx = Math.round(48 * density);
+
+        setToolbarWidth(1000);
+        int expectedWidth = zoomValue.getMeasuredWidth();
+        assertTrue(expectedWidth >= minWidthPx);
+
+        mPdfToolbarCoordinator.onViewportChanged(0, 0.75f);
+        setToolbarWidth(1000);
+        assertEquals("75%", zoomValue.getText().toString());
+        assertEquals(expectedWidth, zoomValue.getMeasuredWidth());
+
+        mPdfToolbarCoordinator.onViewportChanged(0, 1.0f);
+        setToolbarWidth(1000);
+        assertEquals("100%", zoomValue.getText().toString());
+        assertEquals(expectedWidth, zoomValue.getMeasuredWidth());
+
+        mPdfToolbarCoordinator.onViewportChanged(0, 5.0f);
+        setToolbarWidth(1000);
+        assertEquals("500%", zoomValue.getText().toString());
+        assertEquals(expectedWidth, zoomValue.getMeasuredWidth());
+
         assertTrue(zoomValue.isSingleLine());
         assertTrue(zoomValue.isHorizontallyScrollable());
+    }
+
+    @Test
+    public void testFitToPageToggle_maintainsWidth() {
+        setToolbarWidth(1000);
+        View fitToPageButton = mPdfPageView.findViewById(R.id.fit_to_page_button);
+        int initialWidth = fitToPageButton.getMeasuredWidth();
+        assertEquals(
+                mActivity.getString(R.string.pdf_fit_page),
+                fitToPageButton.getContentDescription());
+
+        fitToPageButton.performClick();
+        setToolbarWidth(1000);
+        assertEquals(
+                mActivity.getString(R.string.pdf_fit_width),
+                fitToPageButton.getContentDescription());
+        assertEquals(initialWidth, fitToPageButton.getMeasuredWidth());
+
+        fitToPageButton.performClick();
+        setToolbarWidth(1000);
+        assertEquals(
+                mActivity.getString(R.string.pdf_fit_page),
+                fitToPageButton.getContentDescription());
+        assertEquals(initialWidth, fitToPageButton.getMeasuredWidth());
     }
 
     private ListView openMoreMenu() {

@@ -43,9 +43,7 @@ import org.chromium.base.Callback;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.RobolectricUtil;
-import org.chromium.base.test.util.Features;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationConfigManager;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils;
 import org.chromium.chrome.browser.ntp_customization.policy.NtpCustomizationPolicyManager;
@@ -67,7 +65,6 @@ import java.util.List;
 
 /** Unit tests for {@link NtpSyncedThemeManager}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Features.EnableFeatures({ChromeFeatureList.NEW_TAB_PAGE_CUSTOMIZATION_V2})
 public class NtpSyncedThemeManagerUnitTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
     @Mock private Profile mProfile;
@@ -660,6 +657,45 @@ public class NtpSyncedThemeManagerUnitTest {
     }
 
     @Test
+    public void testOnThemeCollectionImageAvailable_dailyRefreshOfActiveCollection_notDownloaded() {
+        // This device already uses the collection with daily refresh, and shows another image of
+        // it than the synced one.
+        setDailyRefreshThemeCollectionToSharedPreference();
+        NtpSyncedThemeBridge bridge = initSyncedThemeManagerAndGetBridge();
+        stubNativeBackground(JUnitTestGURLs.URL_2, /* isDailyRefreshEnabled= */ true);
+
+        bridge.onThemeCollectionUpdated(/* isImageFromSync= */ true);
+
+        verify(mImageFetcher, never()).fetchImage(any(), any());
+        assertFalse(mNtpSyncedThemeManager.isContinuousSyncedImageDownloading());
+        verify(mConfigManagerSpy, never()).onSyncedThemeCollectionImageChanged(any(), any());
+    }
+
+    @Test
+    public void testOnThemeCollectionImageAvailable_dailyRefreshOfOtherCollection_isApplied() {
+        // This device uses a collection with daily refresh, and another device chose another
+        // collection with daily refresh.
+        setDailyRefreshThemeCollectionToSharedPreference();
+        NtpSyncedThemeBridge bridge = initSyncedThemeManagerAndGetBridge();
+        CustomBackgroundInfo syncedInfo =
+                new CustomBackgroundInfo(
+                        JUnitTestGURLs.URL_2,
+                        /* collectionId= */ "otherCollectionId",
+                        /* isUploadedImage= */ false,
+                        /* isDailyRefreshEnabled= */ true);
+        when(mNatives.getCustomBackgroundInfo(any()))
+                .thenReturn(new SyncedBackgroundInfo(syncedInfo, /* primaryColor= */ null));
+
+        bridge.onThemeCollectionUpdated(/* isImageFromSync= */ true);
+        verify(mImageFetcher).fetchImage(any(), mBitmapCallbackCaptor.capture());
+        completeDownload(mBitmapCallbackCaptor.getValue());
+
+        verify(mConfigManagerSpy).onSyncedThemeCollectionImageChanged(eq(mContext), any());
+        assertEquals(
+                syncedInfo, NtpCustomizationUtils.getCustomBackgroundInfoFromSharedPreference());
+    }
+
+    @Test
     public void testSyncDownload_supersededBySyncOfActiveTheme() {
         // A second synced theme arrives which this device already shows. The first download is
         // superseded even though nothing new is downloaded.
@@ -711,18 +747,6 @@ public class NtpSyncedThemeManagerUnitTest {
         verifySyncDownloadSuperseded(NtpSyncedThemeBridge::onDefaultThemeSynced);
 
         verify(mConfigManagerSpy).onSyncedDefaultThemeReset(mContext);
-    }
-
-    @Test
-    public void testSyncDownload_supersededBySyncedDailyRefresh() {
-        verifySyncDownloadSuperseded(
-                bridge -> {
-                    stubNativeBackground(JUnitTestGURLs.URL_2, /* isDailyRefreshEnabled= */ true);
-                    bridge.onThemeCollectionUpdated(/* isImageFromSync= */ true);
-                });
-
-        // The synced daily refresh isn't downloaded, so only the first download was started.
-        verify(mImageFetcher).fetchImage(any(), any());
     }
 
     @Test

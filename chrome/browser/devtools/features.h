@@ -139,6 +139,7 @@ BASE_DECLARE_FEATURE(kDevToolsGeminiRebranding);
 BASE_DECLARE_FEATURE(kDevToolsAiOriginTrialsApis);
 
 BASE_DECLARE_FEATURE(kDevToolsUseGcaApi);
+extern const base::FeatureParam<bool> kDevToolsUseGcaApiStaging;
 
 BASE_DECLARE_FEATURE(kDevToolsPlusButton);
 
@@ -150,11 +151,17 @@ BASE_DECLARE_FEATURE(kDevToolsAriaLiveRecording);
 
 BASE_DECLARE_FEATURE(kDevToolsMobileSafeAreaEmulation);
 
-BASE_DECLARE_FEATURE(kDevToolsTargetLevelEvaluation);
-
 BASE_DECLARE_FEATURE(kDevToolsNetworkBackendLinking);
 
 BASE_DECLARE_FEATURE(kDevToolsAiNaturalLanguageInterface);
+
+BASE_DECLARE_FEATURE(kDevToolsExtensionStorageInspectionCheck);
+
+BASE_DECLARE_FEATURE(kDevToolsAiAssistanceFirstPromptConsent);
+
+#if BUILDFLAG(IS_ANDROID)
+BASE_DECLARE_FEATURE(kAndroidDevToolsInspect);
+#endif  // BUILDFLAG(IS_ANDROID)
 }  // namespace features
 
 #endif  // CHROME_BROWSER_DEVTOOLS_FEATURES_H_

@@ -15,12 +15,13 @@
 #include <string>
 #include <utility>
 
+#include "base/callback_list.h"
 #include "base/check.h"
 #include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_forward.h"
 #include "base/gtest_prod_util.h"
-#include "base/memory/memory_pressure_listener.h"
+#include "base/memory/memory_pressure_level.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ptr_exclusion.h"
 #include "base/memory/safe_ref.h"
@@ -119,6 +120,7 @@
 namespace base {
 class CommandLine;
 class PersistentMemoryAllocator;
+class ReadOnlySharedMemoryRegion;
 #if BUILDFLAG(IS_ANDROID)
 namespace android {
 enum class ChildBindingState;
@@ -181,7 +183,8 @@ struct GlobalRenderFrameHostId;
 
 typedef base::Thread* (*RendererMainThreadFactoryFunction)(
     const InProcessChildThreadParams& params,
-    int32_t renderer_client_id);
+    int32_t renderer_client_id,
+    base::ReadOnlySharedMemoryRegion renderer_process_security_state);
 
 // Implements a concrete RenderProcessHost for the browser process for talking
 // to actual renderer processes (as opposed to mocks).
@@ -208,11 +211,10 @@ class CONTENT_EXPORT RenderProcessHostImpl
       public mojom::RendererHost,
       public blink::mojom::DomStorageProvider,
       public memory_instrumentation::mojom::CoordinatorConnector,
-      public metrics::HistogramChildProcess,
 #if BUILDFLAG(ENABLE_OOP_VIDEO_DECODER)
       public media::mojom::VideoDecoderTracker,
 #endif  // BUILDFLAG(ENABLE_OOP_VIDEO_DECODER)
-      public base::MemoryPressureListener {
+      public metrics::HistogramChildProcess {
  public:
   // Special depth used when there are no RenderProcessHostPriorityClients.
   static const unsigned int kMaxFrameDepthForPriority;
@@ -327,6 +329,8 @@ class CONTENT_EXPORT RenderProcessHostImpl
   void UnregisterRenderFrameHost(
       const GlobalRenderFrameHostId& render_frame_host_id,
       bool is_outermost_main_frame) override;
+  void GrantRendererProcessCapability(
+      blink::RendererProcessCapability capability) override;
   void ForEachRenderFrameHost(
       base::FunctionRef<void(RenderFrameHost*)> on_render_frame_host) override;
   void IncrementWorkerRefCount() override;
@@ -1160,9 +1164,9 @@ class CONTENT_EXPORT RenderProcessHostImpl
       mojo::PendingRemote<memory_instrumentation::mojom::ClientProcess>
           client_process) override;
 
-  // base::MemoryPressureListener:
-  void OnMemoryPressure(
-      base::MemoryPressureLevel memory_pressure_level) override;
+  // Forwards the memory pressure level to the child process.
+  void OnMemoryPressureLevelUpdated(
+      base::MemoryPressureLevel memory_pressure_level);
 
   // Generates a command line to be used to spawn a renderer and appends the
   // results to |*command_line|.
@@ -1422,8 +1426,7 @@ class CONTENT_EXPORT RenderProcessHostImpl
 #endif
 
   // Clients that contribute priority to this process.
-  base::flat_set<raw_ptr<RenderProcessHostPriorityClient, CtnExperimental>>
-      priority_clients_;
+  base::flat_set<raw_ptr<RenderProcessHostPriorityClient>> priority_clients_;
 
   // The calculated priority of this process, which is exposed through
   // GetPriority() and to observers.
@@ -1599,6 +1602,16 @@ class CONTENT_EXPORT RenderProcessHostImpl
   scoped_refptr<base::RefCountedData<base::ReadOnlySharedMemoryRegion>>
       tracing_config_memory_region_;
 
+  // Capabilities monotonically granted to this RenderProcessHost. Used to
+  // initialize `renderer_process_security_state_` in `Init()`, preserving
+  // grants made before `Init()` or across renderer restarts.
+  uint32_t granted_renderer_process_capabilities_ = 0;
+
+  // Browser-owned writable state for the currently initialized renderer
+  // process. The renderer receives only a read-only handle to this region.
+  std::optional<base::AtomicSharedMemory<uint32_t>>
+      renderer_process_security_state_;
+
   // The tracing output memory region.  Ownership of the memory region is
   // allocated by the process host (this object) but ownership is shared with
   // the child process launcher/helper which runs, and is destroyed,
@@ -1731,8 +1744,9 @@ class CONTENT_EXPORT RenderProcessHostImpl
   // Tracing track used to emit async event related to lifecycle.
   perfetto::NamedTrack tracing_track_;
 
-  std::optional<base::MemoryPressureListenerRegistration>
-      memory_pressure_listener_registration_;
+  // Subscription to the memory pressure notifications of the
+  // MemoryPressureSource.
+  base::CallbackListSubscription memory_pressure_subscription_;
 
   mojo::ScopedMessagePipeHandle initial_gpu_channel_;
 

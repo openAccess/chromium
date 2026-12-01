@@ -4,6 +4,7 @@
 
 #include "services/webnn/webnn_context_impl.h"
 
+#include <atomic>
 #include <memory>
 #include <set>
 #include <utility>
@@ -13,8 +14,10 @@
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/no_destructor.h"
 #include "base/sequence_checker.h"
 #include "base/strings/stringprintf.h"
+#include "base/synchronization/lock.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/thread_pool.h"
 #include "base/trace_event/memory_dump_manager.h"
@@ -176,7 +179,7 @@ WebNNContextImpl::WebNNContextImpl(
                       blink::WebNNContextToken,
                       mojo::Receiver<mojom::WebNNContext>>(
           std::move(receiver),
-          gpu_task_scheduler->scheduler_task_runner()),
+          gpu_task_scheduler->GetTaskRunner()),
       has_context_provider_(true),
       context_provider_(std::move(context_provider)),
       properties_(IntersectWithBaseProperties(std::move(properties))),
@@ -215,7 +218,25 @@ WebNNContextImpl::WebNNContextImpl(
   InitializeContext(backend_uma);
 }
 
+namespace {
+
+std::atomic<size_t> g_total_created_context_count_for_testing{0};
+
+base::Lock& GetDestructionCallbackLockForTesting() {
+  static base::NoDestructor<base::Lock> lock;
+  return *lock;
+}
+
+base::RepeatingClosure& GetDestructionCallbackStorageForTesting() {
+  static base::NoDestructor<base::RepeatingClosure> callback;
+  return *callback;
+}
+
+}  // namespace
+
 void WebNNContextImpl::InitializeContext(ContextBackendUma backend_uma) {
+  g_total_created_context_count_for_testing.fetch_add(
+      1, std::memory_order_acq_rel);
   RecordContextBackendUma(backend_uma);
 #if BUILDFLAG(BUILD_TFLITE_WITH_XNNPACK)
   const xnn_status status = xnn_initialize(/*allocator=*/nullptr);
@@ -231,10 +252,15 @@ void WebNNContextImpl::InitializeContext(ContextBackendUma backend_uma) {
       this, "WebNN", owning_task_runner_);
 }
 
-// static
-base::RepeatingClosure* g_destruction_callback_for_testing = nullptr;
-
 WebNNContextImpl::~WebNNContextImpl() {
+  if (!is_lost_) {
+    for (auto impl : tensor_impls_) {
+      impl->ResetMojoReceiver();
+    }
+    ResetMojoReceiver();
+    ClearGraphBuilders();
+  }
+
   CHECK(!has_graph_builders())
       << "Graph builders must be cleared in OnDisconnect().";
 
@@ -265,30 +291,34 @@ WebNNContextImpl::~WebNNContextImpl() {
   }
 #endif  // BUILDFLAG(BUILD_TFLITE_WITH_XNNPACK)
 
-  // Destroy the GPU task scheduler before signaling destruction. This releases
-  // any pending MultiplexRouter refs held by queued tasks (via WrapRefCounted).
-  // The callback must fire after this to guarantee the router is fully cleaned
-  // up.
+  // Destroy `gpu_task_scheduler_` before signaling destruction. This destroys
+  // the GPU sequence (shutting down its task runner and dropping queued tasks'
+  // MultiplexRouter refs) and invalidates WeakPtrs so already-scheduled GPU
+  // tasks are skipped. The callback must fire after this to guarantee the
+  // router is fully cleaned up.
   gpu_task_scheduler_.reset();
 
-  // Sequence destruction must happen on the provider main sequence, and only
-  // after this context has fully torn down (including scheduler shutdown).
-  if (has_context_provider_) {
-    main_task_runner_->PostTask(
-        FROM_HERE,
-        base::BindOnce(&WebNNContextProviderImpl::DestroyAndRemoveGpuSequence,
-                       context_provider_, handle()));
+  base::RepeatingClosure destruction_callback;
+  {
+    base::AutoLock auto_lock(GetDestructionCallbackLockForTesting());
+    destruction_callback = GetDestructionCallbackStorageForTesting();
   }
-
-  if (g_destruction_callback_for_testing) {
-    g_destruction_callback_for_testing->Run();
+  if (destruction_callback) {
+    destruction_callback.Run();
   }
 }
 
 // static
 void WebNNContextImpl::SetDestructionCallbackForTesting(  // IN-TEST
-    base::RepeatingClosure* callback) {
-  g_destruction_callback_for_testing = callback;
+    base::RepeatingClosure callback) {
+  base::AutoLock auto_lock(GetDestructionCallbackLockForTesting());
+  GetDestructionCallbackStorageForTesting() = std::move(callback);
+}
+
+// static
+size_t WebNNContextImpl::GetTotalCreatedContextCountForTesting() {  // IN-TEST
+  return g_total_created_context_count_for_testing.load(
+      std::memory_order_acquire);
 }
 
 // static
@@ -311,7 +341,6 @@ void WebNNContextImpl::OnDisconnect() {
   for (auto impl : tensor_impls_) {
     impl->ResetMojoReceiver();
   }
-
 
   // Close the primary pipe before clearing builders. Closing the pipe detaches
   // all endpoint clients on the router, so the subsequent Clear() won't trigger
@@ -814,7 +843,10 @@ void WebNNContextImpl::RunOrScheduleTask(base::OnceClosure task,
 scoped_refptr<WebNNTensorImpl> WebNNContextImpl::GetWebNNTensorImpl(
     const blink::WebNNTensorToken& tensor_handle) {
   const auto it = tensor_impls_.find(tensor_handle);
-  if (it == tensor_impls_.end()) {
+  // `WebNNTensor` shares `WebNNContext`'s pipe, so `Dispatch()` and
+  // `OnDisconnect()` arrive in FIFO order. A valid client never dispatches
+  // after disconnect, so `is_disconnected()` indicates a bad message.
+  if (it == tensor_impls_.end() || it->get()->is_disconnected()) {
     ReportBadMessageAndDisconnect(kBadMessageInvalidTensor);
     return nullptr;
   }

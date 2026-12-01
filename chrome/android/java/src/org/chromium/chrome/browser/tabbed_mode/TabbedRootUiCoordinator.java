@@ -236,6 +236,7 @@ import org.chromium.chrome.browser.tasks.tab_management.TabGroupFaviconCluster;
 import org.chromium.chrome.browser.tasks.tab_management.TabGroupListFaviconResolverFactory;
 import org.chromium.chrome.browser.tasks.tab_management.TabSearchOverlayCoordinator;
 import org.chromium.chrome.browser.tasks.tab_management.TabSearchOverlayCoordinator.TabSearchEntryPoint;
+import org.chromium.chrome.browser.tasks.tab_management.TabSwitcherBackPressHandlerManager;
 import org.chromium.chrome.browser.tasks.tab_management.TabUiUtils;
 import org.chromium.chrome.browser.tasks.tab_management.vertical_tabs.VerticalTabListCoordinator;
 import org.chromium.chrome.browser.tasks.tab_management.vertical_tabs.VerticalTabsActionDelegate;
@@ -246,6 +247,7 @@ import org.chromium.chrome.browser.toolbar.ToolbarIntentMetadata;
 import org.chromium.chrome.browser.toolbar.ToolbarManager;
 import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarBehavior;
 import org.chromium.chrome.browser.toolbar.top.ToolbarControlContainer;
+import org.chromium.chrome.browser.ttc.TtcEntryPoint;
 import org.chromium.chrome.browser.ttc.TtcSessionCoordinator;
 import org.chromium.chrome.browser.ui.RootUiCoordinator;
 import org.chromium.chrome.browser.ui.actions.ActionRegistry;
@@ -267,6 +269,7 @@ import org.chromium.chrome.browser.ui.edge_to_edge.TopInsetProvider;
 import org.chromium.chrome.browser.ui.enterprise_signals_disclaimer.StartupEnterpriseSignalsDisclaimerController;
 import org.chromium.chrome.browser.ui.extensions.side_panel.ExtensionSidePanelManagerBridge;
 import org.chromium.chrome.browser.ui.extensions.side_panel.ExtensionSidePanelManagerBridgeFactory;
+import org.chromium.chrome.browser.ui.floating_pill.FloatingPillLayer;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.browser.ui.side_panel.AndroidSidePanelEnabledFn;
 import org.chromium.chrome.browser.ui.side_panel.SidePanelContainerCoordinator;
@@ -309,6 +312,7 @@ import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.TabGroupSyncController;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
 import org.chromium.components.tab_group_sync.TabGroupUiActionHandler;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.components.webapps.bottomsheet.PwaBottomSheetController;
 import org.chromium.components.webapps.bottomsheet.PwaBottomSheetControllerFactory;
@@ -334,6 +338,7 @@ import java.util.Collections;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 
 /** A {@link RootUiCoordinator} variant that controls tabbed-mode specific UI. */
@@ -343,6 +348,7 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
     private static final String TAG = "TabbedRootUiCoord";
     private static boolean sDisableTopControlsAnimationForTesting;
     private final RootUiTabObserver mRootUiTabObserver;
+    private final TabSwitcherBackPressHandlerManager mDragHandlerManager;
     private final SettableNonNullObservableSupplier<Boolean> mIsVerticalTabsActiveSupplier =
             ObservableSuppliers.createNonNull(false);
     private final SettableNonNullObservableSupplier<Boolean> mIsGlicPinnedSupplier =
@@ -357,6 +363,9 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
     private @Nullable TabGroupSyncController mTabGroupSyncController;
     private final OneshotSupplierImpl<TabGroupUiActionHandler> mTabGroupUiActionHandlerSupplier =
             new OneshotSupplierImpl<>();
+    private final OneshotSupplierImpl<Boolean> mTabGroupSyncReadySupplier =
+            new OneshotSupplierImpl<>();
+
     private @Nullable StatusIndicatorCoordinator mStatusIndicatorCoordinator;
     private @Nullable StatusIndicatorObserver mStatusIndicatorObserver;
     private @Nullable OfflineIndicatorControllerV2 mOfflineIndicatorController;
@@ -419,6 +428,8 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
     private @Nullable ForegroundPromoController mForegroundPromoController;
     private @Nullable StartupEnterpriseSignalsDisclaimerController
             mEnterpriseSignalsDisclaimerController;
+    // Whether the App Rating promo is waiting on its segmentation result at startup.
+    private boolean mAppRatingPromoPending;
     private final OneshotSupplier<ChromeInactivityTracker> mInactivityTrackerSupplier;
     private @Nullable CrossDeviceSettingImporter mCrossDeviceSettingImporter;
     private @Nullable SideUiCoordinator mSideUiCoordinator;
@@ -435,6 +446,7 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
             mBottomSheetContainerMarginAdjuster;
     private @Nullable ContextualTasksBridgeRegistrar mContextualTasksBridgeRegistrar;
     private @Nullable GlicUiCoordinator mGlicUiCoordinator;
+    private @Nullable FloatingPillLayer mFloatingPillLayer;
     private @Nullable TtcSessionCoordinator mTtcSessionCoordinator;
     private @Nullable ForcedSigninController mForcedSigninController;
     private @Nullable VerticalTabsSideUiCoordinator mVerticalTabsSideUiCoordinator;
@@ -613,6 +625,7 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
      * @param sendToBackground Callback exiting the app and closing the tab.
      * @param initializeUiWithIncognitoColors Whether to initialize the UI with incognito colors.
      * @param backPressManager The {@link BackPressManager} handling back press.
+     * @param dragHandlerManager The activity's shared handler for cancelling tab drags on ESC.
      * @param savedInstanceState The saved bundle for the last recorded state.
      * @param persistentState The persistent bundle for the last recorded state.
      * @param multiInstanceManager Manages multi-instance mode.
@@ -628,6 +641,7 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
      * @param urlBarVisibleSupplier Supplier indicating if the omnibox URL bar is visible.
      * @param onTabLayoutAvailable Runnable to invoke when the tab layout UI is ready.
      * @param isWarmOnResumeSupplier Supplier indicating whether the activity is warm on resume.
+     * @param launchCauseSupplier Supplier for the current {@code LaunchCause}.
      */
     public TabbedRootUiCoordinator(
             AppCompatActivity activity,
@@ -676,6 +690,7 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
             Callback<@Nullable Tab> sendToBackground,
             boolean initializeUiWithIncognitoColors,
             BackPressManager backPressManager,
+            TabSwitcherBackPressHandlerManager dragHandlerManager,
             @Nullable Bundle savedInstanceState,
             @Nullable PersistableBundle persistentState,
             @Nullable MultiInstanceManager multiInstanceManager,
@@ -688,7 +703,8 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
             VerticalTabsActionDelegate verticalTabsActionDelegate,
             Supplier<Boolean> urlBarVisibleSupplier,
             Runnable onTabLayoutAvailable,
-            BooleanSupplier isWarmOnResumeSupplier) {
+            BooleanSupplier isWarmOnResumeSupplier,
+            IntSupplier launchCauseSupplier) {
         super(
                 activity,
                 onOmniboxFocusChangedListener,
@@ -791,6 +807,7 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
                     }
                 };
         mMultiInstanceManager = multiInstanceManager;
+        mDragHandlerManager = dragHandlerManager;
         mHubManagerSupplier = hubManagerSupplier;
         mStatusBarColorController.setAllowToolbarColorOnTablets(true);
         mSystemBarColorHelperSupplier = systemBarColorHelperSupplier;
@@ -873,18 +890,27 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
                         mInactivityTrackerSupplier,
                         mTrackerInitializedOneshotSupplier,
                         getBottomSheetControllerSupplier(),
-                        mSnackbarManagerSupplier);
+                        mSnackbarManagerSupplier,
+                        mActivityLifecycleDispatcher,
+                        launchCauseSupplier);
 
         new OneShotCallback<>(mProfileSupplier, this::waitForTrackerInit);
 
-        try {
-            PackageManager packageManager = mActivity.getPackageManager();
-            ApplicationInfo applicationInfo =
-                    packageManager.getApplicationInfo(mActivity.getPackageName(), 0);
-            mApplicationLabel = packageManager.getApplicationLabel(applicationInfo);
-        } catch (PackageManager.NameNotFoundException e) {
-            Log.w(TAG, "Error getting application info", e);
-            mApplicationLabel = mActivity.getResources().getString(R.string.app_name);
+        if (ChromeFeatureList.sClankStartupTabOptimizations.isEnabled()) {
+            mApplicationLabel =
+                    mActivity
+                            .getPackageManager()
+                            .getApplicationLabel(mActivity.getApplicationInfo());
+        } else {
+            try {
+                PackageManager packageManager = mActivity.getPackageManager();
+                ApplicationInfo applicationInfo =
+                        packageManager.getApplicationInfo(mActivity.getPackageName(), 0);
+                mApplicationLabel = packageManager.getApplicationLabel(applicationInfo);
+            } catch (PackageManager.NameNotFoundException e) {
+                Log.w(TAG, "Error getting application info", e);
+                mApplicationLabel = mActivity.getResources().getString(R.string.app_name);
+            }
         }
 
         initInAppUpdateObservers();
@@ -1087,6 +1113,11 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
         if (mTtcSessionCoordinator != null) {
             mTtcSessionCoordinator.destroy();
             mTtcSessionCoordinator = null;
+        }
+
+        if (mFloatingPillLayer != null) {
+            mFloatingPillLayer.destroy();
+            mFloatingPillLayer = null;
         }
 
         if (mGlicButtonContextMenuCoordinator != null) {
@@ -1512,6 +1543,7 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
                             mProfileSupplier,
                             mTabModelSelectorSupplier,
                             mBrowserControlsManager,
+                            getFloatingPillLayer(),
                             mTabObscuringHandlerSupplier.get(),
                             assumeNonNull(mSnackbarManagerSupplier.get()),
                             mBackPressManager,
@@ -1529,6 +1561,7 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
             mTtcSessionCoordinator =
                     new TtcSessionCoordinator(
                             mActivity.findViewById(R.id.coordinator),
+                            getFloatingPillLayer(),
                             mWindowAndroid,
                             mProfileSupplier,
                             mActivityLifecycleDispatcher);
@@ -1543,6 +1576,20 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
                             mActivity,
                             url -> CustomTabActivity.showInfoPage(mActivity, url));
         }
+    }
+
+    /** Returns the window's floating pill layer, creating it on first use. */
+    private FloatingPillLayer getFloatingPillLayer() {
+        if (mFloatingPillLayer == null) {
+            mFloatingPillLayer =
+                    new FloatingPillLayer(
+                            mActivity.findViewById(R.id.floating_pill_container_stub),
+                            mTopControlsStacker,
+                            mBrowserControlsManager,
+                            getOmniboxFocusStateSupplier(),
+                            mSideUiStateProviderSupplier);
+        }
+        return mFloatingPillLayer;
     }
 
     @VisibleForTesting
@@ -1586,7 +1633,8 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
                 mChromeAndroidTaskSupplier,
                 mBrowserControlsManager,
                 mIsVerticalTabsActiveSupplier,
-                mIsGlicPinnedSupplier);
+                mIsGlicPinnedSupplier,
+                TtcEntryPoint.from(mWindowAndroid));
     }
 
     /** Returns the {@link LeadingButtonDelegate} for the tab strip's leading button. */
@@ -1605,31 +1653,14 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
             ExtensionsUrlOverrideRegistryManagerFactory.getForProfile(originalProfile);
         }
 
-        TabModelSelector tabModelSelector = mTabModelSelectorSupplier.asNonNull().get();
-        if (!(tabModelSelector.getModel(false) instanceof StubTabModel)
-                && TabGroupSyncFeatures.isTabGroupSyncEnabled(originalProfile)) {
-            var tabGroupSyncService = TabGroupSyncServiceFactory.getForProfile(originalProfile);
-            assert tabGroupSyncService != null;
-            mTabGroupSyncController =
-                    new TabGroupSyncControllerImpl(
-                            tabModelSelector,
-                            tabGroupSyncService,
-                            UserPrefs.get(originalProfile),
-                            () -> {
-                                return MultiWindowUtils.getInstanceCount(PersistedInstanceType.ANY)
-                                                <= 1
-                                        || ApplicationStatus.getLastTrackedFocusedActivity()
-                                                == mActivity;
-                            });
-            mTabGroupUiActionHandlerSupplier.set(mTabGroupSyncController);
-        }
+        initTabGroupSyncController(originalProfile);
 
         boolean isTablet = DeviceFormFactor.isNonMultiDisplayContextOnTablet(mActivity);
-        boolean isNewTabPageCustomizationV2Enabled =
+        boolean isNtpThemeCustomizationEnabled =
                 isTablet
                         || NtpCustomizationUtils.supportsEnableEdgeToEdgeOnTop(
                                 mWindowAndroid, isTablet);
-        if (isNewTabPageCustomizationV2Enabled) {
+        if (isNtpThemeCustomizationEnabled) {
             NtpSyncedThemeManager.getInstance().onFinishNativeInitialization(originalProfile);
             NtpCustomizationPolicyManager.getInstance()
                     .onFinishNativeInitialization(currentlySelectedProfile);
@@ -1679,6 +1710,35 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
                             AiOverlayDialogBridge::new);
         }
         maybeInitIncognitoHistoryDisclaimerCoordinator();
+    }
+
+    @VisibleForTesting
+    void initTabGroupSyncController(Profile originalProfile) {
+        TabModelSelector tabModelSelector = mTabModelSelectorSupplier.asNonNull().get();
+        if (!(tabModelSelector.getModel(false) instanceof StubTabModel)
+                && TabGroupSyncFeatures.isTabGroupSyncEnabled(originalProfile)) {
+            var tabGroupSyncService = TabGroupSyncServiceFactory.getForProfile(originalProfile);
+            assert tabGroupSyncService != null;
+            mTabGroupSyncController =
+                    new TabGroupSyncControllerImpl(
+                            tabModelSelector,
+                            tabGroupSyncService,
+                            UserPrefs.get(originalProfile),
+                            () -> {
+                                return MultiWindowUtils.getInstanceCount(PersistedInstanceType.ANY)
+                                                <= 1
+                                        || ApplicationStatus.getLastTrackedFocusedActivity()
+                                                == mActivity;
+                            });
+            mTabGroupUiActionHandlerSupplier.set(mTabGroupSyncController);
+            mTabGroupSyncController
+                    .getStartupSyncInitializedSupplier()
+                    .runSyncOrOnAvailable(
+                            mCallbackController.makeCancelable(
+                                    ignored -> mTabGroupSyncReadySupplier.set(true)));
+            return;
+        }
+        mTabGroupSyncReadySupplier.set(true);
     }
 
     /** Creates an instance of {@link IncognitoReauthCoordinatorFactory} for tabbed activity. */
@@ -1810,8 +1870,55 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
                         menuButtonView,
                         mAppMenuCoordinator.getAppMenuHandler()));
 
-        boolean didTriggerPromo =
-                maybeShowRequiredPromptsAndPromos(profile, intentWithEffect)
+        if (mOfflineIndicatorController != null) {
+            // Initialize the OfflineIndicatorInProductHelpController if the
+            // mOfflineIndicatorController is enabled and initialized. For example, it wouldn't be
+            // initialized if the OfflineIndicatorV2 feature is disabled.
+            assert mOfflineIndicatorInProductHelpController == null;
+            assert mStatusIndicatorCoordinator != null;
+
+            mOfflineIndicatorInProductHelpController =
+                    new OfflineIndicatorInProductHelpController(
+                            mActivity,
+                            profile,
+                            toolbarManager,
+                            mAppMenuCoordinator.getAppMenuHandler(),
+                            mStatusIndicatorCoordinator);
+        }
+
+        mLinkToTextIphController =
+                new LinkToTextIphController(
+                        mActivityTabProvider.asObservable(),
+                        mTabModelSelectorSupplier.asNonNull().get(),
+                        mProfileSupplier);
+
+        boolean didTriggerPromo = maybeShowRequiredPromptsAndPromos(profile, intentWithEffect);
+        // While App Rating waits on its segmentation result, onAppRatingPromoResult finishes this.
+        if (!mAppRatingPromoPending) {
+            finishStartupPromoFlow(profile, didTriggerPromo);
+        }
+    }
+
+    /**
+     * Runs the startup work that depends on whether a promo was shown, such as cold-start IPHs.
+     *
+     * @param profile The current profile.
+     * @param didTriggerPromo Whether a startup promo was shown.
+     */
+    private void finishStartupPromoFlow(Profile profile, boolean didTriggerPromo) {
+        if (mActivity == null) return;
+        ToolbarManager toolbarManager = mToolbarManager;
+        if (toolbarManager == null) return;
+
+        var menuButtonView = toolbarManager.getMenuButtonView();
+        assert menuButtonView != null;
+        assert mAppMenuCoordinator != null;
+        assert mMessageDispatcher != null;
+        assert mToolbarButtonInProductHelpController != null;
+        assert mReadLaterIphController != null;
+
+        didTriggerPromo =
+                didTriggerPromo
                         || RequestDesktopUtils.maybeShowDefaultEnableGlobalSettingMessage(
                                 profile, mMessageDispatcher, mActivity);
 
@@ -1891,28 +1998,6 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
             }
         }
         mPromoShownOneshotSupplier.set(didTriggerPromo);
-
-        if (mOfflineIndicatorController != null) {
-            // Initialize the OfflineIndicatorInProductHelpController if the
-            // mOfflineIndicatorController is enabled and initialized. For example, it wouldn't be
-            // initialized if the OfflineIndicatorV2 feature is disabled.
-            assert mOfflineIndicatorInProductHelpController == null;
-            assert mStatusIndicatorCoordinator != null;
-
-            mOfflineIndicatorInProductHelpController =
-                    new OfflineIndicatorInProductHelpController(
-                            mActivity,
-                            profile,
-                            toolbarManager,
-                            mAppMenuCoordinator.getAppMenuHandler(),
-                            mStatusIndicatorCoordinator);
-        }
-
-        mLinkToTextIphController =
-                new LinkToTextIphController(
-                        mActivityTabProvider.asObservable(),
-                        mTabModelSelectorSupplier.asNonNull().get(),
-                        mProfileSupplier);
 
         Tab tab = mActivityTabProvider.get();
 
@@ -2059,10 +2144,9 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
             mInAppUpdateController =
                     new InAppUpdateController(
                             mActivity,
-                            mSnackbarManagerSupplier,
+                            () -> mMessageDispatcher,
                             mPromoShownOneshotSupplier,
-                            this::getBottomSheetController,
-                            mModalDialogManagerSupplier);
+                            mSnackbarManagerSupplier);
         }
         return mInAppUpdateController;
     }
@@ -2385,7 +2469,7 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
             @Override
             public void openTabGroup(@Nullable Token tabGroupId) {
                 TabModel tabModel = mTabModelSelectorSupplier.asNonNull().get().getModel(false);
-                if (!tabModel.containsTabGroup(tabGroupId)) {
+                if (!tabModel.containsTabGroup(TabGroupId.fromOptionalToken(tabGroupId))) {
                     // This method is only supposed to be called when the tab group is in the local
                     // model. However it's possible that something has recently changed. In which
                     // case just be defensive and give up.
@@ -2393,7 +2477,9 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
                 }
 
                 if (TabSwitcherUtils.isGridTabSwitcherDisabled()) {
-                    Tab tab = TabGroupUtils.getSelectedOrFirstTabInGroup(tabModel, tabGroupId);
+                    Tab tab =
+                            TabGroupUtils.getSelectedOrFirstTabInGroup(
+                                    tabModel, TabGroupId.fromOptionalToken(tabGroupId));
                     if (tab != null) {
                         tabModel.setIndex(tabModel.indexOf(tab), TabSelectionType.FROM_USER);
                     }
@@ -2469,7 +2555,8 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
             @Override
             public @WindowId int findWindowIdForTabGroup(@Nullable Token tabGroupId) {
                 assert tabGroupId != null;
-                return TabWindowManagerSingleton.getInstance().findWindowIdForTabGroup(tabGroupId);
+                return TabWindowManagerSingleton.getInstance()
+                        .findWindowIdForTabGroup(TabGroupId.fromRawToken(tabGroupId));
             }
 
             @Override
@@ -2511,6 +2598,8 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
                 mActivity.findViewById(R.id.side_ui_left_anchor_container_stub);
         ViewStub sideUiEndAnchorContainerStub =
                 mActivity.findViewById(R.id.side_ui_right_anchor_container_stub);
+        ViewStub sideUiResizeHandleContainerStub =
+                mActivity.findViewById(R.id.side_ui_resize_handle_container_stub);
 
         if (ChromeFeatureList.sTabSearchForDesktop.isEnabled()) {
             mTabSearchOverlayCoordinator =
@@ -2522,7 +2611,6 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
                             mModalDialogManagerSupplier,
                             mActivityLifecycleDispatcher,
                             mTabModelSelectorSupplier,
-                            mEdgeToEdgeManager.getEdgeToEdgeSystemBarColorHelper(),
                             mBackPressManager,
                             mCompositorViewHolderSupplier,
                             mTabGroupUiActionHandlerSupplier,
@@ -2542,6 +2630,7 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
                         anchorContainerParent,
                         sideUiStartAnchorContainerStub,
                         sideUiEndAnchorContainerStub,
+                        sideUiResizeHandleContainerStub,
                         mTabModelSelectorSupplier.asNonNull().get());
 
         if (mSideUiCoordinator == null) {
@@ -2579,35 +2668,40 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
         }
 
         if (VerticalTabUtils.isVerticalTabsEligible(mActivity)) {
+            // Read now, since the current profile can be an incognito one that is destroyed later.
+            Profile originalProfile = currentlySelectedProfile.getOriginalProfile();
             mVerticalTabsSideUiCoordinator =
                     new VerticalTabsSideUiCoordinator(
                             mActivity,
                             mWindowAndroid,
                             mSideUiCoordinator,
-                            new VerticalTabListCoordinator(
-                                    mActivity,
-                                    assumeNonNull(mTabModelSelectorSupplier.get()),
-                                    assumeNonNull(mProfileSupplier.get()),
-                                    mVerticalTabsActionDelegate,
-                                    mWindowAndroid,
-                                    mActivityResultTracker,
-                                    assumeNonNull(mMultiInstanceManager),
-                                    assumeNonNull(mSnackbarManagerSupplier.get()),
-                                    getDesktopWindowStateManager(),
-                                    mShareDelegateSupplier,
-                                    mDataSharingTabManager,
-                                    mIsVerticalTabsActiveSupplier,
-                                    mVerticalTabsWidthSupplier,
-                                    canActivateTabLayoutToggleMenu(),
-                                    mActivity.findViewById(
-                                            R.id.vertical_tab_hover_card_holder_stub),
-                                    mActivity.findViewById(
-                                            R.id.vertical_tab_group_hover_card_holder_stub),
-                                    mTabContentManagerSupplier,
-                                    mUndoGroupSnackbarController,
-                                    mBrowserControlsManager,
-                                    mBackPressManager,
-                                    TabWindowManagerSingleton::getInstance),
+                            collapseController ->
+                                    new VerticalTabListCoordinator(
+                                            mActivity,
+                                            assumeNonNull(mTabModelSelectorSupplier.get()),
+                                            originalProfile,
+                                            mVerticalTabsActionDelegate,
+                                            mWindowAndroid,
+                                            mActivityResultTracker,
+                                            assumeNonNull(mMultiInstanceManager),
+                                            assumeNonNull(mSnackbarManagerSupplier.get()),
+                                            getDesktopWindowStateManager(),
+                                            mShareDelegateSupplier,
+                                            mDataSharingTabManager,
+                                            mIsVerticalTabsActiveSupplier,
+                                            mVerticalTabsWidthSupplier,
+                                            canActivateTabLayoutToggleMenu(),
+                                            mActivity.findViewById(
+                                                    R.id.vertical_tab_hover_card_holder_stub),
+                                            mActivity.findViewById(
+                                                    R.id.vertical_tab_group_hover_card_holder_stub),
+                                            mTabContentManagerSupplier,
+                                            mUndoGroupSnackbarController,
+                                            mBrowserControlsManager,
+                                            mBackPressManager,
+                                            mDragHandlerManager,
+                                            TabWindowManagerSingleton::getInstance,
+                                            collapseController),
                             mIsVerticalTabsActiveSupplier);
             if (mToolbarManager != null) {
                 mToolbarManager.setVerticalTabsAutoHiddenSupplier(
@@ -2729,7 +2823,7 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
             // Need to pass originalProfile here for the glic button to show in incognito at all.
             if (originalProfile != null
                     && originalProfile.isNativeInitialized()
-                    && GlicEnabling.isEnabledForProfile(originalProfile)) {
+                    && GlicUtils.isTabStripGlicSupported(mActivity, originalProfile)) {
 
                 mIsGlicPinnedSupplier.set(GlicUtils.isButtonPinnedToTabStrip(originalProfile));
 
@@ -2958,6 +3052,15 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
         return mTabGroupSyncController;
     }
 
+    /**
+     * Returns a supplier fulfilled with {@code true} once tab group sync initialization and startup
+     * group reconciliation have completed for this activity, or once setup finishes if tab group
+     * sync is disabled or not used.
+     */
+    public OneshotSupplier<Boolean> getTabGroupSyncReadySupplier() {
+        return mTabGroupSyncReadySupplier;
+    }
+
     @Override
     protected boolean supportsEdgeToEdge() {
         // EdgeToEdgeController is needed either for the bottom chin (gesture nav) or for top
@@ -3011,6 +3114,15 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
     public void onPendingActorTaskTrigger() {
         if (mGlicUiCoordinator != null) {
             mGlicUiCoordinator.onPendingActorTaskTrigger();
+        }
+    }
+
+    /**
+     * Evaluates foreground promos after {@link ChromeTabbedActivity#onResumeWithNative} completes.
+     */
+    public void onResumeWithNativeCompleted() {
+        if (mForegroundPromoController != null) {
+            mForegroundPromoController.onResumeWithNativeCompleted();
         }
     }
 
@@ -3176,23 +3288,41 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
             return true;
         }
 
-        if (AppRatingPromoController.maybeShowPromo(
-                profile,
-                mActivity,
-                ChromeActivitySessionTracker.getInstance().getVariationsLatestCountry())) {
+        @AppRatingPromoController.PromoResult
+        int appRatingResult =
+                AppRatingPromoController.maybeShowPromo(
+                        profile,
+                        mActivity,
+                        ChromeActivitySessionTracker.getInstance().getVariationsLatestCountry(),
+                        mCallbackController.makeCancelable(
+                                shown -> onAppRatingPromoResult(profile, shown)));
+        if (appRatingResult == AppRatingPromoController.PromoResult.SHOWN) {
             UserEducationUtils.recordOptionalPromoType(OptionalPromoType.APP_RATING_PROMPT);
             return true;
+        }
+        if (appRatingResult == AppRatingPromoController.PromoResult.PENDING) {
+            mAppRatingPromoPending = true;
+            return false;
         }
 
         UserEducationUtils.recordOptionalPromoType(OptionalPromoType.NONE_SHOWN);
         return false;
     }
 
+    /** Records the App Rating outcome and finishes the startup promo flow it held back. */
+    private void onAppRatingPromoResult(Profile profile, boolean shown) {
+        mAppRatingPromoPending = false;
+        UserEducationUtils.recordOptionalPromoType(
+                shown ? OptionalPromoType.APP_RATING_PROMPT : OptionalPromoType.NONE_SHOWN);
+        if (mActivity == null || mActivity.isFinishing() || mActivity.isDestroyed()) return;
+        finishStartupPromoFlow(profile, shown);
+    }
+
     private void createBookmarkBarIfNecessary() {
         if (mBookmarkOpener == null) {
             mBookmarkOpener =
                     new BookmarkOpenerImpl(
-                            mBookmarkModelSupplier,
+                            mProfileSupplier,
                             mActivity,
                             mActivity.getComponentName(),
                             mMultiInstanceManager,
@@ -3330,6 +3460,9 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
             return true;
         } else if (id == R.id.switch_keyboard_focus_row_reverse) {
             mKeyboardFocusRowManager.onKeyboardFocusRowSwitch(/* forward= */ false);
+            return true;
+        } else if (id == R.id.focus_web_contents_pane) {
+            mKeyboardFocusRowManager.focusWebContentsPane();
             return true;
         } else if (id == R.id.open_tab_strip_context_menu) {
             return mVerticalTabsSideUiCoordinator != null
@@ -3583,6 +3716,10 @@ public class TabbedRootUiCoordinator extends RootUiCoordinator {
     /** Returns the {@link TabSearchOverlayCoordinator} for testing. */
     public @Nullable TabSearchOverlayCoordinator getTabSearchOverlayCoordinatorForTesting() {
         return mTabSearchOverlayCoordinator;
+    }
+
+    CharSequence getApplicationLabelForTesting() {
+        return mApplicationLabel;
     }
 
     @Nullable InAppUpdateController getInAppUpdateControllerForTesting() {

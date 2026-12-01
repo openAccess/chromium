@@ -12,11 +12,9 @@
 #include "chrome/browser/contextual_search/contextual_search_service_factory.h"
 #include "chrome/browser/contextual_search/contextual_search_web_contents_helper.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_eligibility_manager.h"
-#include "chrome/browser/contextual_tasks/contextual_tasks_panel_controller.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_ui_service.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_ui_service_factory.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_utils.h"
-#include "chrome/browser/contextual_tasks/entry_point_eligibility_manager.h"
 #include "chrome/browser/lens/core/mojom/geometry.mojom.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
@@ -919,49 +917,6 @@ LensSearchController::CreateLensQueryController(
       gen204_controller_.get());
 }
 
-bool LensSearchController::ShouldEnableContextualTasksRouting(
-    lens::LensOverlayInvocationSource invocation_source) {
-  // Route all Lens overlay traffic directly to the Contextual Tasks panel
-  // when the Lens side panel unification feature is active, provided the
-  // contextual tasks feature is enabled (needed to create necessary services).
-  // No need to check the actual eligibility in this case as all Lens queries
-  // should open the contextual tasks panel in this case.
-  if (lens::features::IsLensSidePanelUnificationEnabled()) {
-    if (!contextual_tasks::IsContextualTasksUIEnabled()) {
-      return false;
-    }
-
-    // If signed out users are not allowed, verify full authentication. This
-    // needs to be done here so the correct panel is opened.
-    if (!lens::features::IsLensSidePanelUnificationAllowSignedOut()) {
-      // The isolated storage partition used by Contextual Tasks requires
-      // account cookies from the primary jar to be successfully synchronized
-      // for web-based authentication. Cookies are checked here to ensure
-      // traffic is not routed to a broken unauthenticated state.
-      auto* service = contextual_tasks::ContextualTasksUiServiceFactory::
-          GetForBrowserContext(tab_->GetBrowserWindowInterface()->GetProfile());
-      if (!service || !service->IsSignedInToBrowserWithValidCredentials() ||
-          !service->CookieJarContainsPrimaryAccount()) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  auto* const entry_point_eligibility_manager =
-      contextual_tasks::EntryPointEligibilityManager::From(
-          tab_->GetBrowserWindowInterface());
-
-  const bool are_entry_points_eligible =
-      entry_point_eligibility_manager &&
-      entry_point_eligibility_manager->AreEntryPointsEligible();
-
-  return are_entry_points_eligible &&
-         (contextual_tasks::GetEnableLensInContextualTasks() ||
-          invocation_source ==
-              lens::LensOverlayInvocationSource::kContextualTasksComposebox);
-}
-
 void LensSearchController::StartLensSession(
     lens::LensOverlayInvocationSource invocation_source,
     bool suppress_contextualization,
@@ -976,7 +931,7 @@ void LensSearchController::StartLensSession(
           : url::Origin();
 
   should_route_to_contextual_tasks_ =
-      ShouldEnableContextualTasksRouting(invocation_source);
+      contextual_tasks::IsContextualTasksUIEnabled();
 
   // Create the query controller to be used for the current invocation.
   CHECK(!lens_overlay_query_controller_);
@@ -1255,8 +1210,7 @@ void LensSearchController::HandlePageContentUploadProgress(uint64_t position,
 
 void LensSearchController::HandleThumbnailCreatedBitmap(
     const SkBitmap& thumbnail) {
-  if (!lens::features::GetVisualSelectionUpdatesEnableCsbThumbnail() ||
-      thumbnail.drawsNothing() || !IsCurrentTabSameOrigin()) {
+  if (thumbnail.drawsNothing() || !IsCurrentTabSameOrigin()) {
     return;
   }
 
@@ -1320,34 +1274,6 @@ void LensSearchController::TabWillEnterBackground(tabs::TabInterface* tab) {
     CloseLensSync(
         lens::LensOverlayDismissalSource::kTabBackgroundedWhileInitializing);
     return;
-  }
-
-  // Dismisses the Lens session and closes the side panel if the tab is
-  // backgrounded in the contextual tasks flow while waiting for results.
-  // This prevents a broken state where the overlay or a blank panel might be
-  // left open on a background tab.
-  if (should_route_to_contextual_tasks() && IsShowingUI()) {
-    auto* panel_controller =
-        contextual_tasks::ContextualTasksPanelController::From(
-            tab_->GetBrowserWindowInterface());
-    if (panel_controller) {
-      content::WebContents* panel_contents =
-          panel_controller->GetActiveWebContents();
-      if (panel_contents) {
-        GURL url = panel_contents->GetVisibleURL();
-        base::Uuid task_id =
-            contextual_tasks::ContextualTasksUiService::GetTaskIdFromUrl(url);
-
-        auto* ui_service = contextual_tasks::ContextualTasksUiServiceFactory::
-            GetForBrowserContext(tab_->GetContents()->GetBrowserContext());
-        if (ui_service && ui_service->IsTaskWaitingForUrl(task_id)) {
-          panel_controller->Close();
-          CloseLensSync(lens::LensOverlayDismissalSource::
-                            kTabBackgroundedWhileInitializing);
-          return;
-        }
-      }
-    }
   }
 
   // If no Lens UI is showing when the tab is backgrounded, then the entire Lens

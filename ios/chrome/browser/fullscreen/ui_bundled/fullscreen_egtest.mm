@@ -2,6 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#import <algorithm>
+#import <cmath>
+#import <optional>
+
 #import "base/apple/foundation_util.h"
 #import "base/functional/bind.h"
 #import "base/ios/ios_util.h"
@@ -48,6 +52,10 @@ const int kPageHeightEM = 400;
 // Tolerance for width increase check.
 const CGFloat kViewportFitCoverTolerance = 5.0;
 
+// Rounding tolerance (in points) when comparing `window.visualViewport` bounds
+// against the secondary toolbar frame in window coordinates.
+constexpr CGFloat kVisualViewportToolbarTolerance = 2.0;
+
 // Identifier for Find in Page Done button in iOS's system Find Navigator.
 constexpr char kFindInPageDoneButtonID[] = "find.doneButton";
 
@@ -62,6 +70,15 @@ constexpr CGFloat kHalfwayScrollDragAmount = 18.0;
 // scroll further into the document before testing the downward partial-scroll
 // exit, avoiding the top boundary.
 constexpr CGFloat kPreExitScrollDragAmount = 60.0;
+
+// Scroll distance (in points) used before scrollbar scrubbing so
+// `contentOffset.y` starts strictly past the top boundary even on iPad with
+// larger top insets.
+constexpr CGFloat kScrollbarPreScrubScrollAmount = 200.0;
+
+// Minimum vertical `contentOffset.y` delta (in points) required to confirm a
+// scrollbar scrub moved the page.
+constexpr CGFloat kMinScrollbarScrubOffsetDelta = 500.0;
 
 // Hides the toolbar by scrolling down.
 void HideToolbarUsingUI() {
@@ -321,15 +338,20 @@ std::unique_ptr<net::test_server::HttpResponse> NotFoundResponse() {
   _responses["/tallpage"] =
       base::StringPrintf("<p style='height:%dem'>a</p><p>b</p>", kPageHeightEM);
 
+  GREYAssertNil([MetricsAppInterface setupHistogramTester],
+                @"Failed to set up histogram tester.");
+
   GURL URL = self.testServer->GetURL("/tallpage");
   [ChromeEarlGrey loadURL:URL withTimeout:kWaitForPageLoadTimeout];
   [ChromeEarlGreyUI waitForToolbarVisible:YES];
   [ChromeEarlGrey waitForPageToFinishLoading];
 
-  // Set up the histogram tester after initial page load so that only the
-  // fullscreen transitions triggered by user scrolls are observed.
-  GREYAssertNil([MetricsAppInterface setupHistogramTester],
-                @"Failed to set up histogram tester.");
+  // Navigating while toolbars are already expanded should not record a spurious
+  // exit transition.
+  NSError* initialExitError = [MetricsAppInterface
+      expectTotalCount:0
+          forHistogram:@"IOS.Fullscreen.TransitionTrigger.Exit"];
+  GREYAssertNil(initialExitError, @"Histogram error: %@", initialExitError);
 
   // Simulate a user scroll down.
   HideToolbarUsingUI();
@@ -461,6 +483,12 @@ std::unique_ptr<net::test_server::HttpResponse> NotFoundResponse() {
       forHistogram:@"IOS.Fullscreen.TransitionTrigger.Enter"];
   GREYAssertNil(enterError, @"Histogram error for Enter: %@", enterError);
 
+  NSError* enterSnapProgressError = [MetricsAppInterface
+      expectTotalCount:1
+          forHistogram:@(kFullscreenSnapProgressEnterHistogram)];
+  GREYAssertNil(enterSnapProgressError, @"Histogram error: %@",
+                enterSnapProgressError);
+
   // Scroll down further into the document so that the subsequent downward drag
   // does not hit the top boundary of the page (y <= 0), which would immediately
   // expand toolbars via user scroll rather than animating via code.
@@ -487,6 +515,12 @@ std::unique_ptr<net::test_server::HttpResponse> NotFoundResponse() {
                                         kUserInitiatedFinishedByCode)
       forHistogram:@"IOS.Fullscreen.TransitionTrigger.Exit"];
   GREYAssertNil(exitError, @"Histogram error for Exit: %@", exitError);
+
+  NSError* exitSnapProgressError = [MetricsAppInterface
+      expectTotalCount:1
+          forHistogram:@(kFullscreenSnapProgressExitHistogram)];
+  GREYAssertNil(exitSnapProgressError, @"Histogram error: %@",
+                exitSnapProgressError);
 
   GREYAssertNil([MetricsAppInterface releaseHistogramTester],
                 @"Failed to release histogram tester.");
@@ -592,8 +626,8 @@ std::unique_ptr<net::test_server::HttpResponse> NotFoundResponse() {
                 @"Failed to release histogram tester.");
 }
 
-// Tests that opening Find in Page forces fullscreen and records kForcedByCode.
-// TODO(crbug.com/500414020): Implement force fullscreen in refactored code.
+// Tests that opening and closing Find in Page forces fullscreen and records
+// kForcedByCode on enter and exit.
 - (void)testEnterForcedByCodeFindInPage {
   _responses["/tallpage"] =
       base::StringPrintf("<p style='height:%dem'>a</p><p>b</p>", kPageHeightEM);
@@ -646,6 +680,14 @@ std::unique_ptr<net::test_server::HttpResponse> NotFoundResponse() {
                                                  @(kFindInPageDoneButtonID))];
   [ChromeEarlGrey waitForKeyboardToDisappear];
   [ChromeEarlGreyUI waitForToolbarVisible:YES];
+
+  // Closing Find in Page exits forced fullscreen, logging kForcedByCode.
+  NSError* exitError = [MetricsAppInterface
+       expectCount:1
+         forBucket:static_cast<int>(
+                       FullscreenModeTransitionTrigger::kForcedByCode)
+      forHistogram:@"IOS.Fullscreen.TransitionTrigger.Exit"];
+  GREYAssertNil(exitError, @"Histogram error: %@", exitError);
 
   GREYAssertNil([MetricsAppInterface releaseHistogramTester],
                 @"Failed to release histogram tester.");
@@ -915,6 +957,45 @@ std::unique_ptr<net::test_server::HttpResponse> NotFoundResponse() {
                 @"Failed to release histogram tester.");
 }
 
+// Tests that tapping the status bar while in fullscreen expands the toolbars
+// (`kForcedByUser`) and suppresses scrolling to the top on the first tap.
+- (void)testStatusBarTapExitsFullscreen {
+  _responses["/tallpage"] =
+      base::StringPrintf("<p style='height:%dem'>a</p><p>b</p>", kPageHeightEM);
+
+  GURL URL = self.testServer->GetURL("/tallpage");
+  [ChromeEarlGrey loadURL:URL withTimeout:kWaitForPageLoadTimeout];
+  [ChromeEarlGreyUI waitForToolbarVisible:YES];
+  [ChromeEarlGrey waitForPageToFinishLoading];
+
+  HideToolbarUsingUI();
+  [ChromeEarlGreyUI waitForToolbarVisible:NO];
+
+  GREYAssertNil([MetricsAppInterface setupHistogramTester],
+                @"Failed to set up histogram tester.");
+
+  // First status bar tap while toolbars are collapsed should return NO and
+  // expand the toolbars with `kForcedByUser`.
+  GREYAssertFalse([FullscreenAppInterface shouldScrollToTopOnStatusBarTap],
+                  @"Scroll to top should be suppressed while in fullscreen.");
+  [ChromeEarlGreyUI waitForToolbarVisible:YES];
+
+  NSError* exitError = [MetricsAppInterface
+       expectCount:1
+         forBucket:static_cast<int>(
+                       FullscreenModeTransitionTrigger::kForcedByUser)
+      forHistogram:@"IOS.Fullscreen.TransitionTrigger.Exit"];
+  GREYAssertNil(exitError, @"Histogram error for Exit: %@", exitError);
+
+  // Second status bar tap once toolbars are expanded should allow scrolling to
+  // top.
+  GREYAssertTrue([FullscreenAppInterface shouldScrollToTopOnStatusBarTap],
+                 @"Scroll to top should be allowed when toolbars are visible.");
+
+  GREYAssertNil([MetricsAppInterface releaseHistogramTester],
+                @"Failed to release histogram tester.");
+}
+
 // Tests that viewport-fit=cover works as intended in landscape mode.
 // The test loads a page with a lime green content div and a button to toggle
 // the viewport-fit meta tag.
@@ -1155,6 +1236,84 @@ std::unique_ptr<net::test_server::HttpResponse> NotFoundResponse() {
   [ChromeEarlGrey waitForKeyboardToDisappear];
 }
 
+// Tests that when the keyboard is open with the bottom omnibox enabled,
+// `window.visualViewport` does not extend behind the collapsed bottom address
+// bar above the keyboard.
+- (void)testVisualViewportAboveKeyboardBottomOmnibox {
+  if ([ChromeEarlGrey isIPadIdiom]) {
+    EARL_GREY_TEST_SKIPPED(@"Bottom omnibox is only available on iPhone.");
+  }
+
+  BOOL originalBottomOmnibox = [ChromeEarlGrey
+      localStateBooleanPref:omnibox::kIsOmniboxInBottomPosition];
+  [ChromeEarlGrey setBoolValue:YES
+             forLocalStatePref:omnibox::kIsOmniboxInBottomPosition];
+
+  @try {
+    _responses["/visual-viewport"] =
+        "<!DOCTYPE html>"
+        "<html>"
+        "<head>"
+        "  <meta name='viewport' content='width=device-width, "
+        "initial-scale=1.0'>"
+        "</head>"
+        "<body style='margin:0; padding:16px;'>"
+        "  <input id='target' type='text' style='width:100%; height:44px; "
+        "font-size:16px;'>"
+        "</body>"
+        "</html>";
+
+    GURL URL = self.testServer->GetURL("/visual-viewport");
+    [ChromeEarlGrey loadURL:URL];
+    [ChromeEarlGrey waitForWebStateZoomScale:1.0];
+
+    CGFloat initialToolbarTop =
+        [FullscreenAppInterface secondaryToolbarTopInWindow];
+    GREYAssertTrue(initialToolbarTop > 0.0,
+                   @"Secondary toolbar should be laid out.");
+
+    [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
+        performAction:chrome_test_util::TapWebElementWithId("target")];
+    [ChromeEarlGrey waitForKeyboardToAppear];
+
+    // Wait for the collapsed bottom toolbar to move above the keyboard and for
+    // `window.visualViewport` to align with the top edge of the toolbar.
+    __block CGFloat lastVisualViewportBottom = 0.0;
+    __block CGFloat lastToolbarTop = 0.0;
+    ConditionBlock visualViewportAlignedWithToolbar = ^{
+      CGFloat toolbarTop = [FullscreenAppInterface secondaryToolbarTopInWindow];
+      if (toolbarTop <= 0.0 || toolbarTop >= initialToolbarTop) {
+        return NO;
+      }
+      UIEdgeInsets safeArea = [FullscreenAppInterface currentWindowSafeArea];
+      UIEdgeInsets insets = [FullscreenAppInterface currentViewportInsets];
+      CGFloat viewportTop = std::max(safeArea.top, insets.top);
+      std::optional<double> visualViewportHeight =
+          [ChromeEarlGrey evaluateJavaScript:@"window.visualViewport.height"]
+              .GetIfDouble();
+      if (!visualViewportHeight || *visualViewportHeight <= 0.0) {
+        return NO;
+      }
+      lastVisualViewportBottom = viewportTop + *visualViewportHeight;
+      lastToolbarTop = toolbarTop;
+      return std::abs(lastVisualViewportBottom - lastToolbarTop) <=
+             kVisualViewportToolbarTolerance;
+    };
+    GREYAssert(
+        WaitUntilConditionOrTimeout(kWaitForJSCompletionTimeout,
+                                    visualViewportAlignedWithToolbar),
+        @"visualViewport bottom (%.1f) does not align with secondary toolbar "
+        @"top (%.1f).",
+        lastVisualViewportBottom, lastToolbarTop);
+  } @finally {
+    [ChromeEarlGrey evaluateJavaScriptForSideEffect:
+                        @"document.getElementById('target')?.blur()"];
+    [ChromeEarlGrey waitForKeyboardToDisappear];
+    [ChromeEarlGrey setBoolValue:originalBottomOmnibox
+               forLocalStatePref:omnibox::kIsOmniboxInBottomPosition];
+  }
+}
+
 // Verifies that after `history.pushState()` with a hash and reloading by
 // focusing the omnibox and pressing Enter, the page reloads and the scroll view
 // `contentOffset` keeps the viewport positioned below the top toolbar.
@@ -1207,6 +1366,70 @@ std::unique_ptr<net::test_server::HttpResponse> NotFoundResponse() {
   [[EarlGrey selectElementWithMatcher:WebStateScrollViewMatcher()]
       assertWithMatcher:grey_scrollViewContentOffset(
                             CGPointMake(0, expectedYOffset))];
+}
+
+// Tests that pressing and dragging the native vertical scrollbar indicator
+// scrubs the page both down and back up (regression test for
+// crbug.com/589779563).
+- (void)testNativeScrollbarScrubbing {
+  _responses["/scrollbar"] =
+      "<!DOCTYPE html>"
+      "<html>"
+      "<head>"
+      "  <meta name='viewport' content='width=device-width, "
+      "initial-scale=1.0'>"
+      "  <style>body { margin: 0; height: 3500px; }</style>"
+      "</head>"
+      "<body>Top</body>"
+      "</html>";
+
+  GURL URL = self.testServer->GetURL("/scrollbar");
+  [ChromeEarlGrey loadURL:URL withTimeout:kWaitForPageLoadTimeout];
+  [ChromeEarlGrey waitForWebStateContainingText:"Top"];
+  [ChromeEarlGrey waitForWebStateZoomScale:1.0];
+  [ChromeEarlGreyUI waitForToolbarVisible:YES];
+
+  GREYAssertTrue(WaitUntilConditionOrTimeout(
+                     kWaitForPageLoadTimeout,
+                     ^bool {
+                       return ![FullscreenAppInterface isScrolledToBottom];
+                     }),
+                 @"Page content height was not initialized.");
+
+  // Scroll slightly past the top boundary so `contentOffset.y` is strictly
+  // inside the scrollable bounds before scrubbing.
+  [[EarlGrey selectElementWithMatcher:WebStateScrollViewMatcher()]
+      performAction:
+          [FullscreenAppInterface
+              dragWithoutDecelerationInDirection:kGREYDirectionUp
+                                          amount:
+                                              kScrollbarPreScrubScrollAmount]];
+
+  // Scrubbing the scrollbar down must scroll the page downward (increasing
+  // `contentOffset.y`), unlike a normal downward drag on page content.
+  CGFloat offsetBeforeScrubDown =
+      [FullscreenAppInterface webViewContentOffsetY];
+  [[EarlGrey selectElementWithMatcher:WebStateScrollViewMatcher()]
+      performAction:[FullscreenAppInterface scrubVerticalScrollbarDown:YES]];
+
+  CGFloat offsetAfterScrubDown = [FullscreenAppInterface webViewContentOffsetY];
+  GREYAssertTrue(offsetAfterScrubDown >
+                     offsetBeforeScrubDown + kMinScrollbarScrubOffsetDelta,
+                 @"Scrubbing scrollbar down should increase contentOffset.y "
+                 @"(before: %.1f, after: %.1f).",
+                 offsetBeforeScrubDown, offsetAfterScrubDown);
+
+  // Scrubbing the scrollbar back up must scroll the page upward (decreasing
+  // `contentOffset.y`).
+  [[EarlGrey selectElementWithMatcher:WebStateScrollViewMatcher()]
+      performAction:[FullscreenAppInterface scrubVerticalScrollbarDown:NO]];
+
+  CGFloat offsetAfterScrubUp = [FullscreenAppInterface webViewContentOffsetY];
+  GREYAssertTrue(
+      offsetAfterScrubUp < offsetAfterScrubDown - kMinScrollbarScrubOffsetDelta,
+      @"Scrubbing scrollbar up should decrease contentOffset.y "
+      @"(before: %.1f, after: %.1f).",
+      offsetAfterScrubDown, offsetAfterScrubUp);
 }
 
 @end
@@ -1421,11 +1644,6 @@ std::unique_ptr<net::test_server::HttpResponse> NotFoundResponse() {
 // TODO(crbug.com/499969010): Ensure PDFs display properly with new Fullscreen
 // implementation.
 - (void)testLongPDFScroll {
-  EARL_GREY_TEST_SKIPPED(@"Skipped for FullscreenRefactoringTestCase.");
-}
-
-// TODO(crbug.com/500414020): Implement force fullscreen in refactored code.
-- (void)testEnterForcedByCodeFindInPage {
   EARL_GREY_TEST_SKIPPED(@"Skipped for FullscreenRefactoringTestCase.");
 }
 

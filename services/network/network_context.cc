@@ -792,6 +792,7 @@ NetworkContext::NetworkContext(
     OnURLRequestContextBuilderConfiguredCallback
         on_url_request_context_builder_configured)
     : network_service_(network_service),
+      http_auth_merged_preferences_(network_service),
       url_request_context_(nullptr),
 #if BUILDFLAG(ENABLE_REPORTING)
       is_observing_reporting_service_(false),
@@ -800,7 +801,6 @@ NetworkContext::NetworkContext(
       on_connection_close_callback_(std::move(on_connection_close_callback)),
       receiver_(std::in_place_type<Receiver>, this),
       cors_preflight_controller_(network_service),
-      http_auth_merged_preferences_(network_service),
       ohttp_handler_(this),
       prefetch_enabled_(
           base::FeatureList::IsEnabled(features::kNetworkContextPrefetch)),
@@ -813,6 +813,10 @@ NetworkContext::NetworkContext(
 
   if (features::ShouldBindNetworkContextDirectReceiver()) {
     receiver_.emplace<DirectReceiver>(mojo::DirectReceiverKey{}, this);
+  }
+  if (params_->default_url_loader_network_observer) {
+    default_url_loader_network_observer_.Bind(
+        std::move(params_->default_url_loader_network_observer));
   }
   std::visit(
       [&](auto& receiver_to_bind) {
@@ -969,10 +973,10 @@ NetworkContext::NetworkContext(
       cookie_manager_.get());
 
   if (params_->file_paths &&
-      params_->file_paths->logical_invalidation_directory) {
+      params_->file_paths->logical_invalidation_directory &&
+      base::FeatureList::IsEnabled(net::features::kLogicalClearHttpCache)) {
     base::TaskPriority priority =
-        base::FeatureList::IsEnabled(net::features::kLogicalClearHttpCache) &&
-                net::features::kLogicalClearHttpCacheUserVisiblePriority.Get()
+        net::features::kLogicalClearHttpCacheUserVisiblePriority.Get()
             ? base::TaskPriority::USER_VISIBLE
             : base::TaskPriority::BEST_EFFORT;
     scoped_refptr<base::SequencedTaskRunner> file_task_runner =
@@ -997,6 +1001,7 @@ NetworkContext::NetworkContext(
     net::URLRequestContext* url_request_context,
     const std::vector<std::string>& cors_exempt_header_list)
     : network_service_(network_service),
+      http_auth_merged_preferences_(network_service),
       url_request_context_(url_request_context),
 #if BUILDFLAG(ENABLE_REPORTING)
       is_observing_reporting_service_(false),
@@ -1011,7 +1016,6 @@ NetworkContext::NetworkContext(
       cors_exempt_header_list_(cors_exempt_header_list.begin(),
                                cors_exempt_header_list.end()),
       cors_preflight_controller_(network_service),
-      http_auth_merged_preferences_(network_service),
       ohttp_handler_(this),
       prefetch_enabled_(
           base::FeatureList::IsEnabled(features::kNetworkContextPrefetch)),
@@ -1305,14 +1309,15 @@ void NetworkContext::GetRestrictedCookieManager(
     const net::CookieSettingOverrides& cookie_setting_overrides,
     const net::CookieSettingOverrides& devtools_cookie_setting_overrides,
     bool prefer_bound_cookie_context,
+    bool is_storage_access_potentially_allowed,
     mojo::PendingRemote<mojom::CookieAccessObserver> cookie_observer) {
   std::unique_ptr<RestrictedCookieManager> ptr =
       std::make_unique<RestrictedCookieManager>(
           role, url_request_context_->cookie_store(),
           cookie_manager_->cookie_settings(), origin, isolation_info,
           cookie_setting_overrides, devtools_cookie_setting_overrides,
-          prefer_bound_cookie_context, std::move(cookie_observer),
-          network_service_->GetMetricsUpdater());
+          prefer_bound_cookie_context, is_storage_access_potentially_allowed,
+          std::move(cookie_observer), network_service_->GetMetricsUpdater());
 
   auto callback = base::BindOnce(&NetworkContext::OnRCMDisconnect,
                                  base::Unretained(this), ptr.get());
@@ -1664,10 +1669,12 @@ void NetworkContext::ClearHttpCacheInternal(base::Time start_time,
                                             mojom::ClearDataFilterPtr filter,
                                             ClearHttpCacheMode mode,
                                             base::OnceClosure callback) {
+  if (!base::FeatureList::IsEnabled(net::features::kLogicalClearHttpCache)) {
+    mode = ClearHttpCacheMode::kPhysical;
+  }
   base::UmaHistogramEnumeration("NetworkService.ClearHttpCacheMode", mode);
 
-  if (mode == ClearHttpCacheMode::kLogical &&
-      base::FeatureList::IsEnabled(net::features::kLogicalClearHttpCache)) {
+  if (mode == ClearHttpCacheMode::kLogical) {
     net::HttpCache* cache =
         url_request_context_->http_transaction_factory()->GetCache();
     net::HttpCache::InvalidationFilter filter_for_callback;
@@ -3800,6 +3807,9 @@ URLRequestContextOwner NetworkContext::MakeURLRequestContext(
       params_->quic_idle_connection_timeout_seconds.value() >= 0) {
     quic_context->params()->idle_connection_timeout =
         base::Seconds(params_->quic_idle_connection_timeout_seconds.value());
+  }
+  if (params_->quic_ping_timeout && params_->quic_ping_timeout->is_positive()) {
+    quic_context->params()->ping_timeout = *params_->quic_ping_timeout;
   }
   network_session_configurator::ParseCommandLineAndFieldTrials(
       *base::CommandLine::ForCurrentProcess(), is_quic_force_disabled,

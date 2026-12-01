@@ -44,7 +44,8 @@ restricted is documented in
 [`compromised-renderers.md`](compromised-renderers.md).  These restrictions are
 designed to hold even if an attacker can run arbitrary native code in a renderer
 process (after exploiting a separate bug).  For more information about Site
-Isolation please read `//content/SECURITY.md`.
+Isolation please read `//content/SECURITY.md`.  For Opaque Response Blocking
+(ORB) bypasses, please read `//services/network/public/cpp/orb/SECURITY.md`.
 
 Only assume an attacker can compromise a process that loads their content (such
 as a web renderer or `chrome-untrusted://` renderer). Do not assume compromise
@@ -114,14 +115,20 @@ There are a few different possible build configurations of Chromium or of V8.
 The three that are most relevant for security purposes are:
 
 * "Release", which means `is_asan=false is_debug=false` in args.gn
-* "Debug", which means `is_asan=false is_debug=true` in args.gn
+* "DCHECK", which means
+  `is_asan=false is_debug=false dcheck_always_on=false v8_dcheck_always_on=true`
+  in args.gn
 * "ASAN", which means `is_asan=true is_debug=false` in args.gn
 
+We do not build `chrome` or `d8` with `is_debug=true`; do not use or require
+`is_debug=true` in your reports.
+
 There are several different ways that invariants in Chromium and V8 are
-enforced. The CHECK macro enforces an invariant even in released builds, and the
-DCHECK macro enforces an invariant in debug builds only. Some kinds of invariant
-violation, like indexing outside the bounds of a base::span, are also detected
-in release builds and cause an immediate crash.
+enforced. The CHECK macro enforces an invariant even in release builds, and the
+DCHECK macro enforces an invariant only when enabled at build time (such as in a
+DCHECK build for V8). Some kinds of invariant violation, like indexing outside
+the bounds of a base::span, are also detected in release builds and cause an
+immediate crash.
 
 ## Attacks
 
@@ -176,9 +183,12 @@ To simulate a compromised renderer process, use the MojoJS feature by passing
 from JavaScript. If that does not work for some reason, the proof of concept
 **may** be in the form of a patch intended to apply to the Chromium source tree.
 If so, this patch must modify code that is only executed in the renderer, to
-simulate a compromised renderer process. Never patch browser process code, add
+simulate a compromised renderer process. Do not patch browser process code, add
 test-only observers or delegates, or simulate native OS nested loops with
-`base::RunLoop`.
+`base::RunLoop`—**except** when a browser-process patch only adds a sleep or
+timing delay (e.g., `Sleep()`, `PostDelayedTask`) to widen a race window and
+reliably trigger an existing race condition on an otherwise unmodified
+production code path.
 
 Anything that does not lead to one of these consequences is almost certainly not
 a valid proof of concept for an escalated code execution bug.
@@ -207,9 +217,9 @@ For this kind of bug, the proof of concept must either:
 * Cause the renderer process to crash with an ASAN failure indicating an
   out-of-bounds read, out-of-bounds write, use-after-free, or use-after-poison,
   or
-* Cause a debug renderer to crash with a DCHECK failure from V8
+* Cause a DCHECK build of the renderer to crash with a DCHECK failure from V8
 * Cause an ASAN build of d8 to crash with an ASAN failure
-* Cause a debug build of d8 to crash with a DCHECK failure
+* Cause a DCHECK build of d8 to crash with a DCHECK failure
 
 Not all DCHECK failures in V8 or d8 are security bugs, but many are, so to be
 conservative we assume that all of them are security bugs until we are confident
@@ -274,9 +284,18 @@ Chromium:
 * Any attack assuming a remote debug protocol connection to Chromium
 * Bugs in other apps reachable via Intents or external URL handlers from
   Chromium
-* Bugs in dependencies of Chromium which are not reachable in Chromium itself
-* Bugs in tests, or PoCs that patch browser code, use hypothetical observers,
-  or call internal C++ methods directly
+* Bugs in third-party dependencies that Chromium does not own which are not
+  reachable in Chromium itself. Bugs in dependencies that Chromium owns—ANGLE
+  (`//third_party/angle/`), BoringSSL (`//third_party/boringssl/`), Dawn
+  (`//third_party/dawn/`), V8 (`//v8/`), and WebRTC
+  (`//third_party/webrtc/`)—are valid reports (assessed as
+  `Security_Impact-None` for Chromium without clear evidence of reachability in
+  Chromium); consult each project's `SECURITY.md` (such as
+  `//third_party/boringssl/src/SECURITY.md` and `//v8/SECURITY.md`) or project
+  security documentation for guidance.
+* Bugs in tests, or PoCs that patch browser code (other than adding a sleep or
+  timing delay to enable a race condition), use hypothetical observers, or call
+  internal C++ methods directly
 * Causing AI features in Chromium to emit misleading or harmful output by
   entering a crafted prompt
 * Bugs that use an unsupported, developer-only, or experimental flag or feature,
@@ -299,7 +318,10 @@ Chromium:
 * Bugs that require an attacker to have created or dropped files onto the system
   in advance
 * Bugs that require physical access of any kind
-* Architectural weaknesses or missing layers of hardening / mitigation
+* Reports that only point out an architectural weakness or a missing layer of
+  hardening / mitigation, without showing a concrete bug. If a report shows a
+  real bug that web content can trigger (for example, memory corruption), it is
+  not a non-bug just because the suggested fix is extra hardening.
 * Attacks on Linux that require control of a process with an X11 connection,
   such as a compromised GPU process, and act through the X server (e.g. via
   XSETTINGS). See the [X11 threat model](x11-threat-model.md).
@@ -324,8 +346,11 @@ Chromium:
   specifically to move CoreML model compilation into a minimal attack surface
   and remove this broad temporary directory access from the GPU process.
 
-These are not security bugs, regardless of how easy they are to trigger. Under
-no circumstances is something matching an entry in this list a security bug.
+These are not security bugs in Chromium, regardless of how easy they are to
+trigger. Unless a component or subproject `SECURITY.md` states otherwise, under
+no circumstances is something matching an entry in this list a security bug. A
+report matches an entry only when the entry describes the bug itself, not just
+the suggested fix or one detail of the report.
 
 ## Reporting Bugs
 
@@ -337,6 +362,8 @@ When reporting a bug:
   which attached files to use. Follow the format in
   [`repro_config.md`](../../agents/skills/vuln-report-check/references/repro_config.md)
   exactly.
+* The issue must not be fixed on HEAD. Providing bisect information on when a bug
+  was introduced, or other affected Chrome versions, is useful.
 * Do not log _anything_ as part of your proof of concept. If your bug is
   legitimate, it must have external, observable consequences as described above.
   Log messages can be misleading, and we will ignore them when assessing your
@@ -348,7 +375,7 @@ When reporting a bug:
   from reporters.
 * Do include these sections:
     * Written description of attack steps
-    * Symbolized ASAN stack trace or debug crash report, if relevant
+    * Symbolized ASAN stack trace or DCHECK crash report, if relevant
     * A short description of the security consequences of the attack, using the
       terms given above
     * Which revision, build arguments (args.gn), and command-line flags you
@@ -357,23 +384,24 @@ When reporting a bug:
     * For bugs that reproduce via d8, a single Javascript source file called
       "poc.js"
     * For bugs that reproduce via loading in Chromium, a single HTML source file
-      called "poc.html"
+      called "poc.html" (or "index.html")
     * For bugs that reproduce via loading in Chromium, but which cannot be
       served as a single static HTML file (for example, when custom HTTP headers
-      or dynamic responses are required), provide both "poc.html" and a Python
-      HTTP server called "server.py".
-      The reproduction environment places `poc.html` and `server.py` in a
+      or dynamic responses are required), provide both "poc.html" (or
+      "index.html") and a Python HTTP server called "server.py".
+      The reproduction environment places the page and `server.py` in a
       directory containing a `gen` symlink to the build's generated files, then
       runs:
       1. `python3 server.py`
-      2. `chrome http://localhost:8000/poc.html`
+      2. `chrome http://localhost:8000/poc.html` (or `/index.html`)
       Therefore, `server.py` must:
       * Take no command-line arguments.
-      * Listen on port 8000 and serve `poc.html` at
-        `http://localhost:8000/poc.html`.
-      * Only read `poc.html` and the Mojo bindings in `gen` from disk, serving
+      * Listen on port 8000 and serve the page at
+        `http://localhost:8000/poc.html` or `http://localhost:8000/index.html`.
+        No other page name is opened, including `/`.
+      * Only read the page and the Mojo bindings in `gen` from disk, serving
         the bindings unmodified under the `/gen/` URL path. All client-side HTML
-        and JavaScript payloads should live in `poc.html` (or be generated
+        and JavaScript payloads should live in the page (or be generated
         dynamically by `server.py`).
       * Never copy, vendor, or edit Mojo bindings. They load their dependencies
         by relative path and break when moved.

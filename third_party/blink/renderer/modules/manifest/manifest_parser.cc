@@ -4,8 +4,6 @@
 
 #include "third_party/blink/renderer/modules/manifest/manifest_parser.h"
 
-#include <unicode/uchar.h>
-
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -20,7 +18,6 @@
 #include "base/i18n/tag_converters.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/notreached.h"
-#include "base/strings/string_util.h"
 #include "net/base/mime_util.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "services/device/public/mojom/screen_orientation_lock_types.mojom-blink.h"
@@ -48,10 +45,10 @@
 #include "third_party/blink/renderer/platform/json/json_parser.h"
 #include "third_party/blink/renderer/platform/json/json_values.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+#include "third_party/blink/renderer/platform/text/character.h"
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
 #include "third_party/blink/renderer/platform/wtf/hash_map.h"
-#include "third_party/blink/renderer/platform/wtf/text/code_point_iterator.h"
 #include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_impl.h"
@@ -71,6 +68,7 @@
 namespace blink {
 
 namespace {
+
 static constexpr char kScopeExtensionsMissingKeysErrorMessage[] =
     "scope_extensions entry ignored, required properties 'type' and 'origin' "
     "are missing.";
@@ -448,11 +446,6 @@ bool ManifestParser::Parse() {
       UseCounter::Count(execution_context_,
                         WebFeature::kWebAppManifestScopeExtensions);
     }
-  }
-  manifest_->lock_screen = ParseLockScreen(root_object.get());
-  if (!manifest_->lock_screen.is_null()) {
-    UseCounter::Count(execution_context_,
-                      WebFeature::kWebAppManifestLockScreen);
   }
   manifest_->note_taking = ParseNoteTaking(root_object.get());
   if (!manifest_->note_taking.is_null()) {
@@ -1712,17 +1705,11 @@ bool ManifestParser::ValidateFileHandlerAcceptExtension(
     return false;
   }
 
-  // TODO(crbug.com/530303003): This check for control and format characters is
-  // duplicated across manifest parsing, IPC validation, and PWA display.
-  // Consider consolidating it into a shared helper in
-  // //base/strings/string_util.h.
-  for (UChar32 c : extension) {
-    if (base::IsUnicodeControl(c) || u_charType(c) == U_FORMAT_CHAR) {
-      AddErrorInfo(
-          "property 'accept' file extension ignored, contains invalid "
-          "control or format characters.");
-      return false;
-    }
+  if (unicode::ContainsUnicodeControlOrFormat(extension)) {
+    AddErrorInfo(
+        "property 'accept' file extension ignored, contains invalid "
+        "control or format characters.");
+    return false;
   }
 
   return true;
@@ -1948,19 +1935,6 @@ ManifestParser::ParseScopeExtensionOrigin(const String& origin_string) {
 
   scope_extension->origin = origin;
   return std::move(scope_extension);
-}
-
-mojom::blink::ManifestLockScreenPtr ManifestParser::ParseLockScreen(
-    const JSONObject* manifest) {
-  const JSONObject* lock_screen_object = ParseObject(manifest, "lock_screen");
-  if (!lock_screen_object) {
-    return nullptr;
-  }
-  auto lock_screen = mojom::blink::ManifestLockScreen::New();
-  lock_screen->start_url =
-      ParseURL(lock_screen_object, "start_url", manifest_url_,
-               ParseURLRestrictions::kWithinScope);
-  return lock_screen;
 }
 
 mojom::blink::ManifestNoteTakingPtr ManifestParser::ParseNoteTaking(

@@ -3,7 +3,6 @@
 # found in the LICENSE file.
 
 import("//content/public/common/features.gni")
-import("//pdf/features.gni")
 
 assert(is_chromeos)
 
@@ -166,6 +165,7 @@ static_library("app_mode") {
     "//ash",
     "//ash/constants",
     "//ash/strings:strings_grit",
+    "//base:i18n",
     "//chrome/browser:browser_process",
     "//chrome/browser:browser_process_platform_part",
     "//chrome/browser/app_mode",
@@ -418,6 +418,7 @@ source_set("browser_tests") {
     "//chrome/test:test_support",
     "//chromeos/ash/components/browser_delegate",
     "//chromeos/ash/components/cryptohome",
+    "//chromeos/ash/components/dbus/cryptohome:cryptohome_proto",
     "//chromeos/ash/components/dbus/session_manager",
     "//chromeos/ash/components/dbus/shill",
     "//chromeos/ash/components/dbus/update_engine",
@@ -429,7 +430,6 @@ source_set("browser_tests") {
     "//components/session_manager/core",
     "//content/test:test_support",
     "//extensions/browser",
-    "//pdf:buildflags",
     "//testing/gtest",
     "//ui/base",
     "//ui/events:test_support",
@@ -442,8 +442,4 @@ source_set("browser_tests") {
     "//chrome/browser/ash/app_mode/test:browser_tests",
     "//chrome/browser/ash/app_mode/web_app:browser_tests",
   ]
-
-  if (enable_pdf) {
-    deps += [ "//pdf:features" ]
-  }
 }

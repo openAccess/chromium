@@ -24,6 +24,7 @@
 #import "ios/chrome/browser/bookmarks/ui_bundled/home/bookmarks_coordinator.h"
 #import "ios/chrome/browser/browser_content/ui_bundled/browser_content_view_controller.h"
 #import "ios/chrome/browser/browser_view/model/browser_view_visibility_notifier_browser_agent.h"
+#import "ios/chrome/browser/browser_view/public/browser_view_visibility_state.h"
 #import "ios/chrome/browser/browser_view/ui_bundled/browser_view_controller+private.h"
 #import "ios/chrome/browser/browser_view/ui_bundled/key_commands_provider.h"
 #import "ios/chrome/browser/browser_view/ui_bundled/safe_area_provider.h"
@@ -64,6 +65,7 @@
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_opener.h"
 #import "ios/chrome/browser/shared/public/commands/activity_service_commands.h"
+#import "ios/chrome/browser/shared/public/commands/actor_overlay_commands.h"
 #import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/contextual_panel_entrypoint_iph_commands.h"
@@ -84,6 +86,10 @@
 #import "ios/chrome/browser/shared/public/commands/tab_picker_commands.h"
 #import "ios/chrome/browser/shared/public/commands/text_zoom_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
+#import "ios/chrome/browser/shared/ui/elements/vertical_sidebar_view.h"
+#import "ios/chrome/browser/shared/ui/util/layout_guide_names.h"
+#import "ios/chrome/browser/shared/ui/util/util_swift.h"
+#import "ios/chrome/browser/shared/ui/util/vertical_bar_util.h"
 #import "ios/chrome/browser/side_swipe/ui_bundled/side_swipe_coordinator.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
 #import "ios/chrome/browser/start_surface/ui_bundled/start_surface_recent_tab_browser_agent.h"
@@ -93,7 +99,10 @@
 #import "ios/chrome/browser/tabs/ui_bundled/foreground_tab_animation_view.h"
 #import "ios/chrome/browser/tips_manager/model/tips_manager_ios_factory.h"
 #import "ios/chrome/browser/toolbar/coordinator/main_toolbar_coordinator.h"
+#import "ios/chrome/browser/toolbar/legacy/ui_bundled/buttons/legacy_toolbar_button.h"
 #import "ios/chrome/browser/toolbar/legacy/ui_bundled/fullscreen/toolbars_size_browser_agent.h"
+#import "ios/chrome/browser/toolbar/ui/buttons/toolbar_button.h"
+#import "ios/chrome/browser/toolbar/ui/toolbar_constants.h"
 #import "ios/chrome/browser/url_loading/model/new_tab_animation_tab_helper.h"
 #import "ios/chrome/browser/url_loading/model/url_loading_notifier_browser_agent.h"
 #import "ios/chrome/browser/web/model/web_navigation_browser_agent.h"
@@ -116,14 +125,26 @@
 // testing.
 @interface TestSafeAreaProvider : SafeAreaProvider
 @property(nonatomic, assign) UIEdgeInsets fakeSafeArea;
+@property(nonatomic, assign) NSDirectionalEdgeInsets fakeDirectionalEdgeInsets;
 @end
 
 @implementation TestSafeAreaProvider
 - (UIEdgeInsets)safeArea {
-  if (!UIEdgeInsetsEqualToEdgeInsets(_fakeSafeArea, UIEdgeInsetsZero)) {
-    return _fakeSafeArea;
+  UIEdgeInsets fakeSafeArea = self.fakeSafeArea;
+  if (!UIEdgeInsetsEqualToEdgeInsets(fakeSafeArea, UIEdgeInsetsZero)) {
+    return fakeSafeArea;
   }
   return [super safeArea];
+}
+
+- (NSDirectionalEdgeInsets)directionalEdgeInsetsForLayoutRegion:
+    (UIViewLayoutRegion*)layoutRegion API_AVAILABLE(ios(26.0)) {
+  NSDirectionalEdgeInsets fakeInsets = self.fakeDirectionalEdgeInsets;
+  if (!NSDirectionalEdgeInsetsEqualToDirectionalEdgeInsets(
+          fakeInsets, NSDirectionalEdgeInsetsZero)) {
+    return fakeInsets;
+  }
+  return [super directionalEdgeInsetsForLayoutRegion:layoutRegion];
 }
 @end
 
@@ -157,10 +178,7 @@ class BrowserViewControllerTest : public BlockCleanupTest {
     TestProfileIOS::Builder test_profile_builder;
     test_profile_builder.AddTestingFactory(
         commerce::ShoppingServiceFactory::GetInstance(),
-        base::BindRepeating(
-            [](ProfileIOS* profile) -> std::unique_ptr<KeyedService> {
-              return commerce::MockShoppingService::Build();
-            }));
+        base::BindOnce(&commerce::MockShoppingService::Build));
     test_profile_builder.AddTestingFactory(
         IOSChromeTabRestoreServiceFactory::GetInstance(),
         IOSChromeTabRestoreServiceFactory::GetDefaultFactory());
@@ -187,7 +205,7 @@ class BrowserViewControllerTest : public BlockCleanupTest {
         AuthenticationServiceFactory::GetDefaultFactory());
     test_profile_builder.AddTestingFactory(
         SyncServiceFactory::GetInstance(),
-        base::BindRepeating(&CreateTestSyncService));
+        base::BindOnce(&CreateTestSyncService));
     test_profile_builder.AddTestingFactory(
         segmentation_platform::SegmentationPlatformServiceFactory::
             GetInstance(),
@@ -307,6 +325,11 @@ class BrowserViewControllerTest : public BlockCleanupTest {
     id mock_level_up_handler = OCMProtocolMock(@protocol(LevelUpCommands));
     [dispatcher startDispatchingToTarget:mock_level_up_handler
                              forProtocol:@protocol(LevelUpCommands)];
+
+    id mock_actor_overlay_handler =
+        OCMProtocolMock(@protocol(ActorOverlayCommands));
+    [dispatcher startDispatchingToTarget:mock_actor_overlay_handler
+                             forProtocol:@protocol(ActorOverlayCommands)];
 
     // Create three web states.
     for (int i = 0; i < 3; i++) {
@@ -577,6 +600,8 @@ TEST_F(BrowserViewControllerTest, didInsertWebStateWithoutAnimation) {
   });
 }
 
+// Tests that presenting incognito authentication dismisses presented state and
+// Gemini.
 TEST_F(BrowserViewControllerTest,
        presentIncognitoReauthDismissesPresentedState) {
   // Add a presented VC so dismiss modal dialogs is dispatched.
@@ -584,7 +609,11 @@ TEST_F(BrowserViewControllerTest,
                      animated:NO
                    completion:nil];
 
-  OCMExpect([mock_application_handler_ dismissModalDialogsWithCompletion:nil]);
+  OCMExpect([mock_application_handler_
+      dismissModalDialogsWithCompletion:nil
+                         dismissOmnibox:YES
+                       dismissSnackbars:YES
+                geminiDismissalBehavior:GeminiDismissalBehavior::kDismiss]);
 
   // Present incognito authentication must dismiss presented state.
   [bvc_ setItemsRequireAuthentication:YES];
@@ -694,6 +723,256 @@ TEST_F(BrowserViewControllerTest, ActivityReporting) {
 
   [bvc_ setActive:NO];
   [mockInstance stopMocking];
+}
+
+// Tests that `BrowserViewController` updates the NTP's additional top safe area
+// inset for corner adaptation (e.g. iPad window controls) when the window is in
+// windowed mode, even when `SceneLayoutState.windowedMode` is false.
+TEST_F(BrowserViewControllerTest, UpdateNTPSafeAreaInsetsInWindowedMode) {
+  if (!@available(iOS 26, *)) {
+    GTEST_SKIP() << "Requires iOS 26.";
+  }
+
+  static constexpr CGFloat kCornerAdaptedTopInset = 120.0;
+  safe_area_provider_.fakeDirectionalEdgeInsets =
+      NSDirectionalEdgeInsetsMake(kCornerAdaptedTopInset, 0.0, 0.0, 0.0);
+
+  bvc_.traitOverrides.horizontalSizeClass = UIUserInterfaceSizeClassCompact;
+  bvc_.traitOverrides.verticalSizeClass = UIUserInterfaceSizeClassRegular;
+  [bvc_.view layoutIfNeeded];
+
+  // Ensure the window starts in full-screen mode (`IsWindowedMode` is false).
+  window_.frame = window_.windowScene.screen.bounds;
+  ASSERT_FALSE(scene_state_.layoutState.windowedMode);
+
+  auto ntp_web_state = CreateWebState();
+  NewTabPageTabHelper::FromWebState(ntp_web_state.get())
+      ->SetDelegate(tab_events_mediator_);
+  LoadNTP(ntp_web_state.get());
+  InsertWebState(std::move(ntp_web_state));
+  [bvc_.view setNeedsLayout];
+  [bvc_.view layoutIfNeeded];
+
+  UIViewController* ntp_view_controller = NTPCoordinator_.viewController;
+  ASSERT_TRUE(ntp_view_controller.viewLoaded);
+  ASSERT_EQ(ntp_view_controller.additionalSafeAreaInsets.top, 0.0);
+
+  // Resize the window so `IsWindowedMode(window_)` is true while
+  // `scene_state_.layoutState.windowedMode` remains false.
+  static constexpr CGRect kCompactWindowFrame = {{0.0, 0.0}, {320.0, 600.0}};
+  window_.frame = kCompactWindowFrame;
+  [bvc_.view setNeedsLayout];
+  [bvc_.view layoutIfNeeded];
+
+  CGFloat expected_additional_top_inset =
+      kCornerAdaptedTopInset - bvc_.view.safeAreaInsets.top;
+  ASSERT_GT(expected_additional_top_inset, 0.0);
+  EXPECT_EQ(ntp_view_controller.additionalSafeAreaInsets.top,
+            expected_additional_top_inset);
+}
+
+namespace {
+
+// Frames of the vertical bar column on the right and on the left edge of a
+// folded iPhone Duo in portrait, and on the left edge in landscape.
+constexpr CGRect kRightVerticalBarColumnFrame = {{382, 0}, {84, 678}};
+constexpr CGRect kLeftVerticalBarColumnFrame = {{0, 0}, {84, 678}};
+constexpr CGRect kLandscapeLeftVerticalBarColumnFrame = {{0, 0}, {84, 466}};
+
+// Number of buttons in the vertical sidebar: back, forward, new tab, tab grid
+// and tools menu.
+constexpr NSUInteger kVerticalSidebarButtonCount = 5;
+
+// Returns the views of `views` that aren't hidden, in order.
+NSArray<UIView*>* VisibleViews(NSArray<UIView*>* views) {
+  return [views filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^(
+                                                             UIView* view,
+                                                             NSDictionary*) {
+                  return !view.hidden;
+                }]];
+}
+
+}  // namespace
+
+// Sets the state of `kChromeNextIa` for a fixture. As a base class listed
+// before `BrowserViewControllerTest`, it's set before the task environment
+// starts and outlives it.
+class ChromeNextIaFeatureState {
+ protected:
+  explicit ChromeNextIaFeatureState(bool enabled) {
+    feature_list_.InitWithFeatureState(kChromeNextIa, enabled);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// Test fixture for the vertical sidebar, with the iPhone Duo layout supported
+// on any device and the vertical bar column's frame set by the tests. The
+// support and the IA are set before `SetUp()` creates the toolbar coordinator,
+// which only creates the sidebar on iPhone Duo.
+class BrowserViewControllerVerticalBarColumnTest
+    : private ChromeNextIaFeatureState,
+      public BrowserViewControllerTest {
+ protected:
+  explicit BrowserViewControllerVerticalBarColumnTest(bool next_ia_enabled)
+      : ChromeNextIaFeatureState(next_ia_enabled) {}
+
+  // Sets the frame of the vertical bar column, `CGRectNull` when it isn't
+  // active, and lays out the BVC's view for it.
+  void SetVerticalBarColumnFrame(CGRect frame) {
+    column_frame_.SetFrame(frame);
+    [bvc_.view setNeedsLayout];
+    [bvc_.view layoutIfNeeded];
+  }
+
+ private:
+  ScopedDuoVerticalBarSupportedForTesting duo_supported_;
+  ScopedVerticalBarColumnFrameForTesting column_frame_;
+};
+
+// Test fixture for the vertical sidebar in the Legacy IA.
+class BrowserViewControllerVerticalSidebarTest
+    : public BrowserViewControllerVerticalBarColumnTest {
+ protected:
+  BrowserViewControllerVerticalSidebarTest()
+      : BrowserViewControllerVerticalBarColumnTest(/*next_ia_enabled=*/false) {}
+};
+
+// Tests that while the vertical bar column is active (iPhone Duo folded), the
+// BVC shows the vertical sidebar over it, with toolbar buttons and the column's
+// outer edge, and hides it once the column goes away.
+TEST_F(BrowserViewControllerVerticalSidebarTest, VerticalSidebarFollowsColumn) {
+  SetVerticalBarColumnFrame(kRightVerticalBarColumnFrame);
+  UIView* view = bvc_.view;
+  VerticalSidebarView* sidebar =
+      chrome_test_util::FindViewById<VerticalSidebarView>(
+          view, kVerticalSidebarIdentifier);
+  ASSERT_NE(sidebar, nil);
+  EXPECT_EQ(view, sidebar.superview);
+  EXPECT_FALSE(sidebar.hidden);
+  EXPECT_TRUE(CGRectEqualToRect(kRightVerticalBarColumnFrame, sidebar.frame));
+  EXPECT_EQ(UIRectEdgeRight, sidebar.outerEdge);
+  EXPECT_EQ(kVerticalSidebarButtonCount,
+            chrome_test_util::FindViewsByClass<ToolbarButton>(sidebar).count);
+
+  // The column moves to the left edge (e.g. the device is rotated).
+  SetVerticalBarColumnFrame(kLeftVerticalBarColumnFrame);
+  EXPECT_TRUE(CGRectEqualToRect(kLeftVerticalBarColumnFrame, sidebar.frame));
+  EXPECT_EQ(UIRectEdgeLeft, sidebar.outerEdge);
+
+  SetVerticalBarColumnFrame(CGRectNull);
+  EXPECT_TRUE(sidebar.hidden);
+}
+
+// Tests that the vertical sidebar also shows when the toolbar isn't split
+// (iPhone Duo folded in landscape, compact height): the sidebar's buttons are
+// visible and own the named layout guides, while the primary toolbar's control
+// buttons are hidden. The same buttons come back once the column goes away.
+TEST_F(BrowserViewControllerVerticalSidebarTest,
+       VerticalSidebarShowsInCompactHeight) {
+  bvc_.traitOverrides.horizontalSizeClass = UIUserInterfaceSizeClassCompact;
+  bvc_.traitOverrides.verticalSizeClass = UIUserInterfaceSizeClassCompact;
+  SetVerticalBarColumnFrame(CGRectNull);
+  UIView* primary_toolbar =
+      toolbar_coordinator_.primaryToolbarViewController.view;
+  ASSERT_EQ(UIUserInterfaceSizeClassCompact,
+            primary_toolbar.traitCollection.verticalSizeClass);
+  LayoutGuideCenter* layout_guide_center =
+      LayoutGuideCenterForBrowser(browser_.get());
+  ASSERT_TRUE([[layout_guide_center referencedViewUnderName:kToolsMenuGuide]
+      isDescendantOfView:primary_toolbar]);
+  NSArray<UIView*>* primary_buttons =
+      chrome_test_util::FindViewsByClass<LegacyToolbarButton>(primary_toolbar);
+  NSArray<UIView*>* visible_primary_buttons = VisibleViews(primary_buttons);
+
+  SetVerticalBarColumnFrame(kLandscapeLeftVerticalBarColumnFrame);
+  VerticalSidebarView* sidebar =
+      chrome_test_util::FindViewById<VerticalSidebarView>(
+          bvc_.view, kVerticalSidebarIdentifier);
+  ASSERT_NE(sidebar, nil);
+  EXPECT_EQ(bvc_.view, sidebar.superview);
+  EXPECT_FALSE(sidebar.hidden);
+  NSArray<UIView*>* sidebar_buttons =
+      chrome_test_util::FindViewsByClass<ToolbarButton>(sidebar);
+  EXPECT_EQ(kVerticalSidebarButtonCount, VisibleViews(sidebar_buttons).count);
+  EXPECT_EQ(0u, VisibleViews(primary_buttons).count);
+  EXPECT_TRUE([[layout_guide_center referencedViewUnderName:kToolsMenuGuide]
+      isDescendantOfView:sidebar]);
+  EXPECT_TRUE([[layout_guide_center referencedViewUnderName:kTabSwitcherGuide]
+      isDescendantOfView:sidebar]);
+  // The hidden toolbar share button isn't the share sheet's anchor.
+  EXPECT_FALSE([[layout_guide_center referencedViewUnderName:kShareButtonGuide]
+      isDescendantOfView:primary_toolbar]);
+
+  SetVerticalBarColumnFrame(CGRectNull);
+  EXPECT_TRUE(sidebar.hidden);
+  EXPECT_NSEQ(visible_primary_buttons, VisibleViews(primary_buttons));
+  EXPECT_TRUE([[layout_guide_center referencedViewUnderName:kToolsMenuGuide]
+      isDescendantOfView:primary_toolbar]);
+}
+
+// Tests that the vertical sidebar, when first shown while the omnibox popup is
+// open (e.g. the device folds with the omnibox focused), is hidden from
+// accessibility like the toolbars until the popup closes.
+TEST_F(BrowserViewControllerVerticalSidebarTest,
+       VerticalSidebarHiddenFromAccessibilityUnderOmniboxPopup) {
+  SetVerticalBarColumnFrame(CGRectNull);
+  [bvc_ popupDidOpenForPresenter:nil];
+
+  SetVerticalBarColumnFrame(kRightVerticalBarColumnFrame);
+  UIView* sidebar =
+      chrome_test_util::FindViewById(bvc_.view, kVerticalSidebarIdentifier);
+  ASSERT_NE(sidebar, nil);
+  EXPECT_TRUE(sidebar.accessibilityElementsHidden);
+
+  [bvc_ popupDidCloseForPresenter:nil];
+  EXPECT_FALSE(sidebar.accessibilityElementsHidden);
+}
+
+// Tests that the vertical sidebar is hidden from accessibility whenever the
+// browser view is covered, e.g. by the composebox without the omnibox popup, or
+// by voice search.
+TEST_F(BrowserViewControllerVerticalSidebarTest,
+       VerticalSidebarHiddenFromAccessibilityWhileCovered) {
+  SetVerticalBarColumnFrame(kRightVerticalBarColumnFrame);
+  UIView* sidebar =
+      chrome_test_util::FindViewById(bvc_.view, kVerticalSidebarIdentifier);
+  ASSERT_NE(sidebar, nil);
+  EXPECT_FALSE(sidebar.accessibilityElementsHidden);
+
+  bvc_.visibilityState = BrowserViewVisibilityState::kCoveredByOmniboxPopup;
+  EXPECT_TRUE(sidebar.accessibilityElementsHidden);
+
+  bvc_.visibilityState = BrowserViewVisibilityState::kVisible;
+  EXPECT_FALSE(sidebar.accessibilityElementsHidden);
+
+  bvc_.visibilityState = BrowserViewVisibilityState::kCoveredByVoiceSearch;
+  EXPECT_TRUE(sidebar.accessibilityElementsHidden);
+}
+
+// Test fixture for the vertical sidebar in the Next IA.
+class BrowserViewControllerChromeNextIaVerticalSidebarTest
+    : public BrowserViewControllerVerticalBarColumnTest {
+ protected:
+  BrowserViewControllerChromeNextIaVerticalSidebarTest()
+      : BrowserViewControllerVerticalBarColumnTest(/*next_ia_enabled=*/true) {}
+};
+
+// Tests that the Next IA doesn't show the vertical sidebar yet, even while the
+// vertical bar column is active (crbug.com/585168435).
+TEST_F(BrowserViewControllerChromeNextIaVerticalSidebarTest,
+       NoVerticalSidebarYet) {
+  UIView* view = bvc_.view;
+  // The Next IA BVC lays out the bottom toolbar against the App Bar, which the
+  // scene owns, so a stand-in view takes its guide.
+  UIView* app_bar = [[UIView alloc] init];
+  [view addSubview:app_bar];
+  [LayoutGuideCenterForBrowser(browser_.get()) referenceView:app_bar
+                                                   underName:kAppBarGuide];
+  SetVerticalBarColumnFrame(kRightVerticalBarColumnFrame);
+  EXPECT_FALSE(
+      chrome_test_util::FindViewById(view, kVerticalSidebarIdentifier));
 }
 
 // Test fixture for `BrowserViewController` with `kChromeNextIa` enabled during

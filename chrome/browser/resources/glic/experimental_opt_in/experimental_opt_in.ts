@@ -30,11 +30,13 @@ enum FailureType {
   GENERIC_ERROR = 0,
   OFFLINE = 1,
   COOKIE_SYNC_FAILED = 2,
-  MAX_VALUE = COOKIE_SYNC_FAILED,
+  TIMEOUT = 3,
+  MAX_VALUE = TIMEOUT,
 }
 // LINT.ThenChange(//tools/metrics/histograms/metadata/glic/enums.xml:GlicExperimentalTriggeringErrorType)
 
 const TRANSITION_DURATION_MS = 250;
+const ACCOUNTS_ORIGIN = 'https://accounts.google.com';
 // Setup target height and width custom properties immediately at load to
 // prevent layout shifts.
 // <if expr="not is_android">
@@ -76,6 +78,8 @@ export class ExperimentalOptInApp {
   private hasError_: boolean = false;
   private transitioned_: boolean = false;
   private loadingTimeoutId_: number|null = null;
+  private loadStartTimeMs_: number|null = null;
+  private committedOrigin_: string|null = null;
 
   constructor() {
     this.webview_ = getRequiredElement<WebViewType>('webview');
@@ -130,13 +134,19 @@ export class ExperimentalOptInApp {
     this.webview_.addEventListener(
         'loadstop', () => this.transitionToWebview_());
 
-    this.webview_.addEventListener('loadstart', () => {
-      this.hasError_ = false;
-      this.errorPanel_.hidden = true;
-      this.webview_.hidden = false;
-      this.webview_.classList.remove('autosized');
-      this.startWatchdog_();
-    });
+    this.webview_.addEventListener(
+        'loadstart', ((e: Event) => {
+                       const loadStartEvent =
+                           e as unknown as chrome.webviewTag.LoadStartEvent;
+                       if (!loadStartEvent.isTopLevel) {
+                         return;
+                       }
+                       this.hasError_ = false;
+                       this.errorPanel_.hidden = true;
+                       this.webview_.hidden = false;
+                       this.webview_.classList.remove('autosized');
+                       this.startWatchdog_();
+                     }) as EventListener);
 
     if (isFullWebView(this.webview_)) {
       this.webview_.request.onBeforeRequest.addListener(
@@ -154,7 +164,8 @@ export class ExperimentalOptInApp {
               return {};
             }
             if (url.protocol === 'http:' || url.protocol === 'https:') {
-              if (url.origin !== this.optInOrigin_) {
+              if (url.origin !== this.optInOrigin_ &&
+                  url.origin !== ACCOUNTS_ORIGIN) {
                 return {cancel: true};
               }
             }
@@ -176,8 +187,17 @@ export class ExperimentalOptInApp {
 
     this.webview_.addEventListener('contentload', () => {
       this.clearWatchdog_();
+      const loadStartTimeMs = this.loadStartTimeMs_;
+      this.loadStartTimeMs_ = null;
       if (this.hasError_) {
         return;
+      }
+      if (loadStartTimeMs !== null &&
+          (loadTimeData.getBoolean('glicDevEnabled') ||
+           this.committedOrigin_ === this.optInOrigin_)) {
+        chrome.histograms.recordMediumTime(
+            'Glic.ExperimentalTriggering.OptIn.WebViewLoadDuration',
+            performance.now() - loadStartTimeMs);
       }
       this.errorPanel_.hidden = true;
       this.webview_.classList.add('autosized');
@@ -195,8 +215,10 @@ export class ExperimentalOptInApp {
                            e as unknown as chrome.webviewTag.LoadAbortEvent;
                        // Log failures when the top-level
                        // frame fails to load.
-                       if (loadAbortEvent.isTopLevel) {
+                       if (loadAbortEvent.isTopLevel && !this.hasError_ &&
+                           loadAbortEvent.reason !== 'ERR_ABORTED') {
                          this.hasError_ = true;
+                         this.loadStartTimeMs_ = null;
                          this.clearWatchdog_();
                          this.showFailureState_(FailureType.OFFLINE);
                        }
@@ -218,6 +240,12 @@ export class ExperimentalOptInApp {
                           return;
                         }
                         const urlObj = new URL(loadCommitEvent.url);
+                        this.committedOrigin_ = urlObj.origin;
+                        if (!loadTimeData.getBoolean('glicDevEnabled') &&
+                            urlObj.origin !== this.optInOrigin_) {
+                          this.loadStartTimeMs_ = null;
+                          return;
+                        }
                         const urlHash = urlObj.hash;
 
                         if (urlHash === '#continue') {
@@ -314,15 +342,16 @@ export class ExperimentalOptInApp {
     this.loadingTimeoutId_ = setTimeout(() => {
       if (!this.hasError_ && this.webview_.hidden === false) {
         this.hasError_ = true;
+        this.loadStartTimeMs_ = null;
         if (isFullWebView(this.webview_)) {
           this.webview_.stop();
         }
         // A timeout may be caused by general slowness or server issues, not
         // just the device being offline, but we show the same generic offline
         // error UI here.
-        this.showFailureState_(FailureType.OFFLINE);
+        this.showFailureState_(FailureType.TIMEOUT);
       }
-    }, 10000);
+    }, loadTimeData.getInteger('glicExperimentalOptInLoadTimeoutMs'));
   }
 
   private showFailureState_(type: FailureType) {
@@ -330,7 +359,7 @@ export class ExperimentalOptInApp {
     chrome.histograms.recordEnumerationValue(
         'Glic.ExperimentalTriggering.OptIn.ErrorShown', type,
         FailureType.MAX_VALUE + 1);
-    if (type === FailureType.OFFLINE) {
+    if (type === FailureType.OFFLINE || type === FailureType.TIMEOUT) {
       this.errorIcon_.setAttribute(
           'icon',
           loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
@@ -364,6 +393,8 @@ export class ExperimentalOptInApp {
     this.errorPanel_.hidden = true;
     this.webview_.hidden = true;
     this.hasError_ = false;
+    this.loadStartTimeMs_ = null;
+    this.committedOrigin_ = null;
     const skeleton = document.getElementById('skeleton-container');
     if (skeleton) {
       skeleton.classList.remove('hidden', 'fade-out');
@@ -394,17 +425,19 @@ export class ExperimentalOptInApp {
       // If the URL is already set, setting it again does nothing. Force a
       // reload.
       if (isFullWebView(this.webview_)) {
+        this.committedOrigin_ = null;
+        this.loadStartTimeMs_ = performance.now();
         this.webview_.reload();
-      } else {
-        // <if expr="not enable_extensions_core">
-        this.webview_.removeAttribute('src');
-        await this.webview_.updateComplete;
-        this.webview_.setAttribute('src', this.optInUrl_);
-        // </if>
+        return;
       }
-    } else {
-      this.webview_.setAttribute('src', this.optInUrl_);
+      // <if expr="not enable_extensions_core">
+      this.webview_.removeAttribute('src');
+      await this.webview_.updateComplete;
+      // </if>
     }
+    this.committedOrigin_ = null;
+    this.loadStartTimeMs_ = performance.now();
+    this.webview_.setAttribute('src', this.optInUrl_);
   }
 }
 
@@ -413,7 +446,10 @@ function getAllowedOriginsParams(optInOrigin: string): OriginCheckParams|null {
   if (loadTimeData.getBoolean('glicDevEnabled')) {
     return null;
   }
-  return new OriginCheckParams(['main_frame'], [optInOrigin]);
+  const allowedOrigins = optInOrigin === ACCOUNTS_ORIGIN ?
+      [optInOrigin] :
+      [optInOrigin, ACCOUNTS_ORIGIN];
+  return new OriginCheckParams(['main_frame'], allowedOrigins);
 }
 // </if>
 

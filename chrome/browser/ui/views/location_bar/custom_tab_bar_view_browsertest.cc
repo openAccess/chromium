@@ -2,10 +2,15 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <utility>
+
+#include "base/callback_list.h"
 #include "base/command_line.h"
+#include "base/functional/bind.h"
 #include "base/i18n/icubridge/default_icu_locale.h"
 #include "base/memory/raw_ptr.h"
 #include "base/strings/string_util.h"
+#include "base/strings/stringprintf.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
@@ -14,8 +19,7 @@
 #include "chrome/browser/ui/actions/chrome_action_id.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-#include "chrome/browser/ui/tabs/tab_change_type.h"
+#include "chrome/browser/ui/tab_ui_helper.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
@@ -24,6 +28,7 @@
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
 #include "chrome/browser/ui/web_applications/web_app_browsertest_base.h"
 #include "chrome/browser/web_applications/web_app_install_info.h"
+#include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -34,6 +39,8 @@
 #include "components/security_interstitials/content/settings_page_helper.h"
 #include "components/security_interstitials/core/metrics_helper.h"
 #include "components/security_state/core/security_state.h"
+#include "components/tabs/public/tab_interface.h"
+#include "components/webapps/browser/installable/installable_evaluator.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
@@ -44,28 +51,36 @@
 #include "content/public/test/content_mock_cert_verifier.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "net/dns/mock_host_resolver.h"
+#include "services/network/public/cpp/network_switches.h"
 #include "third_party/blink/public/common/features.h"
+#include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/base/clipboard/clipboard.h"
 #include "ui/base/clipboard/test/clipboard_test_util.h"
 #include "ui/base/mojom/menu_source_type.mojom.h"
+#include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/button/image_button.h"
+#include "ui/views/controls/label.h"
 
 namespace {
 
-// Waits until the title of any tab in the browser for |contents| has the title
-// |target_title|.
-class TestTitleObserver : public TabStripModelObserver {
+// Waits until the title of the tab for |contents| has the title |target_title|.
+class TestTitleObserver {
  public:
-  // Create a new TitleObserver for the browser of |contents|, waiting for
+  // Create a new TitleObserver for the tab of |contents|, waiting for
   // |target_title|.
   TestTitleObserver(content::WebContents* contents, std::u16string target_title)
       : contents_(contents), target_title_(target_title) {
-    browser_ =
-        GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(contents_);
-    browser_->GetTabStripModel()->AddObserver(this);
+    tabs::TabInterface* const tab =
+        tabs::TabInterface::GetFromContents(contents_);
+    BrowserView* const browser_view =
+        BrowserView::GetBrowserViewForBrowser(tab->GetBrowserWindowInterface());
+    custom_tab_bar_ = browser_view->toolbar()->custom_tab_bar();
+    tab_ui_subscription_ =
+        TabUIHelper::From(tab)->AddTabUIChangeCallback(base::BindRepeating(
+            &TestTitleObserver::OnTabUIChanged, base::Unretained(this)));
   }
 
-  // Run a loop, blocking until a tab has the title |target_title|.
+  // Run a loop, blocking until the tab has the title |target_title|.
   void Wait() {
     if (seen_target_title_) {
       return;
@@ -74,14 +89,18 @@ class TestTitleObserver : public TabStripModelObserver {
     awaiter_.Run();
   }
 
-  // TabstripModelObserver:
-  void OnTabChangedAt(tabs::TabInterface* tab,
-                      TabChangeType change_type) override {
-    content::NavigationEntry* entry =
-        tab->GetContents()->GetController().GetVisibleEntry();
-    std::u16string title = entry ? entry->GetTitle() : std::u16string();
+ private:
+  void OnTabUIChanged() {
+    content::NavigationEntry* const entry =
+        contents_->GetController().GetVisibleEntry();
+    const std::u16string title = entry ? entry->GetTitle() : std::u16string();
 
     if (title != target_title_) {
+      return;
+    }
+
+    if (custom_tab_bar_ && custom_tab_bar_->GetVisible() && entry &&
+        custom_tab_bar_->title_for_testing() != entry->GetTitleForDisplay()) {
       return;
     }
 
@@ -89,12 +108,13 @@ class TestTitleObserver : public TabStripModelObserver {
     awaiter_.Quit();
   }
 
- private:
   bool seen_target_title_ = false;
 
   raw_ptr<content::WebContents, AcrossTasksDanglingUntriaged> contents_;
-  raw_ptr<BrowserWindowInterface, AcrossTasksDanglingUntriaged> browser_;
+  raw_ptr<CustomTabBarView, AcrossTasksDanglingUntriaged> custom_tab_bar_ =
+      nullptr;
   std::u16string target_title_;
+  base::CallbackListSubscription tab_ui_subscription_;
   base::RunLoop awaiter_;
 };
 
@@ -231,9 +251,14 @@ class CustomTabBarViewBrowserTest : public web_app::WebAppBrowserTestBase {
   }
 
   void SetUp() override {
-    feature_list_.InitAndDisableFeature(
-        blink::features::kMixedContentAutoupgrade);
+    feature_list_.InitWithFeatures(/*enabled_features=*/{}, DisabledFeatures());
     web_app::WebAppBrowserTestBase::SetUp();
+  }
+
+  // Features disabled for every test in this fixture. Subclasses may extend
+  // the list; it is applied once, before the browser starts.
+  virtual std::vector<base::test::FeatureRef> DisabledFeatures() const {
+    return {blink::features::kMixedContentAutoupgrade};
   }
 
   void SetUpOnMainThread() override {
@@ -1092,6 +1117,152 @@ IN_PROC_BROWSER_TEST_F(CustomTabBarViewBrowserTest,
   }
 }
 
+// Serves the app's http:// origin and the https:// version of it on the
+// default ports (via host resolver port mapping), so that
+// https://app.com/... is the http-to-https scope upgrade of http://app.com/...
+// exactly as in production rather than a different-port origin.
+//
+// Tests verify that an app installed from a plain http:// origin (a DIY
+// install, e.g. via "create shortcut") cannot hide the "Not secure" custom tab
+// bar by opening a popup and writing into it. The app's own pages always show
+// the bar, so documents its insecure origin writes must too
+// (crbug.com/585162485).
+class CustomTabBarViewHttpAppBrowserTest : public CustomTabBarViewBrowserTest {
+ public:
+  std::vector<base::test::FeatureRef> DisabledFeatures() const override {
+    // The scenario is an http-only site: with the https:// origin reachable on
+    // the default port, HTTPS Upgrades would otherwise silently move the app's
+    // own navigation to https://, where the bar is correctly hidden.
+    std::vector<base::test::FeatureRef> features =
+        CustomTabBarViewBrowserTest::DisabledFeatures();
+    features.push_back(features::kHttpsUpgrades);
+    features.push_back(features::kHttpsFirstBalancedMode);
+    return features;
+  }
+
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    CustomTabBarViewBrowserTest::SetUpCommandLine(command_line);
+    ASSERT_TRUE(embedded_test_server()->InitializeAndListen());
+    ASSERT_TRUE(embedded_https_test_server().InitializeAndListen());
+    // Set via the command line so out-of-process network services receive the
+    // mapping at startup.
+    command_line->AppendSwitchASCII(
+        network::switches::kHostResolverRules,
+        base::StringPrintf("MAP app.com:80 127.0.0.1:%d,"
+                           "MAP app.com:443 127.0.0.1:%d",
+                           embedded_test_server()->port(),
+                           embedded_https_test_server().port()));
+  }
+
+  void SetUpOnMainThread() override {
+    CustomTabBarViewBrowserTest::SetUpOnMainThread();
+    embedded_test_server()->StartAcceptingConnections();
+    embedded_https_test_server().StartAcceptingConnections();
+  }
+
+ protected:
+  // A non-localhost http:// host, so the origin is not considered secure.
+  const GURL app_url_{"http://app.com/simple.html"};
+
+  // Installs and launches the http:// app.
+  void InstallHttpApp() {
+    InstallPWA(app_url_);
+    ASSERT_TRUE(app_browser_);
+    ASSERT_FALSE(
+        webapps::InstallableEvaluator::IsOriginConsideredSecure(app_url_));
+    // The app's own in-scope page shows the bar because it is not secure.
+    ASSERT_TRUE(app_controller_->ShouldShowCustomTabBar());
+  }
+
+  // Has the launched app's in-scope page open a popup with `open_url_literal`
+  // (a JS expression) and write into it. Verifies the popup ends up with
+  // `expected_committed_url` as both its last committed and visible URL (empty
+  // when no navigation ever committed, which pins the empty-URL branch of
+  // ShouldShowCustomTabBar()), and shows the custom tab bar with
+  // `expected_location`: the committed about:blank URL, or the inherited
+  // origin when no URL ever committed.
+  void OpenPopupWriteAndExpectBar(const std::string& open_url_literal,
+                                  const GURL& expected_committed_url,
+                                  const std::u16string& expected_location) {
+    content::WebContents* app_contents =
+        BrowserView::GetBrowserViewForBrowser(app_browser_)
+            ->GetActiveWebContents();
+    const std::u16string spoofed_title = u"accounts.google.com";
+
+    ui_test_utils::BrowserCreatedObserver browser_created_observer;
+    EXPECT_TRUE(content::ExecJs(
+        app_contents,
+        "const w = window.open(" + open_url_literal +
+            ", '', 'popup,width=400,height=400');"
+            "w.document.open();"
+            "w.document.write('<!doctype html><title>accounts.google.com"
+            "</title><h1>spoof</h1>');"
+            "w.document.close();"));
+
+    BrowserWindowInterface* popup_browser = browser_created_observer.Wait();
+    EXPECT_EQ(popup_browser->GetType(),
+              BrowserWindowInterface::Type::TYPE_APP_POPUP);
+    BrowserView* popup_view =
+        BrowserView::GetBrowserViewForBrowser(popup_browser);
+    CustomTabBarView* popup_bar = popup_view->toolbar()->custom_tab_bar();
+    content::WebContents* popup_contents = popup_view->GetActiveWebContents();
+    web_app::AppBrowserController* popup_controller =
+        web_app::AppBrowserController::From(popup_browser);
+    ASSERT_TRUE(popup_controller);
+
+    // Poll instead of observing: the title update may already have been
+    // applied to the bar before an observer could be installed.
+    EXPECT_TRUE(base::test::RunUntil(
+        [&] { return popup_bar->title_for_testing() == spoofed_title; }));
+
+    EXPECT_EQ(popup_contents->GetLastCommittedURL(), expected_committed_url);
+    EXPECT_EQ(popup_contents->GetVisibleURL(), expected_committed_url);
+    EXPECT_TRUE(popup_contents->GetPrimaryMainFrame()
+                    ->GetLastCommittedOrigin()
+                    .IsSameOriginWith(app_url_));
+    EXPECT_TRUE(popup_controller->ShouldShowCustomTabBar());
+    EXPECT_TRUE(popup_bar->GetVisible());
+    EXPECT_TRUE(popup_bar->IsShowingOriginForTesting());
+    EXPECT_EQ(popup_bar->title_for_testing(), spoofed_title);
+    EXPECT_EQ(popup_bar->location_for_testing(), expected_location);
+    EXPECT_TRUE(popup_bar->location_icon_view()->GetVisible());
+  }
+
+  std::u16string app_origin_location() const {
+    return web_app::AppBrowserController::FormatUrlOrigin(
+        app_url_, url_formatter::kFormatUrlOmitDefaults);
+  }
+};
+
+// about:blank: covered by the allowed-origin about:blank exemption.
+IN_PROC_BROWSER_TEST_F(CustomTabBarViewHttpAppBrowserTest,
+                       DocumentWriteIntoAboutBlankPopupShowsBar) {
+  InstallHttpApp();
+  OpenPopupWriteAndExpectBar("'about:blank'", GURL(url::kAboutBlankURL),
+                             u"about:blank");
+}
+
+// javascript: URL: no navigation is reported to the browser, so both URLs
+// and initial_url() stay empty.
+IN_PROC_BROWSER_TEST_F(CustomTabBarViewHttpAppBrowserTest,
+                       DocumentWriteIntoJavaScriptUrlPopupShowsBar) {
+  InstallHttpApp();
+  OpenPopupWriteAndExpectBar("'javascript:void(0)'", GURL(),
+                             app_origin_location());
+}
+
+// The https:// version of an in-scope URL: passes the scheme check and the
+// http-to-https scope upgrade. It must never respond, so the navigation can
+// never commit over the written document.
+IN_PROC_BROWSER_TEST_F(CustomTabBarViewHttpAppBrowserTest,
+                       DocumentWriteIntoHttpsUpgradePopupShowsBar) {
+  const GURL https_in_scope_hung_url("https://app.com/hung");
+  InstallHttpApp();
+  ASSERT_TRUE(app_controller_->IsUrlInAppScope(https_in_scope_hung_url));
+  OpenPopupWriteAndExpectBar(content::JsReplace("$1", https_in_scope_hung_url),
+                             GURL(), app_origin_location());
+}
+
 // Verify that an in-scope document opening an app popup to an in-scope URL and
 // writing to it via document.open() + document.write() continues to omit the
 // custom tab bar, matching about:blank popup behavior for allowed origins.
@@ -1141,4 +1312,61 @@ IN_PROC_BROWSER_TEST_F(CustomTabBarViewBrowserTest,
                   .IsSameOriginWith(app_url));
   EXPECT_FALSE(popup_controller->ShouldShowCustomTabBar());
   EXPECT_FALSE(popup_bar->GetVisible());
+}
+
+// Verifies that synchronously closing all tabs in the app browser from within a
+// kTextChanged accessibility event callback during
+// CustomTabBarView::UpdateContents() completes cleanly without dereferencing
+// the destroyed WebContents.
+IN_PROC_BROWSER_TEST_F(CustomTabBarViewBrowserTest,
+                       UpdateContentsHandlesSynchronousTabCloseOnTextChange) {
+  const GURL app_url =
+      embedded_https_test_server().GetURL("app.com", "/ssl/google.html");
+  const GURL out_of_scope_url = embedded_https_test_server().GetURL(
+      "example.com", "/ssl/blank_page.html");
+
+  InstallPWA(app_url);
+  ASSERT_TRUE(app_browser_);
+  EXPECT_EQ(app_browser_->GetType(), BrowserWindowInterface::Type::TYPE_APP);
+
+  BrowserView* app_view = BrowserView::GetBrowserViewForBrowser(app_browser_);
+  ASSERT_TRUE(app_view);
+  CustomTabBarView* bar = app_view->toolbar()->custom_tab_bar();
+  ASSERT_TRUE(bar);
+
+  content::WebContents* web_contents = app_view->GetActiveWebContents();
+  ASSERT_TRUE(web_contents);
+
+  NavigateAndWait(web_contents, out_of_scope_url);
+  EXPECT_TRUE(app_controller_->ShouldShowCustomTabBar());
+  EXPECT_TRUE(bar->GetVisible());
+  EXPECT_TRUE(bar->close_button_for_testing()->GetVisible());
+
+  views::Label* title_label = bar->title_label_for_testing();
+  ASSERT_TRUE(title_label);
+
+  BrowserWindowInterface* app_browser = std::exchange(app_browser_, nullptr);
+  app_controller_ = nullptr;
+  ui_test_utils::BrowserDestroyedObserver destroyed_observer(app_browser);
+
+  TabStripModel* tab_strip_model = app_browser->GetTabStripModel();
+  web_contents->GetController().GetVisibleEntry()->SetTitle(u"Updated Title");
+
+  bool callback_invoked = false;
+  title_label->GetViewAccessibility().set_accessibility_events_callback(
+      base::BindRepeating(
+          [](TabStripModel* model, bool* invoked,
+             const ui::AXPlatformNodeDelegate*, ax::mojom::Event event) {
+            if (event == ax::mojom::Event::kTextChanged && !*invoked) {
+              *invoked = true;
+              model->CloseAllTabs();
+              EXPECT_TRUE(model->empty());
+            }
+          },
+          tab_strip_model, &callback_invoked));
+
+  app_view->toolbar()->Update(/*tab=*/nullptr);
+  destroyed_observer.Wait();
+
+  EXPECT_TRUE(callback_invoked);
 }

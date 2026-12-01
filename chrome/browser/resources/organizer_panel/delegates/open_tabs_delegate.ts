@@ -9,14 +9,16 @@ import {assert} from '//resources/js/assert.js';
 import {loadTimeData} from '//resources/js/load_time_data.js';
 import {html} from '//resources/lit/v3_0/lit.rollup.js';
 
-import type {OrganizerAction, OrganizerListSectionClient, OrganizerListSectionDelegate, OrganizerSection} from '../organizer_list_section_delegate.js';
+import {isNtpUrl} from '../organizer_favicon.js';
+import type {OrganizerListSectionClient, OrganizerListSectionDelegate} from '../organizer_list_section_delegate.js';
 import type {OrganizerListSectionItem, OrganizerListSectionItemIcon} from '../organizer_list_section_item.js';
 import type {OrganizerListSectionItemDescriptionPart} from '../organizer_list_section_item_description.js';
+import {Action, SectionId} from '../organizer_panel.mojom-webui.js';
 import type {BrowserProxy, ProfileData, Tab, TabGroup, TabsRemovedInfo, TabUpdateInfo} from '../tab_search.mojom-webui.js';
 import {browserProxyFactory} from '../tab_search.mojom-webui.js';
 import {TabAlertState} from '../tabs.mojom-webui.js';
 
-import {compareTimeDescending, getHostnameOrUrl, getSplitViewPrefixIcon, getTabCountText, tokenToString} from './tab_delegate_utils.js';
+import {compareTimeDescending, getHostnameOrUrl, getSplitViewPrefixIcon, getTabCountText, getTabPrefixIcon, removeListeners, tokenToString} from './tab_delegate_utils.js';
 
 // Trailing icon shown for tabs that are playing or muting audio.
 const AUDIO_ICON = 'organizer-panel:volume-up';
@@ -53,35 +55,22 @@ function getMostRecentTab(item: OpenTabsItem): Tab {
       item.tabs[0];
 }
 
-function tabIsAudioPlaying(tab: Tab): boolean {
-  return tab.alertStates.includes(TabAlertState.kAudioPlaying);
+function matchesAnyTab(
+    item: OpenTabsItem, predicate: (tab: Tab) => boolean): boolean {
+  return isSplitTab(item) ? item.tabs.some(predicate) : predicate(item.tab);
 }
 
-function tabIsAudioMuting(tab: Tab): boolean {
-  return tab.alertStates.includes(TabAlertState.kAudioMuting);
-}
-
-function tabHasAudioAlert(tab: Tab): boolean {
-  return tabIsAudioPlaying(tab) || tabIsAudioMuting(tab);
-}
-
-function isAudioPlaying(item: OpenTabsItem): boolean {
-  return isSplitTab(item) ? item.tabs.some(tabIsAudioPlaying) :
-                            tabIsAudioPlaying(item.tab);
-}
-
-function isAudioMuting(item: OpenTabsItem): boolean {
-  return isSplitTab(item) ? item.tabs.some(tabIsAudioMuting) :
-                            tabIsAudioMuting(item.tab);
+function hasAlertState(item: OpenTabsItem, state: TabAlertState): boolean {
+  return matchesAnyTab(item, tab => tab.alertStates.includes(state));
 }
 
 function hasAudioAlert(item: OpenTabsItem): boolean {
-  return isSplitTab(item) ? item.tabs.some(tabHasAudioAlert) :
-                            tabHasAudioAlert(item.tab);
+  return hasAlertState(item, TabAlertState.kAudioPlaying) ||
+      hasAlertState(item, TabAlertState.kAudioMuting);
 }
 
 export function isActive(item: OpenTabsItem): boolean {
-  return isSplitTab(item) ? item.tabs.some(tab => tab.active) : item.tab.active;
+  return matchesAnyTab(item, tab => tab.active);
 }
 
 export class OpenTabsDelegate implements
@@ -93,6 +82,7 @@ export class OpenTabsDelegate implements
   private tabGroupsMap_: Map<string, TabGroup> = new Map();
 
   init(sectionClient: OrganizerListSectionClient) {
+    assert(this.listenerIds_.length === 0);
     this.client_ = sectionClient;
     const callbackRouter = this.browserProxy_.callbackRouter;
     this.listenerIds_.push(
@@ -109,16 +99,17 @@ export class OpenTabsDelegate implements
             }));
   }
 
-  getId(): string {
-    return 'open-tabs';
+  destroy() {
+    removeListeners(this.browserProxy_.callbackRouter, this.listenerIds_);
+    this.client_ = undefined;
+  }
+
+  getId(): SectionId {
+    return SectionId.kOpenTabs;
   }
 
   getHeader(): string {
     return loadTimeData.getString('recentlyVisited');
-  }
-
-  getHistogramSectionName(): OrganizerSection {
-    return 'OpenTabs';
   }
 
   async getItems(): Promise<Array<OrganizerListSectionItem<OpenTabsItem>>> {
@@ -127,19 +118,19 @@ export class OpenTabsDelegate implements
   }
 
   onItemClick(item: OrganizerListSectionItem<OpenTabsItem>) {
-    chrome.histograms?.recordUserAction?.('OrganizerPanel.SwitchToTab');
+    chrome.metricsPrivate.recordUserAction('OrganizerPanel.SwitchToTab');
     const data = item.data;
     assert(data);
     const tabId = isSplitTab(data) ? data.tabs[0].tabId : data.tab.tabId;
     this.browserProxy_.handler.switchToTab({tabId});
   }
 
-  getItemClickAction(): OrganizerAction {
-    return 'SwitchTab';
+  getItemClickAction(): Action {
+    return Action.kSwitchTab;
   }
 
   onItemActionButtonClicked(item: OrganizerListSectionItem<OpenTabsItem>) {
-    chrome.histograms?.recordUserAction?.('OrganizerPanel.CloseTab');
+    chrome.metricsPrivate.recordUserAction('OrganizerPanel.CloseTab');
     const data = item.data;
     assert(data);
     if (isSplitTab(data)) {
@@ -150,14 +141,14 @@ export class OpenTabsDelegate implements
     }
   }
 
-  getActionButtonClickAction(): OrganizerAction {
-    return 'CloseTab';
+  getActionButtonClickAction(): Action {
+    return Action.kCloseTab;
   }
 
   private async updateTabs_() {
     const startTime = performance.now();
     const {profileData} = await this.browserProxy_.handler.getProfileData();
-    chrome.histograms?.recordTime?.(
+    chrome.metricsPrivate.recordTime(
         'Tabs.Organizer.WebUI.OpenTabsDataReceived',
         Math.round(performance.now() - startTime));
     this.updateFromProfileData_(profileData);
@@ -299,13 +290,15 @@ export class OpenTabsDelegate implements
 
   private toSectionItem_(item: OpenTabsItem):
       OrganizerListSectionItem<OpenTabsItem> {
+    let id: string;
     let title: string[];
     let ariaLabel: string[]|undefined;
     let closeAriaLabel: string;
     let extraSearchTerms: string[];
-    let prefixIcon: OrganizerListSectionItemIcon;
+    let prefixIcon: OrganizerListSectionItemIcon|undefined;
 
     if (isSplitTab(item)) {
+      id = `${item.tabs[0].tabId}#${item.tabs[1].tabId}`;
       title = [loadTimeData.getString('splitView')];
       ariaLabel = [
         loadTimeData.getString('splitView'),
@@ -316,19 +309,24 @@ export class OpenTabsDelegate implements
           'closeSplitView', item.tabs[0].title, item.tabs[1].title);
       extraSearchTerms = item.tabs.map(tab => getHostnameOrUrl(tab.url));
       prefixIcon = getSplitViewPrefixIcon(
-          [item.tabs[0].url, item.tabs[1].url], item.tabs[0].splitLayout);
+          [
+            this.getFaviconUrl_(item.tabs[0]),
+            this.getFaviconUrl_(item.tabs[1]),
+          ],
+          item.tabs[0].splitLayout);
     } else {
+      id = item.tab.tabId.toString();
       title = [item.tab.title];
       closeAriaLabel = loadTimeData.getStringF('closeTab', item.tab.title);
       extraSearchTerms = [getHostnameOrUrl(item.tab.url)];
-      prefixIcon = {url: item.tab.url};
+      prefixIcon = getTabPrefixIcon(this.getFaviconUrl_(item.tab));
     }
 
     const description: OrganizerListSectionItemDescriptionPart[] = [];
     let statusText = getMostRecentTab(item).lastActiveElapsedText;
-    if (isAudioMuting(item)) {
+    if (hasAlertState(item, TabAlertState.kAudioMuting)) {
       statusText = loadTimeData.getString('audioMuted');
-    } else if (isAudioPlaying(item)) {
+    } else if (hasAlertState(item, TabAlertState.kAudioPlaying)) {
       statusText = loadTimeData.getString('currentlyPlaying');
     }
     if (statusText) {
@@ -352,6 +350,7 @@ export class OpenTabsDelegate implements
 
     const hasAudio = hasAudioAlert(item);
     return {
+      id,
       title,
       ariaLabel,
       description,
@@ -366,5 +365,22 @@ export class OpenTabsDelegate implements
       },
       data: item,
     };
+  }
+
+  // Returns the encoded tab favicon in Incognito (where chrome://favicon2
+  // cannot read Incognito tab favicons) and for hidden-URL tabs like
+  // uncommitted NTPs that fall back to about:blank with a non-default favicon.
+  // Committed NTPs and other tabs return the tab URL so NTPs show the product
+  // logo.
+  private getFaviconUrl_(tab: Tab): string {
+    if (!tab.url || isNtpUrl(tab.url)) {
+      return tab.url;
+    }
+    if (tab.faviconUrl &&
+        (loadTimeData.getBoolean('isIncognitoMode') ||
+         (tab.url === 'about:blank' && !tab.isDefaultFavicon))) {
+      return tab.faviconUrl;
+    }
+    return tab.url;
   }
 }

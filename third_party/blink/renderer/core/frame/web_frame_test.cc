@@ -45,6 +45,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/unsafe_shared_memory_region.h"
+#include "base/no_destructor.h"
 #include "base/strings/strcat.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
@@ -85,6 +86,7 @@
 #include "third_party/blink/public/mojom/frame/find_in_page.mojom-blink.h"
 #include "third_party/blink/public/mojom/frame/frame.mojom-blink.h"
 #include "third_party/blink/public/mojom/frame/frame_owner_properties.mojom-blink.h"
+#include "third_party/blink/public/mojom/frame/intrinsic_sizing_info.mojom-blink.h"
 #include "third_party/blink/public/mojom/frame/viewport_intersection_state.mojom-blink.h"
 #include "third_party/blink/public/mojom/page/draggable_region.mojom-blink.h"
 #include "third_party/blink/public/mojom/page_state/page_state.mojom-blink.h"
@@ -97,6 +99,7 @@
 #include "third_party/blink/public/platform/web_runtime_features.h"
 #include "third_party/blink/public/platform/web_security_origin.h"
 #include "third_party/blink/public/platform/web_url.h"
+#include "third_party/blink/public/platform/web_url_request.h"
 #include "third_party/blink/public/platform/web_url_response.h"
 #include "third_party/blink/public/test/test_web_frame_content_dumper.h"
 #include "third_party/blink/public/web/web_console_message.h"
@@ -107,6 +110,8 @@
 #include "third_party/blink/public/web/web_history_item.h"
 #include "third_party/blink/public/web/web_local_frame.h"
 #include "third_party/blink/public/web/web_local_frame_client.h"
+#include "third_party/blink/public/web/web_local_frame_metrics_observer.h"
+#include "third_party/blink/public/web/web_local_frame_observer.h"
 #include "third_party/blink/public/web/web_navigation_timings.h"
 #include "third_party/blink/public/web/web_navigation_type.h"
 #include "third_party/blink/public/web/web_print_page_description.h"
@@ -123,6 +128,7 @@
 #include "third_party/blink/public/web/web_text_checking_completion.h"
 #include "third_party/blink/public/web/web_text_checking_result.h"
 #include "third_party/blink/public/web/web_view_client.h"
+#include "third_party/blink/renderer/bindings/core/v8/local_window_proxy.h"
 #include "third_party/blink/renderer/bindings/core/v8/serialization/serialized_script_value.h"
 #include "third_party/blink/renderer/bindings/core/v8/serialization/serialized_script_value_factory.h"
 #include "third_party/blink/renderer/bindings/core/v8/serialization/v8_script_value_serializer.h"
@@ -139,6 +145,7 @@
 #include "third_party/blink/renderer/core/css/style_engine.h"
 #include "third_party/blink/renderer/core/css/style_sheet_contents.h"
 #include "third_party/blink/renderer/core/dom/document.h"
+#include "third_party/blink/renderer/core/dom/document_fragment.h"
 #include "third_party/blink/renderer/core/dom/events/native_event_listener.h"
 #include "third_party/blink/renderer/core/dom/range.h"
 #include "third_party/blink/renderer/core/editing/editor.h"
@@ -163,6 +170,7 @@
 #include "third_party/blink/renderer/core/frame/frame_test_helpers.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
+#include "third_party/blink/renderer/core/frame/local_frame_mojo_handler.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
 #include "third_party/blink/renderer/core/frame/remote_frame.h"
 #include "third_party/blink/renderer/core/frame/remote_frame_view.h"
@@ -180,6 +188,7 @@
 #include "third_party/blink/renderer/core/html/html_iframe_element.h"
 #include "third_party/blink/renderer/core/html/image_document.h"
 #include "third_party/blink/renderer/core/html/media/html_video_element.h"
+#include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/input/event_handler.h"
 #include "third_party/blink/renderer/core/inspector/dev_tools_emulator.h"
 #include "third_party/blink/renderer/core/layout/hit_test_result.h"
@@ -218,6 +227,8 @@
 #include "third_party/blink/renderer/platform/loader/fetch/raw_resource.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher_properties.h"
+#include "third_party/blink/renderer/platform/loader/fetch/resource_request.h"
+#include "third_party/blink/renderer/platform/loader/fetch/resource_response.h"
 #include "third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader_client.h"
 #include "third_party/blink/renderer/platform/network/http_names.h"
 #include "third_party/blink/renderer/platform/runtime_feature_state/runtime_feature_state_override_context.h"
@@ -1283,12 +1294,6 @@ TEST_F(WebFrameTest, ChromePageNoJavascript) {
   web_view_helper.InitializeAndLoad(chrome_url_ + "history.html");
 
   // Try to run JS against the chrome-style URL after prohibiting it.
-#if DCHECK_IS_ON()
-  // TODO(crbug.com/1329535): Remove if threaded preload scanner doesn't launch.
-  // This is needed because the preload scanner creates a thread when loading a
-  // page.
-  SetIsBeforeThreadCreatedForTest();
-#endif
   WebSecurityPolicy::RegisterURLSchemeAsNotAllowingJavascriptURLs("chrome");
   frame_test_helpers::LoadFrame(web_view_helper.GetWebView()->MainFrameImpl(),
                                 "javascript:document.body.appendChild(document."
@@ -1378,24 +1383,26 @@ TEST_F(WebFrameTest, DidClearWindowObjectIsNotRecursive) {
   EXPECT_TRUE(web_frame_client.was_executed_);
 }
 
-class CSSCallbackWebFrameClient
-    : public frame_test_helpers::TestWebFrameClient {
+class CSSCallbackWebFrameObserver : public WebLocalFrameObserver {
  public:
-  CSSCallbackWebFrameClient() = default;
-  ~CSSCallbackWebFrameClient() override = default;
+  explicit CSSCallbackWebFrameObserver(WebLocalFrame* frame)
+      : WebLocalFrameObserver(frame) {}
+  ~CSSCallbackWebFrameObserver() override = default;
 
-  // frame_test_helpers::TestWebFrameClient:
+  // WebLocalFrameObserver:
+  void OnFrameDetached() override {}
   void DidMatchCSS(
       const std::vector<WebString>& newly_matching_selectors,
       const std::vector<WebString>& stopped_matching_selectors) override;
 
   HashSet<String>& MatchedSelectors() {
-    auto it = matched_selectors_.find(Frame());
+    auto it = matched_selectors_.find(GetWebLocalFrame());
     if (it != matched_selectors_.end()) {
       return it->value;
     }
 
-    auto add_result = matched_selectors_.insert(Frame(), HashSet<String>());
+    auto add_result =
+        matched_selectors_.insert(GetWebLocalFrame(), HashSet<String>());
     return add_result.stored_value->value;
   }
 
@@ -1403,7 +1410,7 @@ class CSSCallbackWebFrameClient
   int update_count_ = 0;
 };
 
-void CSSCallbackWebFrameClient::DidMatchCSS(
+void CSSCallbackWebFrameObserver::DidMatchCSS(
     const std::vector<WebString>& newly_matching_selectors,
     const std::vector<WebString>& stopped_matching_selectors) {
   ++update_count_;
@@ -1427,28 +1434,28 @@ void CSSCallbackWebFrameClient::DidMatchCSS(
 
 class WebFrameCSSCallbackTest : public testing::Test {
  protected:
-  WebFrameCSSCallbackTest() {
-    frame_ = helper_.InitializeAndLoad("about:blank", &client_)
-                 ->MainFrame()
-                 ->ToWebLocalFrame();
-  }
+  WebFrameCSSCallbackTest()
+      : frame_(helper_.InitializeAndLoad("about:blank")
+                   ->MainFrame()
+                   ->ToWebLocalFrame()),
+        observer_(frame_) {}
 
   ~WebFrameCSSCallbackTest() override {
-    EXPECT_EQ(1U, client_.matched_selectors_.size());
+    EXPECT_EQ(1U, observer_.matched_selectors_.size());
   }
 
   WebDocument Doc() const { return frame_->GetDocument(); }
 
-  int UpdateCount() const { return client_.update_count_; }
+  int UpdateCount() const { return observer_.update_count_; }
 
   const HashSet<String>& MatchedSelectors() {
-    auto it = client_.matched_selectors_.find(frame_);
-    if (it != client_.matched_selectors_.end()) {
+    auto it = observer_.matched_selectors_.find(frame_);
+    if (it != observer_.matched_selectors_.end()) {
       return it->value;
     }
 
     auto add_result =
-        client_.matched_selectors_.insert(frame_, HashSet<String>());
+        observer_.matched_selectors_.insert(frame_, HashSet<String>());
     return add_result.stored_value->value;
   }
 
@@ -1464,9 +1471,9 @@ class WebFrameCSSCallbackTest : public testing::Test {
   }
 
   test::TaskEnvironment task_environment_;
-  CSSCallbackWebFrameClient client_;
   frame_test_helpers::WebViewHelper helper_;
   raw_ptr<WebLocalFrame, UnprotectedInRelease | DanglingUntriaged> frame_;
+  CSSCallbackWebFrameObserver observer_;
 };
 
 TEST_F(WebFrameCSSCallbackTest, AuthorStyleSheet) {
@@ -5606,6 +5613,212 @@ TEST_F(WebFrameTest, ExecuteScriptDuringDidCreateScriptContext) {
       web_view_helper.GetWebView()->MainFrameImpl());
 }
 
+// Mimics an embedder which, when a main world script context is created, reads
+// `window.chrome` and sets a property on it (as Chrome does for
+// `chrome.loadTimes`). If `window.chrome` resolves to a page-controlled object,
+// this can run page script.
+class SetChromePropertyOnContextCreationWebFrameClient
+    : public frame_test_helpers::TestWebFrameClient {
+ public:
+  SetChromePropertyOnContextCreationWebFrameClient() = default;
+  ~SetChromePropertyOnContextCreationWebFrameClient() override = default;
+
+  // frame_test_helpers::TestWebFrameClient:
+  WebLocalFrame* CreateChildFrame(
+      mojom::blink::TreeScopeType scope,
+      const WebString& name,
+      const WebString& fallback_name,
+      const FramePolicy& frame_policy,
+      const WebFrameOwnerProperties&,
+      FrameOwnerElementType,
+      WebPolicyContainerBindParams policy_container_bind_params,
+      ukm::SourceId document_ukm_source_id,
+      FinishChildFrameCreationFn finish_creation) override {
+    auto client =
+        std::make_unique<SetChromePropertyOnContextCreationWebFrameClient>();
+    // Propagate the sandbox flags, so that they are applied when the child
+    // frame commits a navigation.
+    client->set_sandbox_flags(frame_policy.sandbox_flags);
+    return CreateLocalChild(*Frame(), scope, std::move(client),
+                            std::move(policy_container_bind_params),
+                            finish_creation);
+  }
+
+  void DidCreateScriptContext(v8::Local<v8::Context> context,
+                              int32_t world_id) override {
+    if (world_id != DOMWrapperWorld::kMainWorldId) {
+      return;
+    }
+    v8::Isolate* isolate = Frame()->GetAgentGroupScheduler()->Isolate();
+    v8::MicrotasksScope microtasks_scope(
+        context, v8::MicrotasksScope::kDoNotRunMicrotasks);
+    v8::TryCatch try_catch(isolate);
+    v8::Local<v8::Value> chrome;
+    if (!context->Global()
+             ->Get(context, V8AtomicString(isolate, "chrome"))
+             .ToLocal(&chrome) ||
+        !chrome->IsObject()) {
+      return;
+    }
+    std::ignore = chrome.As<v8::Object>()->Set(
+        context, V8AtomicString(isolate, "loadTimes"), v8::Null(isolate));
+  }
+};
+
+base::RepeatingClosure& LoadTimesSetterCallback() {
+  static base::NoDestructor<base::RepeatingClosure> callback;
+  return *callback;
+}
+
+// Sets up a sandboxed iframe without allow-scripts, whose script context is
+// therefore not initialized eagerly, containing a child frame named "chrome"
+// with a `loadTimes` setter that runs LoadTimesSetterCallback(). If the
+// sandboxed frame's script context gets initialized, the embedder (see
+// SetChromePropertyOnContextCreationWebFrameClient) invokes that setter.
+class NamedItemInsertionTest : public WebFrameTest {
+ protected:
+  void SetUp() override {
+    WebFrameTest::SetUp();
+    LoadTimesSetterCallback() = base::DoNothing();
+    helper_.Initialize(&client_);
+    frame_test_helpers::LoadHTMLString(MainFrame(),
+                                       "<!DOCTYPE html><body></body>",
+                                       ToKURL("http://example.test/"));
+    MainFrame()->ExecuteScript(
+        WebScriptSource("const sandbox = document.createElement('iframe');"
+                        "sandbox.sandbox = 'allow-same-origin';"
+                        "document.body.appendChild(sandbox);"));
+    sandbox_frame_ =
+        To<LocalFrame>(MainFrame()->GetFrame()->Tree().FirstChild());
+
+    Document& document = SandboxDocument();
+    document.body()->AppendChild(
+        document.CreateRawElement(html_names::kIFrameTag));
+    auto* chrome_frame = To<LocalFrame>(sandbox_frame_->Tree().FirstChild());
+    chrome_frame->Tree().SetName(AtomicString("chrome"));
+
+    v8::Isolate* isolate = Isolate();
+    v8::HandleScope handle_scope(isolate);
+    ScriptState* script_state = ToScriptStateForMainWorld(chrome_frame);
+    ScriptState::Scope scope(script_state);
+    v8::Local<v8::Context> context = script_state->GetContext();
+    v8::Local<v8::Function> getter =
+        v8::Function::New(context,
+                          [](const v8::FunctionCallbackInfo<v8::Value>&) {})
+            .ToLocalChecked();
+    v8::Local<v8::Function> setter =
+        v8::Function::New(context,
+                          [](const v8::FunctionCallbackInfo<v8::Value>&) {
+                            LoadTimesSetterCallback().Run();
+                          })
+            .ToLocalChecked();
+    context->Global()->SetAccessorProperty(V8AtomicString(isolate, "loadTimes"),
+                                           getter, setter);
+  }
+
+  void TearDown() override {
+    LoadTimesSetterCallback().Reset();
+    sandbox_frame_ = nullptr;
+    helper_.Reset();
+    WebFrameTest::TearDown();
+  }
+
+  WebLocalFrameImpl* MainFrame() { return helper_.LocalMainFrame(); }
+  v8::Isolate* Isolate() { return helper_.GetAgentGroupScheduler().Isolate(); }
+  Document& SandboxDocument() { return *sandbox_frame_->GetDocument(); }
+
+  bool SandboxContextIsInitialized() {
+    v8::HandleScope handle_scope(Isolate());
+    return !sandbox_frame_
+                ->WindowProxyMaybeUninitialized(
+                    DOMWrapperWorld::MainWorld(Isolate()))
+                ->ContextIfInitialized()
+                .IsEmpty();
+  }
+
+  // Checks that the named item is exposed on the sandboxed document, once its
+  // script context is initialized.
+  void ExpectNamedItemIsExposed() {
+    LoadTimesSetterCallback() = base::DoNothing();
+    v8::HandleScope handle_scope(Isolate());
+    v8::Local<v8::Value> result =
+        MainFrame()->ExecuteScriptAndReturnValue(WebScriptSource(R"JS(
+          (() => {
+            const doc = document.querySelector('iframe').contentDocument;
+            return doc.target_item === doc.getElementsByName('target_item')[0];
+          })()
+        )JS"));
+    ASSERT_FALSE(result.IsEmpty());
+    EXPECT_TRUE(result->IsTrue());
+  }
+
+  SetChromePropertyOnContextCreationWebFrameClient client_;
+  frame_test_helpers::WebViewHelper helper_;
+  Persistent<LocalFrame> sandbox_frame_;
+};
+
+// Regression test for crbug.com/584687193: inserting a named item from a
+// DocumentFragment must not run script, which could move the remaining
+// fragment children before they are inserted.
+TEST_F(NamedItemInsertionTest, FragmentInsertionDoesNotRunScript) {
+  ASSERT_FALSE(SandboxContextIsInitialized());
+  Document& document = SandboxDocument();
+  Persistent<Element> img = document.CreateRawElement(html_names::kImgTag);
+  img->setAttribute(html_names::kNameAttr, AtomicString("target_item"));
+  Persistent<Element> victim = document.CreateRawElement(html_names::kSpanTag);
+  Persistent<Element> other = document.CreateRawElement(html_names::kDivTag);
+  auto* fragment = DocumentFragment::Create(document);
+  fragment->AppendChild(img);
+  fragment->AppendChild(victim);
+  bool setter_called = false;
+  LoadTimesSetterCallback() = base::BindLambdaForTesting([&]() {
+    setter_called = true;
+    other->AppendChild(victim);
+  });
+
+  document.body()->AppendChild(fragment);
+
+  EXPECT_FALSE(setter_called);
+  EXPECT_FALSE(SandboxContextIsInitialized());
+  EXPECT_EQ(document.body(), img->parentNode());
+  EXPECT_EQ(document.body(), victim->parentNode());
+  EXPECT_TRUE(victim->isConnected());
+  EXPECT_FALSE(other->hasChildren());
+  ExpectNamedItemIsExposed();
+}
+
+// Regression test for crbug.com/584675198: notifying the nodes of an inserted
+// subtree that contains a named item must not run script, which could move
+// the node being notified out of the inserted subtree.
+TEST_F(NamedItemInsertionTest, SubtreeInsertionDoesNotRunScript) {
+  ASSERT_FALSE(SandboxContextIsInitialized());
+  Document& document = SandboxDocument();
+  Persistent<Element> root = document.CreateRawElement(html_names::kDivTag);
+  Persistent<Element> img = document.CreateRawElement(html_names::kImgTag);
+  img->setAttribute(html_names::kNameAttr, AtomicString("target_item"));
+  Persistent<Element> sibling = document.CreateRawElement(html_names::kSpanTag);
+  root->AppendChild(img);
+  root->AppendChild(sibling);
+  Persistent<Element> other = document.CreateRawElement(html_names::kDivTag);
+  Persistent<Element> outside = document.CreateRawElement(html_names::kSpanTag);
+  other->AppendChild(outside);
+  bool setter_called = false;
+  LoadTimesSetterCallback() = base::BindLambdaForTesting([&]() {
+    setter_called = true;
+    other->InsertBefore(img, outside);
+  });
+
+  document.body()->AppendChild(root);
+
+  EXPECT_FALSE(setter_called);
+  EXPECT_FALSE(SandboxContextIsInitialized());
+  EXPECT_EQ(root, img->parentNode());
+  EXPECT_TRUE(img->isConnected());
+  EXPECT_TRUE(sibling->isConnected());
+  EXPECT_FALSE(outside->isConnected());
+  ExpectNamedItemIsExposed();
+}
+
 class TestFindInPageClient : public mojom::blink::FindInPageClient {
  public:
   TestFindInPageClient() = default;
@@ -7747,6 +7960,7 @@ class FakeMainLocalFrameHost : public mojom::blink::LocalMainFrameHost {
       Vector<mojom::blink::DraggableRegionPtr> regions) override {}
   void OnFirstContentfulPaint(base::TimeTicks presentation_time) override {}
   void OnLargestContentfulPaint(base::TimeTicks presentation_time) override {}
+  void UpdateEncoding(const String& encoding_name) override {}
 
  private:
   void BindFrameHostReceiver(mojo::ScopedInterfaceEndpointHandle handle) {
@@ -11069,12 +11283,6 @@ TEST_F(WebFrameTest, SiteForCookiesFromChildWithRemoteMainFrame) {
   frame_test_helpers::LoadFrame(local_frame, base_url_ + "foo.html");
   EXPECT_TRUE(local_frame->GetDocument().SiteForCookies().IsNull());
 
-#if DCHECK_IS_ON()
-  // TODO(crbug.com/1329535): Remove if threaded preload scanner doesn't launch.
-  // This is needed because the preload scanner creates a thread when loading a
-  // page.
-  SetIsBeforeThreadCreatedForTest();
-#endif
   SchemeRegistry::RegisterURLSchemeAsFirstPartyWhenTopLevel("http");
   EXPECT_TRUE(net::SiteForCookies::FromUrl(GURL(not_base_url_))
                   .IsEquivalent(local_frame->GetDocument().SiteForCookies()));
@@ -11770,6 +11978,58 @@ TEST_F(WebFrameTest, RotatedIframeViewportIntersection) {
   EXPECT_TRUE(gfx::Rect(remote_frame->GetFrame()->View()->Size())
                   .Contains(remote_frame_host.GetIntersectionState()
                                 ->main_frame_intersection));
+  remote_frame->Detach();
+}
+
+TEST_F(WebFrameTest, RotatedFittedObjectViewportIntersection) {
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize();
+  WebViewImpl* web_view = web_view_helper.GetWebView();
+  web_view->Resize(gfx::Size(800, 600));
+  InitializeWithHTML(*web_view->MainFrameImpl()->GetFrame(), R"HTML(
+<!DOCTYPE html>
+<style>
+  object {
+    position: absolute;
+    top: 200px;
+    left: 200px;
+    width: 100px;
+    height: 100px;
+    object-fit: contain;
+    transform: rotate(45deg);
+  }
+</style>
+<object type="text/html" data="about:blank"></object>
+  )HTML");
+  LocalFrameView* main_frame_view =
+      web_view->MainFrameImpl()->GetFrame()->View();
+  main_frame_view->UpdateAllLifecyclePhasesForTest();
+  RunPendingTasks();
+  TestViewportIntersection remote_frame_host;
+  WebRemoteFrameImpl* remote_frame = frame_test_helpers::CreateRemote();
+  frame_test_helpers::SwapRemoteFrame(
+      web_view_helper.LocalMainFrame()->FirstChild(), remote_frame,
+      remote_frame_host.BindNewAssociatedRemote());
+  // The child frame reports the natural dimensions of a 16x8 SVG document.
+  remote_frame->GetFrame()->IntrinsicSizingInfoOfChildChanged(
+      mojom::blink::IntrinsicSizingInfo::New(
+          gfx::SizeF(16, 8), gfx::SizeF(16, 8), /*has_width=*/true,
+          /*has_height=*/true, /*is_cleared=*/false));
+  main_frame_view->UpdateAllLifecyclePhasesForTest();
+  RunPendingTasks();
+
+  // The child frame is fitted to 100x50 in the center of the object.
+  gfx::Rect frame_rect(remote_frame->GetFrame()->View()->Size());
+  ASSERT_EQ(gfx::Rect(0, 0, 100, 50), frame_rect);
+  const auto& state = remote_frame_host.GetIntersectionState();
+  ASSERT_FALSE(state->viewport_intersection.IsEmpty());
+  EXPECT_TRUE(frame_rect.Contains(state->viewport_intersection));
+  ASSERT_FALSE(state->main_frame_intersection.IsEmpty());
+  EXPECT_TRUE(frame_rect.Contains(state->main_frame_intersection));
+  gfx::PointF frame_center =
+      state->main_frame_transform.MapPoint(gfx::PointF(50, 25));
+  EXPECT_NEAR(250, frame_center.x(), 1);
+  EXPECT_NEAR(250, frame_center.y(), 1);
   remote_frame->Detach();
 }
 
@@ -15631,6 +15891,54 @@ TEST_F(WebFrameTest, LargeScaleRemoteFrameCompositingScaleFactor) {
             5.0f);
 }
 
+TEST_F(WebFrameTest, FittedObjectRemoteFrameCompositingScaleFactor) {
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize();
+
+  WebViewImpl* web_view = web_view_helper.GetWebView();
+  web_view->Resize(gfx::Size(800, 800));
+  InitializeWithHTML(*web_view->MainFrameImpl()->GetFrame(), R"HTML(
+      <!DOCTYPE html>
+      <style>
+        object {
+          position: absolute;
+          top: 200px;
+          left: 200px;
+          width: 100px;
+          height: 100px;
+          object-fit: contain;
+          transform-origin: top left;
+          transform: perspective(200px) rotateX(45deg);
+        }
+      </style>
+      <object type="text/html" data="about:blank"></object>
+  )HTML");
+  LocalFrameView* main_frame_view =
+      web_view->MainFrameImpl()->GetFrame()->View();
+  main_frame_view->UpdateAllLifecyclePhasesForTest();
+  RunPendingTasks();
+
+  WebRemoteFrameImpl* remote_frame = frame_test_helpers::CreateRemote();
+  frame_test_helpers::SwapRemoteFrame(
+      web_view_helper.LocalMainFrame()->FirstChild(), remote_frame);
+  // The child frame reports the natural dimensions of a 16x8 SVG document.
+  remote_frame->GetFrame()->IntrinsicSizingInfoOfChildChanged(
+      mojom::blink::IntrinsicSizingInfo::New(
+          gfx::SizeF(16, 8), gfx::SizeF(16, 8), /*has_width=*/true,
+          /*has_height=*/true, /*is_cleared=*/false));
+
+  // The compositing scale factor is updated in RunPostLifecycleSteps().
+  main_frame_view->UpdateAllLifecyclePhasesForTest();
+  RunPendingTasks();
+
+  // The child frame is fitted to 100x50 at y=25 in the object. With a
+  // perspective transform, the compositing scale factor depends on the origin
+  // of the child frame.
+  ASSERT_EQ(gfx::Size(100, 50), remote_frame->GetFrame()->View()->Size());
+  EXPECT_NEAR(remote_frame->GetFrame()->View()->GetCompositingScaleFactor(),
+              1.10f, 0.01f);
+}
+
 TEST_F(WebFrameTest, VerticalRLScrollOffset) {
   frame_test_helpers::WebViewHelper web_view_helper;
   web_view_helper.Initialize();
@@ -16044,6 +16352,379 @@ TEST_F(WebFrameTest, SetWantErrorMessageStackTrace) {
   EXPECT_THAT(frame_host.messages()[2].untrusted_stack_trace.Utf8(),
               testing::AllOf(testing::HasSubstr("throwOuter2"),
                              testing::HasSubstr("throwInner2")));
+
+  web_view_helper.Reset();
+}
+
+namespace {
+
+class DetailedConsoleMessageTestPlatform : public TestingPlatformSupport {
+ public:
+  bool ShouldReportDetailedMessageForSource(const WebString& source) override {
+    return source == "http://example.com/detailed.js";
+  }
+};
+
+class ConsoleMessageObserver : public WebLocalFrameObserver {
+ public:
+  struct Message {
+    WebConsoleMessage message;
+    WebString source_name;
+    unsigned source_line;
+    WebString stack_trace;
+  };
+
+  explicit ConsoleMessageObserver(WebLocalFrame* frame)
+      : WebLocalFrameObserver(frame) {}
+
+  void DidAddMessageToConsole(const WebConsoleMessage& message,
+                              const WebString& source_name,
+                              unsigned source_line,
+                              const WebString& stack_trace) override {
+    messages_.push_back({message, source_name, source_line, stack_trace});
+  }
+
+  void OnFrameDetached() override {}
+
+  const std::vector<Message>& messages() const { return messages_; }
+
+ private:
+  std::vector<Message> messages_;
+};
+
+}  // namespace
+
+TEST_F(WebFrameTest, DidAddMessageToConsole) {
+  ScopedTestingPlatformSupport<DetailedConsoleMessageTestPlatform> platform;
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize();
+
+  WebLocalFrameImpl* main_frame = web_view_helper.LocalMainFrame();
+  ConsoleMessageObserver observer(main_frame);
+  frame_test_helpers::LoadHTMLString(
+      main_frame, "<html><body></body></html>",
+      url_test_helpers::ToKURL("http://example.com/"));
+  RunPendingTasks();
+
+  main_frame->ExecuteScript(WebScriptSource(
+      "console.error('regular error');",
+      url_test_helpers::ToKURL("http://example.com/regular.js")));
+  main_frame->ExecuteScript(WebScriptSource(
+      "function outer() { inner(); }\n"
+      "function inner() { console.error('detailed error'); }\n"
+      "outer();",
+      url_test_helpers::ToKURL("http://example.com/detailed.js")));
+  RunPendingTasks();
+
+  ASSERT_EQ(2u, observer.messages().size());
+  EXPECT_EQ("regular error", observer.messages()[0].message.text.Utf8());
+  EXPECT_EQ(mojom::ConsoleMessageLevel::kError,
+            observer.messages()[0].message.level);
+  EXPECT_EQ("http://example.com/regular.js",
+            observer.messages()[0].source_name.Utf8());
+  EXPECT_EQ(1u, observer.messages()[0].source_line);
+  EXPECT_TRUE(observer.messages()[0].stack_trace.IsEmpty());
+
+  EXPECT_EQ("detailed error", observer.messages()[1].message.text.Utf8());
+  EXPECT_EQ(mojom::ConsoleMessageLevel::kError,
+            observer.messages()[1].message.level);
+  EXPECT_EQ("http://example.com/detailed.js",
+            observer.messages()[1].source_name.Utf8());
+  EXPECT_EQ(2u, observer.messages()[1].source_line);
+  EXPECT_THAT(
+      observer.messages()[1].stack_trace.Utf8(),
+      testing::AllOf(testing::HasSubstr("outer"), testing::HasSubstr("inner")));
+
+  web_view_helper.Reset();
+}
+
+namespace {
+
+class ReentrantSubmitObserver : public WebLocalFrameObserver {
+ public:
+  explicit ReentrantSubmitObserver(WebLocalFrame* frame)
+      : WebLocalFrameObserver(frame) {}
+
+  void WillSendSubmitEvent(const WebFormElement&) override {
+    ++submit_count_;
+    GetWebLocalFrame()->AddMessageToConsole(WebConsoleMessage(
+        mojom::ConsoleMessageLevel::kWarning, "reentrant message"));
+  }
+
+  void DidAddMessageToConsole(const WebConsoleMessage& message,
+                              const WebString& source_name,
+                              unsigned source_line,
+                              const WebString& stack_trace) override {
+    messages_.push_back(message.text);
+  }
+
+  void OnFrameDetached() override {}
+
+  int submit_count() const { return submit_count_; }
+  const Vector<String>& messages() const { return messages_; }
+
+ private:
+  int submit_count_ = 0;
+  Vector<String> messages_;
+};
+
+}  // namespace
+
+// Regression test for crbug.com/589719846: reentrant notifications on the
+// WebLocalFrameObserver list (e.g. a console message logged during
+// WillSendSubmitEvent) must be allowed.
+TEST_F(WebFrameTest, ReentrantWebLocalFrameObserverNotification) {
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize();
+
+  WebLocalFrameImpl* main_frame = web_view_helper.LocalMainFrame();
+  frame_test_helpers::LoadHTMLString(
+      main_frame,
+      "<html><body><form onsubmit='return false;'>"
+      "<button id='btn' type='submit'>Submit</button>"
+      "</form></body></html>",
+      url_test_helpers::ToKURL("http://example.com/"));
+  RunPendingTasks();
+
+  ReentrantSubmitObserver observer(main_frame);
+  ConsoleMessageObserver second_observer(main_frame);
+
+  main_frame->ExecuteScript(
+      WebScriptSource("document.getElementById('btn').click();"));
+  RunPendingTasks();
+
+  EXPECT_EQ(1, observer.submit_count());
+  EXPECT_THAT(observer.messages(), testing::ElementsAre("reentrant message"));
+  ASSERT_EQ(1u, second_observer.messages().size());
+  EXPECT_EQ("reentrant message",
+            second_observer.messages()[0].message.text.Utf8());
+
+  web_view_helper.Reset();
+}
+
+namespace {
+
+class TestWebLocalFrameMetricsObserver : public WebLocalFrameMetricsObserver {
+ public:
+  explicit TestWebLocalFrameMetricsObserver(WebLocalFrame* frame)
+      : WebLocalFrameMetricsObserver(frame) {}
+
+  void OnMainFrameRectangleChanged(const gfx::Rect& main_frame_rect) override {
+    last_main_frame_rect_ = main_frame_rect;
+    ++main_frame_rect_count_;
+  }
+
+  void OnMainFrameViewportRectangleChanged(
+      const gfx::Rect& main_frame_viewport_rect) override {
+    last_main_frame_viewport_rect_ = main_frame_viewport_rect;
+    ++main_frame_viewport_rect_count_;
+  }
+
+  void DidLoadResourceFromMemoryCache(const WebURLRequest& request,
+                                      const WebURLResponse& response) override {
+    last_memory_cache_url_ = request.Url().GetString().Utf8();
+    ++memory_cache_count_;
+  }
+
+  const gfx::Rect& last_main_frame_rect() const {
+    return last_main_frame_rect_;
+  }
+  int main_frame_rect_count() const { return main_frame_rect_count_; }
+
+  const gfx::Rect& last_main_frame_viewport_rect() const {
+    return last_main_frame_viewport_rect_;
+  }
+  int main_frame_viewport_rect_count() const {
+    return main_frame_viewport_rect_count_;
+  }
+
+  const std::string& last_memory_cache_url() const {
+    return last_memory_cache_url_;
+  }
+  int memory_cache_count() const { return memory_cache_count_; }
+
+ private:
+  gfx::Rect last_main_frame_rect_{-1, -1, -1, -1};
+  int main_frame_rect_count_ = 0;
+  gfx::Rect last_main_frame_viewport_rect_{-1, -1, -1, -1};
+  int main_frame_viewport_rect_count_ = 0;
+  std::string last_memory_cache_url_;
+  int memory_cache_count_ = 0;
+};
+
+}  // namespace
+
+TEST_F(WebFrameTest, MainFrameRectRecorded) {
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize();
+
+  WebLocalFrameImpl* main_frame = web_view_helper.LocalMainFrame();
+  TestWebLocalFrameMetricsObserver observer(main_frame);
+  gfx::Rect main_frame_rect(0, 0, 200, 140);
+  main_frame->OnMainFrameRectangleChanged(main_frame_rect);
+  EXPECT_EQ(observer.last_main_frame_rect(), main_frame_rect);
+  EXPECT_EQ(observer.main_frame_rect_count(), 1);
+
+  // Calling again with the same rect should be deduplicated.
+  main_frame->OnMainFrameRectangleChanged(main_frame_rect);
+  EXPECT_EQ(observer.main_frame_rect_count(), 1);
+
+  // After a navigation, the notification of `main_frame_rect` should be
+  // propagated again for the new document.
+  frame_test_helpers::LoadHTMLString(
+      main_frame, "<html><body></body></html>",
+      url_test_helpers::ToKURL("http://example.com/"));
+  TestWebLocalFrameMetricsObserver observer2(main_frame);
+  main_frame->OnMainFrameRectangleChanged(main_frame_rect);
+  EXPECT_EQ(observer2.last_main_frame_rect(), main_frame_rect);
+  EXPECT_EQ(observer2.main_frame_rect_count(), 1);
+
+  web_view_helper.Reset();
+}
+
+TEST_F(WebFrameTest, MainFrameViewportRectRecorded) {
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize();
+
+  WebLocalFrameImpl* main_frame = web_view_helper.LocalMainFrame();
+  TestWebLocalFrameMetricsObserver observer(main_frame);
+  gfx::Rect main_frame_viewport_rect(0, 0, 200, 140);
+  main_frame->OnMainFrameViewportRectangleChanged(main_frame_viewport_rect);
+  EXPECT_EQ(observer.last_main_frame_viewport_rect(), main_frame_viewport_rect);
+  EXPECT_EQ(observer.main_frame_viewport_rect_count(), 1);
+
+  // Calling again with the same rect should be deduplicated.
+  main_frame->OnMainFrameViewportRectangleChanged(main_frame_viewport_rect);
+  EXPECT_EQ(observer.main_frame_viewport_rect_count(), 1);
+
+  // After a navigation, the notification of `main_frame_viewport_rect` should
+  // be propagated again for the new document.
+  frame_test_helpers::LoadHTMLString(
+      main_frame, "<html><body></body></html>",
+      url_test_helpers::ToKURL("http://example.com/"));
+  TestWebLocalFrameMetricsObserver observer2(main_frame);
+  main_frame->OnMainFrameViewportRectangleChanged(main_frame_viewport_rect);
+  EXPECT_EQ(observer2.last_main_frame_viewport_rect(),
+            main_frame_viewport_rect);
+  EXPECT_EQ(observer2.main_frame_viewport_rect_count(), 1);
+
+  web_view_helper.Reset();
+}
+
+TEST_F(WebFrameTest, DidLoadResourceFromMemoryCache) {
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize();
+
+  WebLocalFrameImpl* main_frame = web_view_helper.LocalMainFrame();
+  TestWebLocalFrameMetricsObserver observer(main_frame);
+  const KURL sub_url = url_test_helpers::ToKURL("http://example.com/sub.js");
+  main_frame->DidLoadResourceFromMemoryCache(ResourceRequest(sub_url),
+                                             ResourceResponse(sub_url));
+  EXPECT_EQ(observer.memory_cache_count(), 1);
+  EXPECT_EQ(observer.last_memory_cache_url(), "http://example.com/sub.js");
+
+  web_view_helper.Reset();
+}
+
+namespace {
+
+class StopObserver : public WebLocalFrameObserver {
+ public:
+  explicit StopObserver(WebLocalFrame* frame) : WebLocalFrameObserver(frame) {}
+
+  void OnStop() override { ++stop_count_; }
+  void OnFrameDetached() override {}
+
+  int stop_count() const { return stop_count_; }
+
+ private:
+  int stop_count_ = 0;
+};
+
+}  // namespace
+
+TEST_F(WebFrameTest, OnStop) {
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize();
+
+  WebLocalFrameImpl* main_frame = web_view_helper.LocalMainFrame();
+  StopObserver observer(main_frame);
+  frame_test_helpers::LoadHTMLString(
+      main_frame, "<html><body></body></html>",
+      url_test_helpers::ToKURL("http://example.com/"));
+  RunPendingTasks();
+
+  EXPECT_EQ(0, observer.stop_count());
+
+  static_cast<mojom::blink::LocalFrame*>(
+      main_frame->GetFrame()->mojo_handler_.Get())
+      ->StopLoading();
+  EXPECT_EQ(1, observer.stop_count());
+
+  web_view_helper.Reset();
+}
+
+namespace {
+
+class MockPrintObserver : public WebLocalFrameObserver {
+ public:
+  explicit MockPrintObserver(WebLocalFrame* frame)
+      : WebLocalFrameObserver(frame) {}
+
+  MOCK_METHOD(void, ScriptedPrint, (bool user_initiated), (override));
+  MOCK_METHOD(void, DidFinishLoadForPrinting, (), (override));
+
+  void OnFrameDetached() override {}
+};
+
+}  // namespace
+
+TEST_F(WebFrameTest, ScriptedPrint) {
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize();
+
+  WebLocalFrameImpl* main_frame = web_view_helper.LocalMainFrame();
+  testing::StrictMock<MockPrintObserver> observer(main_frame);
+  frame_test_helpers::LoadHTMLString(
+      main_frame, "<html><body></body></html>",
+      url_test_helpers::ToKURL("http://example.com/"));
+  RunPendingTasks();
+
+  EXPECT_CALL(observer, ScriptedPrint(false));
+  main_frame->ExecuteScript(WebScriptSource("window.print();"));
+  Mock::VerifyAndClearExpectations(&observer);
+
+  EXPECT_CALL(observer, ScriptedPrint(true));
+  WebFrameWidget* widget = main_frame->FrameWidgetImpl();
+  widget->SetHandlingInputEvent(true);
+  main_frame->ExecuteScript(WebScriptSource("window.print();"));
+  widget->SetHandlingInputEvent(false);
+  Mock::VerifyAndClearExpectations(&observer);
+
+  web_view_helper.Reset();
+}
+
+TEST_F(WebFrameTest, DidFinishLoadForPrinting) {
+  RegisterMockedHttpURLLoad("white-1x1.png");
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize();
+
+  WebLocalFrameImpl* main_frame = web_view_helper.LocalMainFrame();
+  testing::StrictMock<MockPrintObserver> observer(main_frame);
+  frame_test_helpers::LoadHTMLString(
+      main_frame,
+      "<html><head><style>"
+      "@media print { body { background-image: url('white-1x1.png'); } }"
+      "</style></head><body></body></html>",
+      url_test_helpers::ToKURL(base_url_));
+  RunPendingTasks();
+
+  EXPECT_TRUE(main_frame->WillPrintSoon());
+
+  EXPECT_CALL(observer, DidFinishLoadForPrinting());
+  url_test_helpers::ServeAsynchronousRequests();
+  RunPendingTasks();
+  Mock::VerifyAndClearExpectations(&observer);
 
   web_view_helper.Reset();
 }

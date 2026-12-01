@@ -5,6 +5,7 @@
 #include "components/autofill/core/browser/integrators/one_time_tokens/otp_manager_legacy_impl.h"
 
 #include "base/test/gmock_callback_support.h"
+#include "base/test/gmock_move_support.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_command_line.h"
 #include "base/test/task_environment.h"
@@ -12,6 +13,7 @@
 #include "base/time/time.h"
 #include "components/autofill/core/browser/autofill_field.h"
 #include "components/autofill/core/browser/form_structure_test_api.h"
+#include "components/autofill/core/browser/foundations/autofill_driver_test_api.h"
 #include "components/autofill/core/browser/foundations/autofill_manager_test_api.h"
 #include "components/autofill/core/browser/foundations/test_autofill_client.h"
 #include "components/autofill/core/browser/foundations/test_autofill_driver.h"
@@ -40,6 +42,8 @@ namespace autofill {
 
 namespace {
 
+using enum OneTimeTokensPhishGuardVerdict;
+
 constexpr char kDefaultOtpValue[] = "123456";
 
 constexpr char kPhishGuardCheckPerformedHistogram[] =
@@ -53,7 +57,7 @@ class MockOtpPhishGuardDelegate : public OtpPhishGuardDelegate {
  public:
   MOCK_METHOD(void,
               StartOtpPhishGuardCheck,
-              (LocalFrameToken, base::OnceCallback<void(bool is_phishing)>),
+              (LocalFrameToken, VerdictCallback),
               (override));
 };
 
@@ -75,28 +79,28 @@ class OtpManagerLegacyImplTest
         std::make_unique<MockOtpPhishGuardDelegate>();
     autofill_client().set_otp_phish_guard_delegate(
         std::move(otp_phish_guard_delegate));
-    CreateAutofillDriver();
+    CreateAndActivateAutofillDriver();
     test_field_.set_origin(url::Origin::Create(GURL("https://example.test")));
   }
 
-  const FormStructure* AddForm(const FormDescription& form_description) {
+  const FormStructure* AddForm(const FormDescription& form_description,
+                               size_t driver_index = 0) {
+    TestBrowserAutofillManager& manager = autofill_manager(driver_index);
     FormData form = test::GetFormData(form_description);
     FormGlobalId form_id = form.global_id();
     auto form_structure = std::make_unique<FormStructure>(form);
     test_api(*form_structure).SetFieldTypes(GetServerTypes(form_description));
     test_api(*form_structure).AssignSections();
-    test_api(autofill_manager())
-        .AddSeenFormStructure(std::move(form_structure));
-    test_api(autofill_manager()).OnFormsParsed({form});
+    test_api(manager).AddSeenFormStructure(std::move(form_structure));
+    test_api(manager).OnFormsParsed({form});
 
     // This would typically happen during parsing but is skipped if a form is
     // injected via the test API.
-    autofill_manager().NotifyObservers(
+    manager.NotifyObservers(
         &TestBrowserAutofillManager::Observer::OnFieldTypesDetermined, form_id,
         TestBrowserAutofillManager::Observer::FieldTypeSource::kAutofillAiModel,
         /*small_forms_were_parsed=*/false);
-    const FormStructure* cached_form =
-        autofill_manager().FindCachedFormById(form_id);
+    const FormStructure* cached_form = manager.FindCachedFormById(form_id);
     if (cached_form && !cached_form->fields().empty()) {
       test_field_ = *cached_form->field(0);
     }
@@ -106,21 +110,22 @@ class OtpManagerLegacyImplTest
   const FormStructure* AddFormWithOtpField(
       std::optional<url::Origin> field_origin = std::nullopt,
       std::optional<url::Origin> main_frame_origin = std::nullopt,
-      bool is_focusable = true) {
+      bool is_focusable = true,
+      size_t driver_index = 0) {
     FormDescription form_description = {
         .fields =
             {
                 {.server_type = ONE_TIME_CODE,
-                 .host_frame = autofill_driver().GetFrameToken(),
+                 .host_frame = autofill_driver(driver_index).GetFrameToken(),
                  .is_focusable = is_focusable,
                  .label = u"OTP",
                  .name = u"otp",
                  .origin = field_origin},
             },
-        .host_frame = autofill_driver().GetFrameToken(),
+        .host_frame = autofill_driver(driver_index).GetFrameToken(),
         .main_frame_origin = main_frame_origin,
     };
-    return AddForm(form_description);
+    return AddForm(form_description, driver_index);
   }
 
   const FormStructure* AddFormWithFirstNameField() {
@@ -174,7 +179,7 @@ TEST_F(OtpManagerLegacyImplTest, GetOtpSuggestions_TriggersFirstRetrieval) {
   one_time_tokens::OneTimeToken otp(one_time_tokens::OneTimeTokenType::kSmsOtp,
                                     kDefaultOtpValue, base::TimeTicks::Now());
   EXPECT_CALL(otp_phish_guard_delegate(), StartOtpPhishGuardCheck)
-      .WillOnce(RunOnceCallback<1>(false));
+      .WillOnce(RunOnceCallback<1>(kNotPhishing));
 
   // Observing an OTP field is supposed to trigger an SMS OTP request.
   const FormStructure* form = AddFormWithOtpField();
@@ -198,7 +203,7 @@ TEST_F(OtpManagerLegacyImplTest,
   one_time_tokens::OneTimeToken otp(one_time_tokens::OneTimeTokenType::kSmsOtp,
                                     kDefaultOtpValue, base::TimeTicks::Now());
   EXPECT_CALL(otp_phish_guard_delegate(), StartOtpPhishGuardCheck)
-      .WillOnce(RunOnceCallback<1>(false));
+      .WillOnce(RunOnceCallback<1>(kNotPhishing));
 
   // Observing an OTP field is supposed to trigger an SMS OTP request.
   const FormStructure* form = AddFormWithOtpField();
@@ -228,8 +233,8 @@ TEST_F(OtpManagerLegacyImplTest, GetOtpSuggestions_FetchesSmsOnlyOnce) {
   one_time_tokens::OneTimeToken otp(one_time_tokens::OneTimeTokenType::kSmsOtp,
                                     kDefaultOtpValue, base::TimeTicks::Now());
   EXPECT_CALL(otp_phish_guard_delegate(), StartOtpPhishGuardCheck)
-      .WillOnce(RunOnceCallback<1>(false))
-      .WillOnce(RunOnceCallback<1>(false));
+      .WillOnce(RunOnceCallback<1>(kNotPhishing))
+      .WillOnce(RunOnceCallback<1>(kNotPhishing));
 
   // Observing an OTP field is supposed to trigger an SMS OTP request.
   const FormStructure* form1 = AddFormWithOtpField();
@@ -266,7 +271,7 @@ TEST_F(OtpManagerLegacyImplTest,
   one_time_tokens::OneTimeToken otp(one_time_tokens::OneTimeTokenType::kSmsOtp,
                                     kDefaultOtpValue, base::TimeTicks::Now());
   EXPECT_CALL(otp_phish_guard_delegate(), StartOtpPhishGuardCheck)
-      .WillOnce(RunOnceCallback<1>(false));
+      .WillOnce(RunOnceCallback<1>(kNotPhishing));
 
   // Observing an OTP field is supposed to trigger an SMS OTP request.
   const FormStructure* form = AddFormWithOtpField();
@@ -307,7 +312,7 @@ TEST_F(OtpManagerLegacyImplTest, GetOtpSuggestions_EmptyOtpIsNotStored) {
                                     "", base::TimeTicks::Now());
 
   EXPECT_CALL(otp_phish_guard_delegate(), StartOtpPhishGuardCheck)
-      .WillOnce(RunOnceCallback<1>(false));
+      .WillOnce(RunOnceCallback<1>(kNotPhishing));
 
   // Observing an OTP field is supposed to trigger an SMS OTP request.
   const FormStructure* form = AddFormWithOtpField();
@@ -328,7 +333,7 @@ TEST_F(OtpManagerLegacyImplTest, GetOtpSuggestions_FiltersExpiredOtps) {
                                     kDefaultOtpValue,
                                     task_environment_.NowTicks());
   EXPECT_CALL(otp_phish_guard_delegate(), StartOtpPhishGuardCheck)
-      .WillOnce(RunOnceCallback<1>(false));
+      .WillOnce(RunOnceCallback<1>(kNotPhishing));
 
   // Observing an OTP field is supposed to trigger an SMS OTP request.
   const FormStructure* form = AddFormWithOtpField();
@@ -368,13 +373,10 @@ TEST_F(OtpManagerLegacyImplTest, GetOtpSuggestions_SafetyCheckReturnsFalse) {
   ASSERT_TRUE(form);
   sms_otp_service_.SimulateOtpArrived(otp);
 
-  base::OnceCallback<void(bool is_phishing)> phish_guard_callback;
-  EXPECT_CALL(otp_phish_guard_delegate(), StartOtpPhishGuardCheck)
-      .WillOnce([&](LocalFrameToken frame_to_fill,
-                    base::OnceCallback<void(bool is_phishing)> callback) {
-        EXPECT_EQ(frame_to_fill, test_field_.host_frame());
-        phish_guard_callback = std::move(callback);
-      });
+  OtpPhishGuardDelegate::VerdictCallback phish_guard_callback;
+  EXPECT_CALL(otp_phish_guard_delegate(),
+              StartOtpPhishGuardCheck(test_field_.host_frame(), _))
+      .WillOnce(MoveArg<1>(&phish_guard_callback));
 
   base::test::TestFuture<std::vector<one_time_tokens::OneTimeToken>> future;
   otp_manager.GetOtpSuggestions(*form, test_field_, future.GetCallback());
@@ -384,7 +386,7 @@ TEST_F(OtpManagerLegacyImplTest, GetOtpSuggestions_SafetyCheckReturnsFalse) {
 
   // Simulate a 50ms latency in the phishing check.
   task_environment_.AdvanceClock(base::Milliseconds(50));
-  std::move(phish_guard_callback).Run(true);  // Unsafe (phishing detected)
+  std::move(phish_guard_callback).Run(kPhishing);
 
   EXPECT_TRUE(future.Get().empty());
 
@@ -408,13 +410,10 @@ TEST_F(OtpManagerLegacyImplTest, GetOtpSuggestions_SafetyCheckReturnsTrue) {
   ASSERT_TRUE(form);
   sms_otp_service_.SimulateOtpArrived(otp);
 
-  base::OnceCallback<void(bool is_phishing)> phish_guard_callback;
-  EXPECT_CALL(otp_phish_guard_delegate(), StartOtpPhishGuardCheck)
-      .WillOnce([&](LocalFrameToken frame_to_fill,
-                    base::OnceCallback<void(bool is_phishing)> callback) {
-        EXPECT_EQ(frame_to_fill, test_field_.host_frame());
-        phish_guard_callback = std::move(callback);
-      });
+  OtpPhishGuardDelegate::VerdictCallback phish_guard_callback;
+  EXPECT_CALL(otp_phish_guard_delegate(),
+              StartOtpPhishGuardCheck(test_field_.host_frame(), _))
+      .WillOnce(MoveArg<1>(&phish_guard_callback));
 
   base::test::TestFuture<std::vector<one_time_tokens::OneTimeToken>> future;
   otp_manager.GetOtpSuggestions(*form, test_field_, future.GetCallback());
@@ -424,7 +423,7 @@ TEST_F(OtpManagerLegacyImplTest, GetOtpSuggestions_SafetyCheckReturnsTrue) {
 
   // Simulate a 50ms latency in the phishing check.
   task_environment_.AdvanceClock(base::Milliseconds(50));
-  std::move(phish_guard_callback).Run(false);  // Safe (no phishing)
+  std::move(phish_guard_callback).Run(kNotPhishing);
 
   ASSERT_EQ(future.Get().size(), 1u);
   EXPECT_EQ(future.Get()[0].value(), otp.value());
@@ -477,12 +476,9 @@ TEST_F(OtpManagerLegacyImplTest,
   ASSERT_TRUE(form);
   sms_otp_service_.SimulateOtpArrived(otp);
 
-  EXPECT_CALL(otp_phish_guard_delegate(), StartOtpPhishGuardCheck)
-      .WillOnce([&](LocalFrameToken frame_to_fill,
-                    base::OnceCallback<void(bool is_phishing)> callback) {
-        EXPECT_EQ(frame_to_fill, subframe_token);
-        std::move(callback).Run(false);
-      });
+  EXPECT_CALL(otp_phish_guard_delegate(),
+              StartOtpPhishGuardCheck(subframe_token, _))
+      .WillOnce(RunOnceCallback<1>(kNotPhishing));
 
   base::test::TestFuture<std::vector<one_time_tokens::OneTimeToken>> future;
   otp_manager.GetOtpSuggestions(*form, *form->field(0), future.GetCallback());
@@ -526,12 +522,9 @@ TEST_F(OtpManagerLegacyImplTest, OnOtpAvailable_LoggedEvenIfPhishGuardBlocks) {
   one_time_tokens::OneTimeToken otp(one_time_tokens::OneTimeTokenType::kSmsOtp,
                                     kDefaultOtpValue, base::TimeTicks::Now());
 
-  base::OnceCallback<void(bool is_phishing)> phish_guard_callback;
+  OtpPhishGuardDelegate::VerdictCallback phish_guard_callback;
   EXPECT_CALL(otp_phish_guard_delegate(), StartOtpPhishGuardCheck)
-      .WillOnce([&](LocalFrameToken,
-                    base::OnceCallback<void(bool is_phishing)> callback) {
-        phish_guard_callback = std::move(callback);
-      });
+      .WillOnce(MoveArg<1>(&phish_guard_callback));
 
   // Observing an OTP field triggers retrieval.
   const FormStructure* form = AddFormWithOtpField();
@@ -542,7 +535,7 @@ TEST_F(OtpManagerLegacyImplTest, OnOtpAvailable_LoggedEvenIfPhishGuardBlocks) {
   otp_manager.GetOtpSuggestions(*form, test_field_, future.GetCallback());
 
   // Simulate unsafe site (phishing detection).
-  std::move(phish_guard_callback).Run(true);
+  std::move(phish_guard_callback).Run(kPhishing);
 
   // Suggestions should be empty because delivery is blocked.
   EXPECT_TRUE(future.Get().empty());
@@ -696,13 +689,31 @@ TEST_F(OtpManagerLegacyImplTest, GetOtpSuggestionsCrossOriginFormReturnsEmpty) {
 // no SMS OTP subscription is started even if field and main frame origins
 // match.
 TEST_F(OtpManagerLegacyImplTest, EmbeddedFrameTreeNoQueryIssued) {
-  autofill_driver().SetIsEmbedded(true);
+  // An embedded frame tree exists alongside the primary main frame.
+  CreateAndActivateAutofillDriver({.is_embedded = true});
 
-  OtpManagerLegacyImpl otp_manager(autofill_manager(), &sms_otp_service_);
+  OtpManagerLegacyImpl otp_manager(autofill_manager(1), &sms_otp_service_);
 
   AddFormWithOtpField(
       /*field_origin=*/url::Origin::Create(GURL("https://example.test")),
-      /*main_frame_origin=*/url::Origin::Create(GURL("https://example.test")));
+      /*main_frame_origin=*/url::Origin::Create(GURL("https://example.test")),
+      /*is_focusable=*/true, /*driver_index=*/1);
+  EXPECT_EQ(sms_otp_service_.num_subscribers(), 0u);
+}
+
+// Tests that activating an embedded frame tree driver (e.g. fenced frame) with
+// a cached OTP form does not start an SMS OTP subscription.
+TEST_F(OtpManagerLegacyImplTest, EmbeddedFrameTreeActivationNoQueryIssued) {
+  CreateAutofillDriver({.is_embedded = true});
+  OtpManagerLegacyImpl otp_manager(autofill_manager(1), &sms_otp_service_);
+
+  AddFormWithOtpField(
+      /*field_origin=*/url::Origin::Create(GURL("https://example.test")),
+      /*main_frame_origin=*/url::Origin::Create(GURL("https://example.test")),
+      /*is_focusable=*/true, /*driver_index=*/1);
+  ASSERT_EQ(sms_otp_service_.num_subscribers(), 0u);
+
+  ActivateAutofillDriver(autofill_driver(1));
   EXPECT_EQ(sms_otp_service_.num_subscribers(), 0u);
 }
 
@@ -710,7 +721,34 @@ TEST_F(OtpManagerLegacyImplTest, EmbeddedFrameTreeNoQueryIssued) {
 // driver is for an embedded frame tree (e.g. fenced frame).
 TEST_F(OtpManagerLegacyImplTest,
        EmbeddedFrameTreeGetOtpSuggestionsReturnsEmpty) {
-  autofill_driver().SetIsEmbedded(true);
+  // An embedded frame tree exists alongside the primary main frame.
+  CreateAndActivateAutofillDriver({.is_embedded = true});
+
+  OtpManagerLegacyImpl otp_manager(autofill_manager(1), &sms_otp_service_);
+
+  EXPECT_CALL(otp_phish_guard_delegate(), StartOtpPhishGuardCheck).Times(0);
+
+  const FormStructure* form = AddFormWithOtpField(
+      /*field_origin=*/url::Origin::Create(GURL("https://example.test")),
+      /*main_frame_origin=*/url::Origin::Create(GURL("https://example.test")),
+      /*is_focusable=*/true, /*driver_index=*/1);
+  ASSERT_TRUE(form);
+
+  base::test::TestFuture<std::vector<one_time_tokens::OneTimeToken>> future;
+  otp_manager.GetOtpSuggestions(*form, *form->field(0), future.GetCallback());
+
+  EXPECT_TRUE(future.IsReady());
+  EXPECT_TRUE(future.Get().empty());
+  EXPECT_EQ(sms_otp_service_.num_subscribers(), 0u);
+}
+
+// Tests that `OnFieldTypesDetermined` and `GetOtpSuggestions` do not subscribe
+// to or return OTPs while the driver is inactive (e.g. in BFCache), and resume
+// normal retrieval once reactivated.
+TEST_F(OtpManagerLegacyImplTest,
+       InactiveFrame_SuppressesFetchingAndSuggestions) {
+  autofill_client().GetAutofillDriverFactory().RequirePrimaryMainFrame(false);
+  DeactivateAutofillDriver(autofill_driver());
 
   OtpManagerLegacyImpl otp_manager(autofill_manager(), &sms_otp_service_);
 
@@ -720,13 +758,33 @@ TEST_F(OtpManagerLegacyImplTest,
       /*field_origin=*/url::Origin::Create(GURL("https://example.test")),
       /*main_frame_origin=*/url::Origin::Create(GURL("https://example.test")));
   ASSERT_TRUE(form);
-
-  base::test::TestFuture<std::vector<one_time_tokens::OneTimeToken>> future;
-  otp_manager.GetOtpSuggestions(*form, *form->field(0), future.GetCallback());
-
-  EXPECT_TRUE(future.IsReady());
-  EXPECT_TRUE(future.Get().empty());
   EXPECT_EQ(sms_otp_service_.num_subscribers(), 0u);
+
+  base::test::TestFuture<std::vector<one_time_tokens::OneTimeToken>>
+      inactive_future;
+  otp_manager.GetOtpSuggestions(*form, *form->field(0),
+                                inactive_future.GetCallback());
+  EXPECT_TRUE(inactive_future.IsReady());
+  EXPECT_TRUE(inactive_future.Get().empty());
+  EXPECT_EQ(sms_otp_service_.num_subscribers(), 0u);
+
+  // Once the frame is active again, proactive subscription is restored and
+  // requesting suggestions fetches and returns OTPs as expected.
+  testing::Mock::VerifyAndClearExpectations(&otp_phish_guard_delegate());
+  ActivateAutofillDriver(autofill_driver());
+  EXPECT_EQ(sms_otp_service_.num_subscribers(), 1u);
+  one_time_tokens::OneTimeToken otp(one_time_tokens::OneTimeTokenType::kSmsOtp,
+                                    kDefaultOtpValue, base::TimeTicks::Now());
+  sms_otp_service_.SimulateOtpArrived(otp);
+  EXPECT_CALL(otp_phish_guard_delegate(), StartOtpPhishGuardCheck)
+      .WillOnce(RunOnceCallback<1>(kNotPhishing));
+
+  base::test::TestFuture<std::vector<one_time_tokens::OneTimeToken>>
+      active_future;
+  otp_manager.GetOtpSuggestions(*form, *form->field(0),
+                                active_future.GetCallback());
+  ASSERT_EQ(active_future.Get().size(), 1u);
+  EXPECT_EQ(active_future.Get()[0].value(), kDefaultOtpValue);
 }
 
 // Tests that `GetOtpSuggestions` returns OTP suggestions when the form is on a
@@ -738,7 +796,7 @@ TEST_F(OtpManagerLegacyImplTest,
   one_time_tokens::OneTimeToken otp(one_time_tokens::OneTimeTokenType::kSmsOtp,
                                     kDefaultOtpValue, base::TimeTicks::Now());
   EXPECT_CALL(otp_phish_guard_delegate(), StartOtpPhishGuardCheck)
-      .WillOnce(RunOnceCallback<1>(false));
+      .WillOnce(RunOnceCallback<1>(kNotPhishing));
 
   const FormStructure* form = AddFormWithOtpField(
       /*field_origin=*/url::Origin::Create(GURL("https://sub.example.test")),
@@ -815,7 +873,7 @@ TEST_F(OtpManagerLegacyImplTest,
 
   // Triggering on the text OTP field returns the OTP suggestion.
   EXPECT_CALL(otp_phish_guard_delegate(), StartOtpPhishGuardCheck)
-      .WillOnce(RunOnceCallback<1>(false));
+      .WillOnce(RunOnceCallback<1>(kNotPhishing));
   base::test::TestFuture<std::vector<one_time_tokens::OneTimeToken>>
       text_future;
   otp_manager.GetOtpSuggestions(*form, *form->field(1),
@@ -1043,7 +1101,7 @@ TEST_F(OtpManagerLegacyImplDeliveryTest,
 
   EXPECT_CALL(otp_phish_guard_delegate(),
               StartOtpPhishGuardCheck(autofill_driver().GetFrameToken(), _))
-      .WillOnce(RunOnceCallback<1>(/*is_phishing=*/false));
+      .WillOnce(RunOnceCallback<1>(kNotPhishing));
 
   one_time_tokens::OneTimeToken token(
       one_time_tokens::OneTimeTokenType::kSmsOtp, kDefaultOtpValue,
@@ -1069,7 +1127,7 @@ TEST_F(OtpManagerLegacyImplDeliveryTest,
 
   EXPECT_CALL(otp_phish_guard_delegate(),
               StartOtpPhishGuardCheck(autofill_driver().GetFrameToken(), _))
-      .WillOnce(RunOnceCallback<1>(/*is_phishing=*/true));
+      .WillOnce(RunOnceCallback<1>(kPhishing));
 
   one_time_tokens::OneTimeToken token(
       one_time_tokens::OneTimeTokenType::kSmsOtp, kDefaultOtpValue,
@@ -1081,6 +1139,26 @@ TEST_F(OtpManagerLegacyImplDeliveryTest,
   histogram_tester_.ExpectUniqueSample(
       kPhishGuardVerdictHistogram, OneTimeTokensPhishGuardVerdict::kPhishing,
       1);
+}
+
+// Tests that SMS OTP suggestion delivery is suppressed when the PhishGuard
+// check fails.
+TEST_F(OtpManagerLegacyImplDeliveryTest,
+       MaybeShowOtpSuggestionsForSms_SuppressedWhenCheckFailed) {
+  base::test::TestFuture<std::vector<one_time_tokens::OneTimeToken>> future;
+  RequestOtpSuggestions(future);
+
+  EXPECT_CALL(otp_phish_guard_delegate(),
+              StartOtpPhishGuardCheck(autofill_driver().GetFrameToken(), _))
+      .WillOnce(RunOnceCallback<1>(kCheckFailed));
+
+  one_time_tokens::OneTimeToken token(
+      one_time_tokens::OneTimeTokenType::kSmsOtp, kDefaultOtpValue,
+      base::TimeTicks::Now());
+  test_api(otp_manager()).OnOneTimeTokenReceived(std::move(token));
+
+  EXPECT_TRUE(future.IsReady());
+  EXPECT_TRUE(future.Get().empty());
 }
 
 // Tests that Gmail OTP tokens received via `OnOneTimeTokenReceived` (e.g.
@@ -1109,19 +1187,13 @@ TEST_F(OtpManagerLegacyImplDeliveryTest,
 // multiple checks overlap.
 TEST_F(OtpManagerLegacyImplDeliveryTest,
        PhishGuardLatency_PerRequestMeasurement) {
-  base::OnceCallback<void(bool is_phishing)> phish_guard_callback_1;
-  base::OnceCallback<void(bool is_phishing)> phish_guard_callback_2;
+  OtpPhishGuardDelegate::VerdictCallback phish_guard_callback_1;
+  OtpPhishGuardDelegate::VerdictCallback phish_guard_callback_2;
 
   EXPECT_CALL(otp_phish_guard_delegate(),
               StartOtpPhishGuardCheck(autofill_driver().GetFrameToken(), _))
-      .WillOnce([&](LocalFrameToken frame,
-                    base::OnceCallback<void(bool is_phishing)> callback) {
-        phish_guard_callback_1 = std::move(callback);
-      })
-      .WillOnce([&](LocalFrameToken frame,
-                    base::OnceCallback<void(bool is_phishing)> callback) {
-        phish_guard_callback_2 = std::move(callback);
-      });
+      .WillOnce(MoveArg<1>(&phish_guard_callback_1))
+      .WillOnce(MoveArg<1>(&phish_guard_callback_2));
 
   base::test::TestFuture<std::vector<one_time_tokens::OneTimeToken>> future1;
   RequestOtpSuggestions(future1);
@@ -1144,11 +1216,11 @@ TEST_F(OtpManagerLegacyImplDeliveryTest,
 
   // Check 1 completes at t=50ms (total latency 50ms).
   task_environment_.AdvanceClock(base::Milliseconds(30));
-  std::move(phish_guard_callback_1).Run(/*is_phishing=*/false);
+  std::move(phish_guard_callback_1).Run(kNotPhishing);
 
   // Check 2 completes at t=80ms (total latency 60ms since t=20ms).
   task_environment_.AdvanceClock(base::Milliseconds(30));
-  std::move(phish_guard_callback_2).Run(/*is_phishing=*/false);
+  std::move(phish_guard_callback_2).Run(kNotPhishing);
 
   histogram_tester_.ExpectBucketCount(kPhishGuardLatencyHistogram, 50, 1);
   histogram_tester_.ExpectBucketCount(kPhishGuardLatencyHistogram, 60, 1);
@@ -1180,24 +1252,15 @@ TEST_F(OtpManagerLegacyImplDeliveryTest,
   ASSERT_TRUE(multi_frame_form);
   ASSERT_EQ(multi_frame_form->fields().size(), 2u);
 
-  base::OnceCallback<void(bool is_phishing)> phish_guard_callback_a_safe;
-  base::OnceCallback<void(bool is_phishing)> phish_guard_callback_a_phishing;
-  base::OnceCallback<void(bool is_phishing)> phish_guard_callback_b;
+  OtpPhishGuardDelegate::VerdictCallback phish_guard_callback_a_safe;
+  OtpPhishGuardDelegate::VerdictCallback phish_guard_callback_a_phishing;
+  OtpPhishGuardDelegate::VerdictCallback phish_guard_callback_b;
 
   EXPECT_CALL(otp_phish_guard_delegate(), StartOtpPhishGuardCheck(frame_a, _))
-      .WillOnce([&](LocalFrameToken,
-                    base::OnceCallback<void(bool is_phishing)> callback) {
-        phish_guard_callback_a_safe = std::move(callback);
-      })
-      .WillOnce([&](LocalFrameToken,
-                    base::OnceCallback<void(bool is_phishing)> callback) {
-        phish_guard_callback_a_phishing = std::move(callback);
-      });
+      .WillOnce(MoveArg<1>(&phish_guard_callback_a_safe))
+      .WillOnce(MoveArg<1>(&phish_guard_callback_a_phishing));
   EXPECT_CALL(otp_phish_guard_delegate(), StartOtpPhishGuardCheck(frame_b, _))
-      .WillOnce([&](LocalFrameToken,
-                    base::OnceCallback<void(bool is_phishing)> callback) {
-        phish_guard_callback_b = std::move(callback);
-      });
+      .WillOnce(MoveArg<1>(&phish_guard_callback_b));
 
   // Start request 1 on `frame_a` and trigger two in-flight PhishGuard checks on
   // `frame_a` (to test both stale safe and stale phishing verdicts).
@@ -1233,15 +1296,15 @@ TEST_F(OtpManagerLegacyImplDeliveryTest,
   ASSERT_FALSE(phish_guard_callback_b.is_null());
 
   // Stale safe verdict from `frame_a` must not resolve `future_b`.
-  std::move(phish_guard_callback_a_safe).Run(/*is_phishing=*/false);
+  std::move(phish_guard_callback_a_safe).Run(kNotPhishing);
   EXPECT_FALSE(future_b.IsReady());
 
   // Stale phishing verdict from `frame_a` must not suppress/cancel `future_b`.
-  std::move(phish_guard_callback_a_phishing).Run(/*is_phishing=*/true);
+  std::move(phish_guard_callback_a_phishing).Run(kPhishing);
   EXPECT_FALSE(future_b.IsReady());
 
   // Check B completes with a safe verdict; `future_b` resolves with `token_b`.
-  std::move(phish_guard_callback_b).Run(/*is_phishing=*/false);
+  std::move(phish_guard_callback_b).Run(kNotPhishing);
   EXPECT_TRUE(future_b.IsReady());
   EXPECT_THAT(
       future_b.Get(),
@@ -1253,6 +1316,107 @@ TEST_F(OtpManagerLegacyImplDeliveryTest,
   histogram_tester_.ExpectBucketCount(kPhishGuardVerdictHistogram,
                                       OneTimeTokensPhishGuardVerdict::kPhishing,
                                       1);
+}
+
+// Tests that OTP delivery is suppressed and pending suggestion callbacks
+// resolve with empty results if the frame is no longer active (e.g. pending
+// reset) either before token arrival or while an asynchronous PhishGuard check
+// is in flight.
+TEST_F(OtpManagerLegacyImplDeliveryTest,
+       InactiveFrame_SuppressesPendingTokenAndPhishGuardDelivery) {
+  autofill_client().GetAutofillDriverFactory().RequirePrimaryMainFrame(false);
+
+  // Case 1: Driver transitions to `kPendingReset` before
+  // `OnOneTimeTokenReceived()` runs.
+  base::test::TestFuture<std::vector<one_time_tokens::OneTimeToken>>
+      pre_token_future;
+  RequestOtpSuggestions(pre_token_future);
+  test_api(autofill_driver())
+      .SetLifecycleState(AutofillDriver::LifecycleState::kPendingReset);
+
+  EXPECT_CALL(otp_phish_guard_delegate(), StartOtpPhishGuardCheck).Times(0);
+  test_api(otp_manager())
+      .OnOneTimeTokenReceived(one_time_tokens::OneTimeToken(
+          one_time_tokens::OneTimeTokenType::kSmsOtp, kDefaultOtpValue,
+          base::TimeTicks::Now()));
+
+  EXPECT_TRUE(pre_token_future.IsReady());
+  EXPECT_TRUE(pre_token_future.Get().empty());
+  EXPECT_FALSE(autofill_manager()
+                   .GetOtpFormEventLogger()
+                   .HasLoggedDataToFillAvailableForTesting());
+
+  // Case 2: Driver transitions to `kPendingReset` while PhishGuard check is in
+  // flight.
+  test_api(autofill_driver())
+      .SetLifecycleState(AutofillDriver::LifecycleState::kActive);
+  base::test::TestFuture<std::vector<one_time_tokens::OneTimeToken>>
+      in_flight_future;
+  RequestOtpSuggestions(in_flight_future);
+
+  OtpPhishGuardDelegate::VerdictCallback phish_guard_callback;
+  EXPECT_CALL(otp_phish_guard_delegate(),
+              StartOtpPhishGuardCheck(autofill_driver().GetFrameToken(), _))
+      .WillOnce(MoveArg<1>(&phish_guard_callback));
+
+  test_api(otp_manager())
+      .OnOneTimeTokenReceived(one_time_tokens::OneTimeToken(
+          one_time_tokens::OneTimeTokenType::kSmsOtp, kDefaultOtpValue,
+          base::TimeTicks::Now()));
+  ASSERT_FALSE(phish_guard_callback.is_null());
+
+  test_api(autofill_driver())
+      .SetLifecycleState(AutofillDriver::LifecycleState::kPendingReset);
+  std::move(phish_guard_callback).Run(kNotPhishing);
+
+  EXPECT_TRUE(in_flight_future.IsReady());
+  EXPECT_TRUE(in_flight_future.Get().empty());
+  test_api(autofill_driver())
+      .SetLifecycleState(AutofillDriver::LifecycleState::kActive);
+}
+
+// Tests that transitioning a frame to BFCache via `DeactivateAutofillDriver()`
+// cancels the SMS OTP subscription, invalidates any in-flight PhishGuard check,
+// and resolves the pending suggestion callback asynchronously with empty
+// suggestions, and that `ActivateAutofillDriver()` restores the proactive SMS
+// OTP subscription.
+TEST_F(
+    OtpManagerLegacyImplDeliveryTest,
+    BackForwardCacheStateChange_CancelsPendingRequestAndRestoresSubscription) {
+  ASSERT_EQ(sms_otp_service_.num_subscribers(), 1u);
+
+  base::test::TestFuture<std::vector<one_time_tokens::OneTimeToken>> future;
+  RequestOtpSuggestions(future);
+
+  OtpPhishGuardDelegate::VerdictCallback phish_guard_callback;
+  EXPECT_CALL(otp_phish_guard_delegate(),
+              StartOtpPhishGuardCheck(autofill_driver().GetFrameToken(), _))
+      .WillOnce(MoveArg<1>(&phish_guard_callback));
+
+  test_api(otp_manager())
+      .OnOneTimeTokenReceived(one_time_tokens::OneTimeToken(
+          one_time_tokens::OneTimeTokenType::kSmsOtp, kDefaultOtpValue,
+          base::TimeTicks::Now()));
+  ASSERT_FALSE(phish_guard_callback.is_null());
+
+  autofill_client().GetAutofillDriverFactory().RequirePrimaryMainFrame(false);
+  DeactivateAutofillDriver(autofill_driver());
+
+  EXPECT_EQ(sms_otp_service_.num_subscribers(), 0u);
+  EXPECT_FALSE(future.IsReady());
+
+  // The in-flight PhishGuard callback was invalidated on deactivation.
+  std::move(phish_guard_callback).Run(kNotPhishing);
+  EXPECT_FALSE(future.IsReady());
+  histogram_tester_.ExpectTotalCount(kPhishGuardVerdictHistogram, 0);
+  histogram_tester_.ExpectTotalCount(kPhishGuardLatencyHistogram, 0);
+
+  // The pending callback resolves asynchronously with empty suggestions.
+  EXPECT_TRUE(future.Get().empty());
+
+  // Restoring from BFCache renews the proactive SMS OTP subscription.
+  ActivateAutofillDriver(autofill_driver());
+  EXPECT_EQ(sms_otp_service_.num_subscribers(), 1u);
 }
 
 }  // namespace autofill

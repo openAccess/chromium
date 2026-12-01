@@ -34,7 +34,6 @@
 #include <ostream>
 #include <utility>
 
-#include "base/auto_reset.h"
 #include "base/containers/span.h"
 #include "base/dcheck_is_on.h"
 #include "base/gtest_prod_util.h"
@@ -754,10 +753,6 @@ class MODULES_EXPORT AXObject : public GarbageCollected<AXObject> {
                                        Vector<int>& word_ends,
                                        const String& text);
 
-  // For all inline text boxes and atomic text fields: Returns the length of the
-  // inline's text or the field's value respectively.
-  virtual int TextLength() const;
-
   // Supported on layout inline, layout text, layout replaced, and layout block
   // flow, provided that they are at inline-level, i.e. "display=inline" or
   // "display=inline-block". Also supported on atomic text fields. For all other
@@ -781,23 +776,6 @@ class MODULES_EXPORT AXObject : public GarbageCollected<AXObject> {
   // its internal implementation to assistive software, appearing as a single
   // leaf node in the accessibility tree. It includes <input> and <textarea>.
   virtual int TextOffsetInFormattingContext(int offset) const;
-
-  // For all inline text boxes and atomic text fields. For all other object
-  // types, returns |offset|.
-  //
-  // For inline text boxes: Translates the given character offset to the
-  // equivalent offset in the object's static text or line break parent. If this
-  // object is somehow not a descendant of a block flow in the layout tree,
-  // returns the given offset.
-  //
-  // For example, if the given offset is 0, this would return the number of
-  // characters, excluding any collapsed white space found in the DOM, from the
-  // start of the inline text box's static text parent.
-  //
-  // For atomic text fields: Simply returns |offset|, because atomic text fields
-  // have no collapsed white space and so no translation from a DOM to an
-  // accessible text offset is necessary.
-  virtual int TextOffsetInContainer(int offset) const;
 
   // Properties of interactive elements.
   ax::mojom::blink::DefaultActionVerb Action() const;
@@ -1108,7 +1086,10 @@ class MODULES_EXPORT AXObject : public GarbageCollected<AXObject> {
                                  gfx::Transform& out_container_transform,
                                  bool* clips_children = nullptr) const;
 
-  gfx::RectF LocalBoundingBoxRectForAccessibility();
+  gfx::RectF LocalBoundingBoxRectForAccessibility() const;
+  void InvalidateCachedBoundingBox() {
+    is_cached_local_bounding_box_valid_ = false;
+  }
 
   bool IsInCanvasSubtreeWithoutCanvasTransform() const;
   // Returns the parent node in the flat tree, crossing frame boundaries
@@ -1303,31 +1284,6 @@ class MODULES_EXPORT AXObject : public GarbageCollected<AXObject> {
   // children_dirty_ aka NeedsToUpdateChildren() is true.
   const AXObjectVector& CachedChildrenIncludingIgnored() const {
     return children_;
-  }
-
-  // Range adapter for `AXObject::children_`, sets `AXObject::children_guarded_`
-  // while alive to avoid re-entrant modification of `children_`.
-  class GuardedChildren {
-    STACK_ALLOCATED();
-
-   public:
-    explicit GuardedChildren(AXObject& object)
-        : children_(object.children_),
-          guarded_(&object.children_guarded_, true) {}
-
-    auto begin() const { return children_.begin(); }
-    auto end() const { return children_.end(); }
-
-   private:
-    const AXObjectVector& children_;
-    base::AutoReset<bool> guarded_;
-  };
-
-  // Like CachedChildrenIncludingIgnored(), but holds a reentrancy guard on this
-  // object for the loop, so nested calls can't clear or rebuild its children_
-  // while the loop runs.
-  GuardedChildren GuardedCachedChildrenIncludingIgnored() {
-    return GuardedChildren(*this);
   }
 
   // Sets the parent AXObject directly. If the parent of this object is known,
@@ -1642,8 +1598,6 @@ class MODULES_EXPORT AXObject : public GarbageCollected<AXObject> {
   // When true, actions may use more expensive layout-based computations.
   // e.g. DefaultActionVerb::kClickInHitTest.
   bool use_layout_based_action_ = false;
-  // While true children_ is being walked and must not be cleared or rebuilt.
-  bool children_guarded_ = false;
 
   // The final role, taking into account the ARIA role and native role.
   ax::mojom::blink::Role role_;
@@ -1819,10 +1773,11 @@ class MODULES_EXPORT AXObject : public GarbageCollected<AXObject> {
   // ::scroll-marker in tabs mode (non-::column case).
   bool cached_is_ignored_as_inside_inactive_scroll_marker_tab_ : 1 = false;
   bool always_load_inline_text_boxes_ : 1 = false;  // Used for Android only.
+  mutable bool is_cached_local_bounding_box_valid_ : 1 = false;
   std::optional<bool> cached_is_on_screen_;
 
   Member<AXObject> cached_live_region_root_;
-  gfx::RectF cached_local_bounding_box_;
+  mutable gfx::RectF cached_local_bounding_box_;
 
   Member<AXObjectCacheImpl> ax_object_cache_;
 

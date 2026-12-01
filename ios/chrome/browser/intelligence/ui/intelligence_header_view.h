@@ -7,15 +7,20 @@
 
 #import <UIKit/UIKit.h>
 
-@class IntelligenceHeaderItem;
+#import "ios/chrome/browser/intelligence/ui/intelligence_header_configuration.h"
 
-// Vertical padding density of an `IntelligenceHeaderView`.
-enum class IntelligenceHeaderDensity {
-  // Standard padding.
-  kRegular,
-  // Reduced padding, for space-constrained presentations.
-  kCondensed,
-};
+@class IntelligenceHeaderItem;
+@class IntelligenceHeaderView;
+
+// Delegate protocol receiving user interaction events from an
+// `IntelligenceHeaderView`.
+@protocol IntelligenceHeaderViewDelegate <NSObject>
+
+// Called when the user taps an action-backed accessory item with `identifier`.
+- (void)headerView:(IntelligenceHeaderView*)headerView
+    didTriggerItemWithIdentifier:(NSString*)identifier;
+
+@end
 
 // Reusable intelligence header view displaying a leading icon (with an optional
 // animated gradient ring), a title/subtitle stack, and trailing accessory
@@ -42,15 +47,21 @@ enum class IntelligenceHeaderDensity {
 // [ Call to action ] = Blue text capsule
 @interface IntelligenceHeaderView : UIView
 
+// Delegate receiving accessory item tap events.
+@property(nonatomic, weak) id<IntelligenceHeaderViewDelegate> delegate;
+
+// Icon displayed in the leading slot. When `nil`, defaults to the Gemini logo.
+@property(nonatomic, strong) UIImage* leadingIcon;
+
 // Main title text.
 @property(nonatomic, copy) NSString* title;
 
 // Subtitle text displayed below `title`.
 @property(nonatomic, copy) NSString* subtitle;
 
-// Whether the activity indicator ring around the leading icon is animating.
-// Default is NO (static logo).
-@property(nonatomic, assign, getter=isLoading) BOOL loading;
+// Activity state controlling the indicator ring around `leadingIcon`. Default
+// is `IntelligenceHeaderActivity::kIdle`.
+@property(nonatomic, assign) IntelligenceHeaderActivity activity;
 
 // Vertical padding around the content. Default is
 // `IntelligenceHeaderDensity::kRegular`. Not affected by `reset`.
@@ -68,6 +79,11 @@ enum class IntelligenceHeaderDensity {
 
 - (instancetype)initWithFrame:(CGRect)frame NS_DESIGNATED_INITIALIZER;
 - (instancetype)initWithCoder:(NSCoder*)coder NS_UNAVAILABLE;
+
+// Applies `configuration` atomically (`configuration` must be non-nil). Prefer
+// this for full state updates; the property setters are convenience helpers for
+// single-field tweaks.
+- (void)applyConfiguration:(IntelligenceHeaderConfiguration*)configuration;
 
 // Resets the header state, clearing all content and accessory properties.
 - (void)reset;

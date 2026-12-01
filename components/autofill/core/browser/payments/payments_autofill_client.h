@@ -16,6 +16,7 @@
 #include "base/containers/span.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_forward.h"
+#include "base/i18n/language_tag.h"
 #include "base/memory/weak_ptr.h"
 #include "build/build_config.h"
 #include "components/autofill/core/browser/data_model/payments/credit_card.h"
@@ -31,6 +32,8 @@ namespace webauthn {
 class InternalAuthenticator;
 }
 #endif
+
+class AccountInfo;
 
 namespace autofill {
 
@@ -65,6 +68,7 @@ class OmniboxAutofillDelegate;
 class OtpUnmaskDelegate;
 enum class OtpUnmaskResult;
 class PaymentsDataManager;
+enum class PaymentsUiClosedReason;
 enum class SuggestionHidingReason;
 class TouchToFillPaymentMethodDelegate;
 struct VirtualCardEnrollmentFields;
@@ -207,11 +211,6 @@ class PaymentsAutofillClient : public RiskDataLoader {
       return *this;
     }
 
-    SaveCreditCardOptions& with_legal_lines_mention_personalization(bool b) {
-      legal_lines_mention_personalization = b;
-      return *this;
-    }
-
     SaveCreditCardOptions&
     with_same_last_four_as_server_card_but_different_expiration_date(bool b) {
       has_same_last_four_as_server_card_but_different_expiration_date = b;
@@ -246,7 +245,6 @@ class PaymentsAutofillClient : public RiskDataLoader {
     bool should_request_expiration_date_from_user = false;
     bool show_prompt = false;
     bool has_multiple_legal_lines = false;
-    bool legal_lines_mention_personalization = false;
     bool has_same_last_four_as_server_card_but_different_expiration_date =
         false;
     std::optional<int> num_strikes;
@@ -708,7 +706,7 @@ class PaymentsAutofillClient : public RiskDataLoader {
       base::span<const payments::BnplIssuerContext> bnpl_issuer_contexts,
       std::optional<int64_t> extracted_amount,
       bool is_amount_supported_by_any_issuer,
-      const std::optional<std::string>& app_locale,
+      const std::optional<base::i18n::LanguageTag>& app_locale,
       base::OnceCallback<void(BnplIssuer)> selected_issuer_callback,
       base::OnceClosure cancel_callback) = 0;
 
@@ -729,7 +727,7 @@ class PaymentsAutofillClient : public RiskDataLoader {
   // and iOS WebView, and should not be used on those platforms.
   virtual bool ShowTouchToFillBnplIssuers(
       base::span<const payments::BnplIssuerContext> bnpl_issuer_contexts,
-      const std::string& app_locale,
+      const base::i18n::LanguageTag& app_locale,
       base::OnceCallback<void(BnplIssuer)> selected_issuer_callback,
       base::OnceClosure cancel_callback) = 0;
 
@@ -832,6 +830,13 @@ class PaymentsAutofillClient : public RiskDataLoader {
   // Gets the `PaymentsChurnedUsersUiDelegate` instance associated with the
   // client. Handles the resurrection UI for the Payments Churned Users flow.
   virtual PaymentsChurnedUsersUiDelegate* GetPaymentsChurnedUsersUiDelegate();
+
+  // Requests the platform UI layer to show the Payments Churned Users
+  // resurrection UI, prompting churned users who turned off Autofill payment
+  // methods to resurrect and re-enable Autofill.
+  virtual void ShowPaymentsChurnedUsersUI(
+      AccountInfo account_info,
+      base::OnceCallback<void(PaymentsUiClosedReason)> closed_callback);
 
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
   // Gets the `OmniboxAutofillDelegate` instance associated with the client, or

@@ -93,6 +93,17 @@ tabs::TabInterface* InitiatingTaskTab(tabs::TabInterface* source_tab) {
   return nullptr;
 }
 
+// Returns whether the modal dialog can show its account chooser for
+// `idp_count` identity providers. Back on the modal dialog shows it, also in
+// passive mode, where the modal dialog shows the disclosure text after the
+// bubble or the ambient bubble. With multiple identity providers, the chooser
+// is only shown with `kFedCmActiveModeMultipleIdentityProviders`.
+bool CanShowModalAccountChooser(size_t idp_count) {
+  return idp_count == 1u ||
+         base::FeatureList::IsEnabled(
+             features::kFedCmActiveModeMultipleIdentityProviders);
+}
+
 }  // namespace
 
 // static
@@ -730,10 +741,18 @@ void FedCmAccountSelectionView::ShowUrl(LinkType link_type, const GURL& url) {
       UMA_HISTOGRAM_BOOLEAN("Blink.FedCm.SignUp.PrivacyPolicyClicked", true);
       break;
 
-    case LinkType::IDP_LINK:
-      // Not recorded, so that the histograms above only count the RP's links.
-      // TODO(crbug.com/581372729): Record clicks on each of the identity
-      // provider's links, and how often the links are shown.
+    case LinkType::IDP_ACCOUNT_MANAGEMENT:
+      UMA_HISTOGRAM_BOOLEAN("Blink.FedCm.SignUp.IdpAccountManagementClicked",
+                            true);
+      break;
+
+    case LinkType::IDP_PRIVACY_POLICY:
+      UMA_HISTOGRAM_BOOLEAN("Blink.FedCm.SignUp.IdpPrivacyPolicyClicked", true);
+      break;
+
+    case LinkType::IDP_TERMS_OF_SERVICE:
+      UMA_HISTOGRAM_BOOLEAN("Blink.FedCm.SignUp.IdpTermsOfServiceClicked",
+                            true);
       break;
   }
 }
@@ -758,6 +777,10 @@ std::optional<std::string> FedCmAccountSelectionView::GetSubtitle() const {
     return std::nullopt;
   }
   return account_selection_view_->GetDialogSubtitle();
+}
+
+bool FedCmAccountSelectionView::IsAmbientBubbleUsed() const {
+  return ambient_bubble_used_;
 }
 
 void FedCmAccountSelectionView::PrimaryPageChanged(content::Page& page) {
@@ -897,15 +920,11 @@ bool FedCmAccountSelectionView::OnAccountSelected(
 
 bool FedCmAccountSelectionView::ShouldSwitchToModalForPermission(
     const content::IdentityRequestAccount& account) const {
-  // With multiple identity providers, also require
-  // `kFedCmActiveModeMultipleIdentityProviders`, since Back on the modal dialog
-  // then shows its account chooser for multiple identity providers, which is
-  // otherwise only shown in active mode with that flag.
+  // Back on the modal dialog shows its account chooser, see
+  // `CanShowModalAccountChooser()`.
   return base::FeatureList::IsEnabled(features::kFedCmIdpLinks) &&
          dialog_type_ == DialogType::BUBBLE && !account.fields.empty() &&
-         (idp_list_.size() == 1u ||
-          base::FeatureList::IsEnabled(
-              features::kFedCmActiveModeMultipleIdentityProviders));
+         CanShowModalAccountChooser(idp_list_.size());
 }
 
 void FedCmAccountSelectionView::OnLinkClicked(LinkType link_type,
@@ -1564,6 +1583,14 @@ void FedCmAccountSelectionView::OnOcclusionStateChanged(bool occluded) {
   if (GetDialogWidget()) {
     GetDialogWidget()->GetContentsView()->SetEnabled(!occluded);
   }
+  // Restart the input protection when the dialog is no longer occluded, as
+  // other dialogs that observe picture-in-picture occlusion do. Otherwise, the
+  // protection still counts from when the dialog was shown, so a click that
+  // lands right after the picture-in-picture window goes away is accepted.
+  // `input_protector_` is null until the dialog widget is first shown.
+  if (is_occluded_by_pip_ && !occluded && input_protector_) {
+    input_protector_->MaybeUpdateViewProtectedTimeStamp();
+  }
   // SetEnabled does not always seem sufficient for unknown reasons, so we
   // also set this boolean to ignore input. But we still call SetEnabled
   // to visually indicate that input is disabled where possible.
@@ -1851,16 +1878,28 @@ bool FedCmAccountSelectionView::ShowAmbientBubble(
     const std::vector<IdentityProviderDataPtr>& idp_list,
     const std::vector<IdentityRequestAccountPtr>& accounts,
     const std::vector<IdentityRequestAccountPtr>& new_accounts) {
-  // Only accounts from a single IdP are supported for now. If the selected
-  // account requires disclosure text (e.g. a new account), the user reviews it
-  // in the modal dialog after accepting the bubble. See
+  // If the selected account requires disclosure text (e.g. a new account), the
+  // user reviews it in the modal dialog after accepting the bubble. See
   // HandleAmbientBubbleDecision().
-  // TODO(crbug.com/567563304): Support multiple IdPs, IdP login status mismatch
-  // and the "use other account" flow, which the regular UI offers when accounts
-  // are filtered out.
-  if (idp_list.size() != 1u || accounts.empty() || !new_accounts.empty() ||
-      idp_list[0]->has_login_status_mismatch ||
+  // TODO(crbug.com/567563304): Support IdP login status mismatch and the "use
+  // other account" flow, which the regular UI offers when accounts are filtered
+  // out.
+  if (accounts.empty() || !new_accounts.empty() ||
+      std::ranges::any_of(
+          idp_list,
+          &content::IdentityProviderData::has_login_status_mismatch) ||
       std::ranges::any_of(accounts, &Account::is_filtered_out)) {
+    return false;
+  }
+  // An account that needs the disclosure text shows it in the modal dialog,
+  // whose Back button shows its account chooser. So if the chooser can't be
+  // shown for these identity providers, use the regular UI if any account would
+  // show the disclosure text in the modal dialog.
+  if (!CanShowModalAccountChooser(idp_list.size()) &&
+      std::ranges::any_of(accounts,
+                          [](const IdentityRequestAccountPtr& account) {
+                            return !account->fields.empty();
+                          })) {
     return false;
   }
 
@@ -1938,7 +1977,9 @@ bool FedCmAccountSelectionView::ShowAmbientBubble(
   // FedCM is invoked from an iframe.
   const GURL origin = main_frame->GetLastCommittedOrigin().GetURL();
   // If all accounts would sign up rather than sign in, only the chip is shown,
-  // and the bubble opens when the user clicks it.
+  // and the bubble opens when the user clicks it. Its button then says
+  // "Continue" rather than "Sign in". Otherwise, the collapsed bubble shows an
+  // account that signs in, since those are sorted first.
   const bool bubble_starts_open = std::ranges::any_of(
       accounts, [](const IdentityRequestAccountPtr& account) {
         return account->idp_claimed_login_state.value_or(
@@ -1957,7 +1998,19 @@ bool FedCmAccountSelectionView::ShowAmbientBubble(
               .permission_decided_callback = base::BindRepeating(
                   &FedCmAccountSelectionView::OnAmbientBubbleDecided,
                   ambient_bubble_weak_ptr_factory_.GetWeakPtr()),
-              .bubble_starts_open = bubble_starts_open});
+              .bubble_starts_open = bubble_starts_open,
+              // Like the regular FedCM UI, the bubble shows the iframe's origin
+              // only if an identity provider asks for it.
+              .title_origin_for_display =
+                  rp_data_->iframe_for_display.empty()
+                      ? std::nullopt
+                      : std::make_optional(rp_data_->iframe_for_display),
+              .button_label =
+                  bubble_starts_open
+                      ? ambient_signin::AmbientLoginPermissionRequest::
+                            ButtonLabel::kSignIn
+                      : ambient_signin::AmbientLoginPermissionRequest::
+                            ButtonLabel::kContinue});
 
   // Set before adding the request, since the decided callback runs
   // synchronously if the request is rejected right away.
@@ -1980,6 +2033,7 @@ bool FedCmAccountSelectionView::ShowAmbientBubble(
   dialog_type_ = DialogType::AMBIENT_BUBBLE;
   state_ = accounts.size() == 1u ? State::SINGLE_ACCOUNT_PICKER
                                  : State::MULTI_ACCOUNT_PICKER;
+  ambient_bubble_used_ = true;
 
   // TODO(crbug.com/567563304): Notify the delegate when the bubble is actually
   // shown, since PermissionRequestManager may defer showing it.
@@ -2051,7 +2105,9 @@ void FedCmAccountSelectionView::HandleAmbientBubbleDecision(
     // the tab navigated away. Closing the bubble keeps the chip, and the
     // request pending.
     // TODO(crbug.com/567563304): Tell apart requests whose bubble the user
-    // closed so that the appropriate DismissReason (and cooldown) can be used.
+    // closed so that the appropriate `DismissReason` can be recorded. The
+    // backend doesn't embargo after the ambient bubble either way, see
+    // `IsAmbientBubbleUsed()`.
     // `this` may be deleted after this call.
     std::ignore = RunAndCheckAlive(
         [&]() { delegate_->OnDismiss(DismissReason::kOther); });
@@ -2127,6 +2183,9 @@ void FedCmAccountSelectionView::CancelAmbientBubble() {
     return;
   }
   ambient_bubble_request_pending_ = false;
+  // The user didn't accept the bubble. The UI that replaces it, if any, works
+  // as without the bubble, e.g. closing it can embargo the RP.
+  ambient_bubble_used_ = false;
   base::WeakPtr<ambient_signin::AmbientLoginPermissionController> controller =
       ambient_login_permission_controller_;
   ambient_login_permission_controller_.reset();

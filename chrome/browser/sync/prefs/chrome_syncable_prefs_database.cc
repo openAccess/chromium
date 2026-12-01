@@ -8,7 +8,6 @@
 
 #include "base/containers/fixed_flat_map.h"
 #include "build/build_config.h"
-#include "chrome/browser/accessibility/tree_fixing/pref_names.h"
 #include "chrome/browser/desktop_to_mobile_promos/promos_pref_names.h"
 #include "chrome/browser/glic/glic_pref_names.h"
 #include "chrome/browser/ui/read_anything/read_anything_prefs.h"
@@ -18,7 +17,6 @@
 #include "components/language/core/browser/pref_names.h"
 #include "components/live_caption/pref_names.h"
 #include "components/performance_manager/public/user_tuning/prefs.h"
-#include "components/privacy_sandbox/privacy_sandbox_prefs.h"
 #include "components/spellcheck/browser/pref_names.h"
 #include "components/sync/base/data_type.h"
 #include "components/sync_preferences/syncable_prefs_database.h"
@@ -229,7 +227,7 @@ enum {
   kPerformanceTracingEnabled = 100163,
   kPluginsAlwaysOpenPdfExternally = 100164,
   // kPrivacySandboxApisEnabled = 100165, (deprecated)
-  kPrivacySandboxRelatedWebsiteSetsEnabled = 100166,
+  // kPrivacySandboxRelatedWebsiteSetsEnabled = 100166, (deprecated)
   // kPrivacySandboxManuallyControlled = 100167, (deprecated)
   kPromptForDownload = 100168,
   kProtectedContentDefault = 100169,
@@ -348,7 +346,7 @@ enum {
   kAccessibilityReadAnythingLanguagesEnabled = 100278,
   kKeyboardDefaultSplitModifierSettings = 100279,
   kDisplayAmbientLightSensorLastEnabled = 100280,
-  kAccessibilityMainNodeAnnotationsEnabled = 100281,
+  // kAccessibilityMainNodeAnnotationsEnabled = 100281, (deprecated)
   // kSyncableVersionedWallpaperInfo = 100282, (deprecated)
   kFocusModeSelectedTask = 100283,
   kFocusModeSoundSection = 100284,
@@ -391,7 +389,7 @@ enum {
   kOfficeMoveConfirmationShownForCloudToDriveSyncable = 100321,
   kOfficeMoveConfirmationShownForCloudToOneDriveSyncable = 100322,
   kPinnedCastMigrationComplete = 100323,
-  kAccessibilityAXTreeFixingEnabled = 100324,
+  // kAccessibilityAXTreeFixingEnabled = 100324, (deprecated)
   // kTabSearchMigrationComplete = 100325, (deprecated)
   kReadAloudPlaybackMode = 100326,
   kPinSplitTabButton = 100327,
@@ -458,6 +456,10 @@ enum {
   kGlicSmartSelectionAutoPinnedMigration = 100388,
   kArticlesListVisibleOnPhone = 100389,
   kArticlesListVisibleOnTablet = 100390,
+  kDesktopToiOSSafetyPromoLastImpressionTimestamp = 100391,
+  kDesktopToiOSSafetyPromoImpressionsCounter = 100392,
+  kDesktopToiOSSafetyPromoOptOut = 100393,
+  kReadAloudOptedIn = 100394,
   // See components/sync_preferences/README.md about adding new entries here.
   // vvvvv IMPORTANT! vvvvv
   // Note to the reviewer: IT IS YOUR RESPONSIBILITY to ensure that new syncable
@@ -535,6 +537,11 @@ constexpr auto kChromeSyncablePrefsAllowlist = base::MakeFixedFlatMap<
       sync_preferences::WriteBehavior::kWriteToBoth}},
     {prefs::kReadAloudHighlightingEnabled,
      {syncable_prefs_ids::kReadAloudHighlightingEnabled, syncer::PREFERENCES,
+      sync_preferences::PrefSensitivity::kNone,
+      sync_preferences::MergeBehavior::kNone,
+      sync_preferences::WriteBehavior::kWriteToBoth}},
+    {prefs::kReadAloudOptedIn,
+     {syncable_prefs_ids::kReadAloudOptedIn, syncer::PREFERENCES,
       sync_preferences::PrefSensitivity::kNone,
       sync_preferences::MergeBehavior::kNone,
       sync_preferences::WriteBehavior::kWriteToBoth}},
@@ -1799,16 +1806,6 @@ constexpr auto kChromeSyncablePrefsAllowlist = base::MakeFixedFlatMap<
       syncer::PREFERENCES, sync_preferences::PrefSensitivity::kNone,
       sync_preferences::MergeBehavior::kNone,
       sync_preferences::WriteBehavior::kWriteToBoth}},
-    {prefs::kAccessibilityAXTreeFixingEnabled,
-     {syncable_prefs_ids::kAccessibilityAXTreeFixingEnabled,
-      syncer::PREFERENCES, sync_preferences::PrefSensitivity::kNone,
-      sync_preferences::MergeBehavior::kNone,
-      sync_preferences::WriteBehavior::kWriteToBoth}},
-    {prefs::kAccessibilityMainNodeAnnotationsEnabled,
-     {syncable_prefs_ids::kAccessibilityMainNodeAnnotationsEnabled,
-      syncer::PREFERENCES, sync_preferences::PrefSensitivity::kNone,
-      sync_preferences::MergeBehavior::kNone,
-      sync_preferences::WriteBehavior::kWriteToBoth}},
     {prefs::kDefaultCharset,
      {syncable_prefs_ids::kDefaultCharset, syncer::PREFERENCES,
       sync_preferences::PrefSensitivity::kNone,
@@ -1884,11 +1881,6 @@ constexpr auto kChromeSyncablePrefsAllowlist = base::MakeFixedFlatMap<
     {prefs::kPluginsAlwaysOpenPdfExternally,
      {syncable_prefs_ids::kPluginsAlwaysOpenPdfExternally, syncer::PREFERENCES,
       sync_preferences::PrefSensitivity::kNone,
-      sync_preferences::MergeBehavior::kNone,
-      sync_preferences::WriteBehavior::kWriteToBoth}},
-    {prefs::kPrivacySandboxRelatedWebsiteSetsEnabled,
-     {syncable_prefs_ids::kPrivacySandboxRelatedWebsiteSetsEnabled,
-      syncer::PREFERENCES, sync_preferences::PrefSensitivity::kNone,
       sync_preferences::MergeBehavior::kNone,
       sync_preferences::WriteBehavior::kWriteToBoth}},
     {prefs::kPromptForDownload,
@@ -2251,6 +2243,21 @@ constexpr auto kChromeSyncablePrefsAllowlist = base::MakeFixedFlatMap<
     {promos_prefs::kDesktopToiOSPriceTrackingPromoOptOut,
      {syncable_prefs_ids::kDesktopToiOSPriceTrackingPromoOptOut,
       syncer::PREFERENCES, sync_preferences::PrefSensitivity::kNone,
+      sync_preferences::MergeBehavior::kNone,
+      sync_preferences::WriteBehavior::kWriteToBoth}},
+    {promos_prefs::kDesktopToiOSSafetyPromoLastImpressionTimestamp,
+     {syncable_prefs_ids::kDesktopToiOSSafetyPromoLastImpressionTimestamp,
+      syncer::PREFERENCES, sync_preferences::PrefSensitivity::kNone,
+      sync_preferences::MergeBehavior::kNone,
+      sync_preferences::WriteBehavior::kWriteToBoth}},
+    {promos_prefs::kDesktopToiOSSafetyPromoImpressionsCounter,
+     {syncable_prefs_ids::kDesktopToiOSSafetyPromoImpressionsCounter,
+      syncer::PREFERENCES, sync_preferences::PrefSensitivity::kNone,
+      sync_preferences::MergeBehavior::kNone,
+      sync_preferences::WriteBehavior::kWriteToBoth}},
+    {promos_prefs::kDesktopToiOSSafetyPromoOptOut,
+     {syncable_prefs_ids::kDesktopToiOSSafetyPromoOptOut, syncer::PREFERENCES,
+      sync_preferences::PrefSensitivity::kNone,
       sync_preferences::MergeBehavior::kNone,
       sync_preferences::WriteBehavior::kWriteToBoth}},
     {glic::prefs::kGlicRolloutEligibility,

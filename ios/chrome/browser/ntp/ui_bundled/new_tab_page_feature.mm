@@ -34,6 +34,8 @@ BASE_FEATURE(kNewTabPageEphemeralTheme, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kAimButtonRefactor, base::FEATURE_DISABLED_BY_DEFAULT);
 
+BASE_FEATURE(kAimAsMvtDebugReactivate, base::FEATURE_DISABLED_BY_DEFAULT);
+
 #pragma mark - Feature parameters
 
 // Feature parameters for `kOverrideFeedSettings`.
@@ -150,6 +152,61 @@ AimButtonRefactorArm GetAimButtonRefactorArm() {
         kAimButtonRefactorArmParamFeature.Get());
   }
   return AimButtonRefactorArm::kDisabled;
+}
+
+bool AreNTPQuickActionsEnabled() {
+  if (!IsAimEnabledInNtp()) {
+    return false;
+  }
+  switch (GetAimButtonRefactorArm()) {
+    case AimButtonRefactorArm::kFocusComposeboxAimQuickAction:
+    case AimButtonRefactorArm::kImageGenerationQuickAction:
+    case AimButtonRefactorArm::kAttachImageQuickAction:
+    case AimButtonRefactorArm::kGenerateAndAttachQuickActions:
+    case AimButtonRefactorArm::kDisabled:
+      return true;
+    case AimButtonRefactorArm::kAimAsModule:
+    case AimButtonRefactorArm::kAimAsMvt:
+    case AimButtonRefactorArm::kNoChips:
+      return false;
+  }
+}
+
+bool IsAimAsMvtDebugReactivateEnabled() {
+  if (GetAimButtonRefactorArm() != AimButtonRefactorArm::kAimAsMvt) {
+    return false;
+  }
+  return base::FeatureList::IsEnabled(kAimAsMvtDebugReactivate);
+}
+
+bool IsImageGenerationQuickActionEnabled() {
+  switch (GetAimButtonRefactorArm()) {
+    case AimButtonRefactorArm::kImageGenerationQuickAction:
+    case AimButtonRefactorArm::kGenerateAndAttachQuickActions:
+      return true;
+    case AimButtonRefactorArm::kAttachImageQuickAction:
+    case AimButtonRefactorArm::kFocusComposeboxAimQuickAction:
+    case AimButtonRefactorArm::kAimAsModule:
+    case AimButtonRefactorArm::kAimAsMvt:
+    case AimButtonRefactorArm::kNoChips:
+    case AimButtonRefactorArm::kDisabled:
+      return false;
+  }
+}
+
+bool AreAimMerchandisingQuickActionsEnabled() {
+  switch (GetAimButtonRefactorArm()) {
+    case AimButtonRefactorArm::kImageGenerationQuickAction:
+    case AimButtonRefactorArm::kAttachImageQuickAction:
+    case AimButtonRefactorArm::kGenerateAndAttachQuickActions:
+      return true;
+    case AimButtonRefactorArm::kFocusComposeboxAimQuickAction:
+    case AimButtonRefactorArm::kAimAsModule:
+    case AimButtonRefactorArm::kAimAsMvt:
+    case AimButtonRefactorArm::kNoChips:
+    case AimButtonRefactorArm::kDisabled:
+      return false;
+  }
 }
 
 bool IsConsistentLogoDoodleHeightEnabled() {

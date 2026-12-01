@@ -55,7 +55,9 @@
 #include "components/autofill/content/renderer/form_autofill_util.h"
 #include "components/autofill/content/renderer/form_cache.h"
 #include "components/autofill/content/renderer/form_submission_tracker.h"
+#if !BUILDFLAG(IS_ANDROID)
 #include "components/autofill/content/renderer/javascript_autofill_tracker.h"
+#endif
 #include "components/autofill/content/renderer/password_autofill_agent.h"
 #include "components/autofill/content/renderer/password_generation_agent.h"
 #include "components/autofill/content/renderer/suggestion_properties.h"
@@ -139,7 +141,7 @@ bool ShowPredictions(const WebDocument& document,
   CHECK_EQ(form.data.fields().size(), form.fields.size());
 
   WebFormElement form_element =
-      form_util::GetFormByRendererId(form.data.renderer_id());
+      form_util::GetFormByRendererId(document, form.data.renderer_id());
   std::vector<WebFormControlElement> control_elements =
       form_util::GetOwnedAutofillableFormControls(document, form_element);
   if (control_elements.size() != form.fields.size()) {
@@ -211,8 +213,7 @@ bool ShowPredictions(const WebDocument& document,
         "\nform id: ",
         base::UTF16ToUTF8(form.data.id_attribute()),
         "\nform button titles: ",
-        base::UTF16ToUTF8(GetButtonTitlesString(form_util::GetButtonTitles(
-            form_element, /*button_titles_cache=*/nullptr))),
+        base::UTF16ToUTF8(GetButtonTitlesString(form.data.button_titles())),
         "\nfield frame token: ",
         frame_token.ToString(),
         "\nform renderer id: ",
@@ -564,11 +565,15 @@ AutofillAgent::AutofillAgent(
       password_generation_agent_(std::move(password_generation_agent)),
       replace_form_element_observer_(base::FeatureList::IsEnabled(
           features::kAutofillReplaceFormElementObserver)),
-      email_verification_handler_(this),
+      email_verification_handler_(this)
+#if !BUILDFLAG(IS_ANDROID)
+      ,
       javascript_autofill_tracker_(
           render_frame->GetWebFrame(),
           base::BindRepeating(&AutofillAgent::OnJavaScriptAutofillDetected,
-                              base::Unretained(this))) {
+                              base::Unretained(this)))
+#endif
+{
   render_frame->GetWebFrame()->SetAutofillClient(this);
   if (password_autofill_agent_) {
     password_autofill_agent_->Init(this);
@@ -597,7 +602,6 @@ void AutofillAgent::BindPendingReceiver(
 }
 
 void AutofillAgent::EnableCustomFormControlScripts(
-    int32_t world_id,
     blink::AssociatedInterfaceRegistry& registry) {
   CHECK(base::FeatureList::IsEnabled(
       features::kAutofillCustomFormControlScripts));
@@ -605,7 +609,7 @@ void AutofillAgent::EnableCustomFormControlScripts(
     return;
   }
   custom_form_control_agent_ =
-      std::make_unique<CustomFormControlAgent>(this, world_id, registry);
+      std::make_unique<CustomFormControlAgent>(this, registry);
 }
 
 CustomFormControlScriptExecutor*
@@ -629,6 +633,7 @@ void AutofillAgent::Reset() {
   last_queried_element_id_ = {};
   is_popup_possibly_visible_ = false;
   form_cache_.Reset();
+  button_titles_cache_.clear();
   is_dom_content_loaded_ = false;
   select_option_change_batch_timer_.clear();
   datalist_option_change_batch_timer_.Stop();
@@ -641,7 +646,9 @@ void AutofillAgent::Reset() {
   input_warnings_.has_warned = false;
   input_warnings_.remove_listeners.clear();
   email_verification_handler_.Reset();
+#if !BUILDFLAG(IS_ANDROID)
   javascript_autofill_tracker_.Reset();
+#endif
   // Runs Blink's observer disconnection closure
   // (`VisibilityObserver::Disconnect()`) before being reset.
   form_element_intersection_observer_.RunAndReset();
@@ -690,9 +697,15 @@ void AutofillAgent::DidChangeScrollOffset(
 }
 
 std::optional<FormData> AutofillAgent::ExtractFormData(
-    const WebDocument& document,
+    WebDocument document,
     FormRendererId form_id,
     CallTimerState::CallSite call_site) {
+  if (base::FeatureList::IsEnabled(features::kAutofillRequireSameDocument)) {
+    document = GetDocument();
+    if (!document) {
+      return std::nullopt;
+    }
+  }
   return form_util::ExtractFormData(
       document, form_id, field_data_manager(), GetCallTimerState(call_site),
       button_titles_cache(),
@@ -700,24 +713,29 @@ std::optional<FormData> AutofillAgent::ExtractFormData(
 }
 
 std::vector<CustomFormControl> AutofillAgent::ExtractCustomFormControlsForForm(
-    const WebDocument& document,
+    WebDocument document,
     FormRendererId form_id) {
+  if (base::FeatureList::IsEnabled(features::kAutofillRequireSameDocument)) {
+    document = GetDocument();
+  }
   // Callers may pass an element's `document`, which in edge cases can differ
   // from `GetDocument()` (see e.g. crbug.com/417307428). Since the extraction
   // logic assumes that all controls come from the same `document`, and since
   // custom form control extraction is bound to `GetDocument()`, it can only be
   // supported when the two documents are the same.
-  if (document != GetDocument() || !custom_form_control_script_executor() ||
+  if (!document || document != GetDocument() ||
+      !custom_form_control_script_executor() ||
       !base::FeatureList::IsEnabled(
           features::kAutofillCustomFormControlExtraction)) {
     return {};
   }
   // `GroupCustomFormControlsByForm()` uses a null `WebFormElement` as the key
   // for unowned custom form controls. If `form_id` is non-null and
-  // `GetFormByRendererId(form_id)` fails to find the `<form>` in the DOM, it
-  // also returns a null `WebFormElement`, so return early instead of matching
-  // the unowned form's controls.
-  WebFormElement form_element = form_util::GetFormByRendererId(form_id);
+  // `GetFormByRendererId(document, form_id)` fails to find the `<form>` in the
+  // DOM, it also returns a null `WebFormElement`, so return early instead of
+  // matching the unowned form's controls.
+  WebFormElement form_element =
+      form_util::GetFormByRendererId(document, form_id);
   if (form_id.is_null() != form_element.IsNull()) {
     return {};
   }
@@ -735,7 +753,8 @@ AutofillAgent::FindFormAndFieldForFormControlElement(
     CallTimerState::CallSite call_site,
     base::optional_ref<const SynchronousFormCache> form_cache) {
   return form_util::FindFormAndFieldForFormControlElement(
-      element, [&](const WebDocument& document, FormRendererId form_id) {
+      GetDocument(), element,
+      [&](const WebDocument& document, FormRendererId form_id) {
         auto extract_form = [&](FormRendererId form_id) {
           return ExtractFormData(document, form_id, call_site);
         };
@@ -781,8 +800,6 @@ CallTimerState AutofillAgent::GetCallTimerState(
 
 void AutofillAgent::FocusedElementChanged(
     const WebElement& new_focused_element) {
-  at_memory_handler_.FocusedElementChanged(new_focused_element);
-  inactivity_timer_.Stop();
   ObserveCaret(new_focused_element);
 
   HidePopup();
@@ -847,8 +864,8 @@ void AutofillAgent::FocusedElementChanged(
   }
 
   if (new_focused_element && new_focused_element.IsContentEditable()) {
-    if (std::optional<FormData> form =
-            form_util::FindFormForContentEditable(new_focused_element)) {
+    if (std::optional<FormData> form = form_util::FindFormForContentEditable(
+            GetDocument(), new_focused_element)) {
       CHECK_EQ(form->fields().size(), 1u);
       if (auto* autofill_driver = unsafe_autofill_driver()) {
         last_queried_element_id_ =
@@ -864,16 +881,6 @@ void AutofillAgent::FocusedElementChanged(
   if (auto* autofill_driver = unsafe_autofill_driver()) {
     autofill_driver->FocusOnNonFormField();
     handle_focus_change();
-  }
-
-  // TODO(crbug.com/370301890): Notify PasswordAutofillAgent about
-  // focus-on-non-form-field elements. This is a temporary hack and must be
-  // moved to PasswordAutofillAgent::FocusedElementChanged().
-  if (base::FeatureList::IsEnabled(
-          features::kAutofillAtMemorySupportContenteditableOnAndroid) &&
-      password_autofill_agent_) {
-    password_autofill_agent_->FocusedElementChangedWithCustomSemantics(
-        new_focused_element, /*pass_key=*/{});
   }
 }
 
@@ -894,7 +901,6 @@ void AutofillAgent::ObserveCaret(WebElement element) {
 
 void AutofillAgent::HandleCaretMovedInFormField(WebElement element,
                                                 WebDOMEvent) {
-  inactivity_timer_.Stop();
   auto handle_throttled_caret_change = [](AutofillAgent& self,
                                           WebElement element) {
     if (!self.unsafe_render_frame() || !element.Focused() ||
@@ -917,8 +923,8 @@ void AutofillAgent::HandleCaretMovedInFormField(WebElement element,
       }
     }
     if (element && element.IsContentEditable()) {
-      if (std::optional<FormData> form =
-              form_util::FindFormForContentEditable(element)) {
+      if (std::optional<FormData> form = form_util::FindFormForContentEditable(
+              self.GetDocument(), element)) {
         CHECK_EQ(form->fields().size(), 1u);
         if (auto* autofill_driver = self.unsafe_autofill_driver()) {
           autofill_driver->CaretMovedInFormField(
@@ -949,7 +955,9 @@ void AutofillAgent::OnDestruct() {
     custom_form_control_agent_->OnDestruct();
   }
   weak_ptr_factory_.InvalidateWeakPtrs();
+#if !BUILDFLAG(IS_ANDROID)
   javascript_autofill_tracker_.Reset();
+#endif
   base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE,
                                                                 this);
 }
@@ -1031,7 +1039,7 @@ void AutofillAgent::ContentEditableDidChange(const WebElement& element) {
   ClearPreviewedForm();
 
   if (std::optional<FormData> form =
-          form_util::FindFormForContentEditable(element)) {
+          form_util::FindFormForContentEditable(GetDocument(), element)) {
     CHECK_EQ(form->fields().size(), 1u);
     if (auto* autofill_driver = unsafe_autofill_driver()) {
       autofill_driver->TextFieldValueChanged(
@@ -1077,14 +1085,6 @@ void AutofillAgent::OnTextFieldValueChanged(
                     form_cache, password_request);
   }
 
-  // TODO(crbug.com/507716605): Consider if this should be started on typing or
-  // on focus.
-  inactivity_timer_.Start(
-      FROM_HERE, base::Seconds(5),
-      base::BindOnce(&AutofillAgent::OnInactivityTimerFired,
-                     weak_ptr_factory_.GetWeakPtr(),
-                     form_util::GetFieldRendererId(element)));
-
   if (std::optional<form_util::FormAndField> form_and_field =
           FindFormAndFieldForFormControlElement(
               element, kOnTextFieldValueChanged, form_cache)) {
@@ -1093,21 +1093,6 @@ void AutofillAgent::OnTextFieldValueChanged(
       autofill_driver->TextFieldValueChanged(form, field.renderer_id(),
                                              base::TimeTicks::Now());
     }
-  }
-}
-
-void AutofillAgent::OnInactivityTimerFired(FieldRendererId field_id) {
-  WebFormControlElement element =
-      form_util::GetFormControlByRendererId(field_id);
-  if (!element || !element.Focused()) {
-    return;
-  }
-  if (base::FeatureList::IsEnabled(
-          features::kAutofillAtMemoryInactivityNudge) &&
-      base::FeatureList::IsEnabled(features::kAutofillAtMemory)) {
-    ShowSuggestions(element,
-                    AutofillSuggestionTriggerSource::kAtMemoryInactivityNudge,
-                    /*form_cache=*/{}, /*password_request=*/std::nullopt);
   }
 }
 
@@ -1125,14 +1110,13 @@ void AutofillAgent::OnSelectControlSelectionChanged(
   }
 }
 
-bool AutofillAgent::DidReceiveKeyDown(const WebElement& element,
-                                      const WebKeyboardEvent& event) {
-  DCHECK(form_util::MaybeWasOwnedByFrame(element, unsafe_render_frame()));
+void AutofillAgent::TextFieldDidReceiveKeyDown(
+    const WebInputElement& input_element,
+    const WebKeyboardEvent& event) {
+  DCHECK(form_util::MaybeWasOwnedByFrame(input_element, unsafe_render_frame()));
 
-  if (auto input_element = element.DynamicTo<WebInputElement>();
-      input_element && input_element.IsTextField() &&
-      (event.windows_key_code == ui::VKEY_DOWN ||
-       event.windows_key_code == ui::VKEY_UP)) {
+  if (event.windows_key_code == ui::VKEY_DOWN ||
+      event.windows_key_code == ui::VKEY_UP) {
     // Arrow Down/Up on text-type <input> opens the classical Autofill popup.
     std::optional<PasswordSuggestionRequest> password_request =
         password_autofill_agent_
@@ -1145,10 +1129,7 @@ bool AutofillAgent::DidReceiveKeyDown(const WebElement& element,
         input_element,
         AutofillSuggestionTriggerSource::kTextFieldDidReceiveKeyDown,
         /*form_cache=*/{}, password_request);
-    return false;  // Do not prevent default.
   }
-
-  return at_memory_handler_.DidReceiveKeyDown(element, event);
 }
 
 void AutofillAgent::OpenTextDataListChooser(const WebInputElement& element) {
@@ -1192,8 +1173,9 @@ void AutofillAgent::DataListOptionsChanged(const WebInputElement& element) {
 }
 
 void AutofillAgent::BatchDataListOptionChange(FieldRendererId element_id) {
-  auto input_element = form_util::GetFormControlByRendererId(element_id)
-                           .DynamicTo<WebInputElement>();
+  auto input_element =
+      form_util::GetFormControlByRendererId(GetDocument(), element_id)
+          .DynamicTo<WebInputElement>();
   if (!input_element || !input_element.GetDocument() ||
       !is_popup_possibly_visible_ || !input_element.Focused()) {
     return;
@@ -1236,7 +1218,6 @@ void AutofillAgent::ApplyFieldsAction(
     const std::vector<FormFieldData::FillData>& fields,
     const FillId& fill_id,
     bool supports_refill) {
-  inactivity_timer_.Stop();
   CHECK(!fields.empty());
   WebDocument document = GetDocument();
   if (!document) {
@@ -1273,9 +1254,10 @@ void AutofillAgent::ApplyFieldsAction(
   std::vector<WebFormControlElement> filled_elements = base::ToVector(
       form_util::ApplyFieldsAction(document, fields, action_type,
                                    action_persistence, field_data_manager()),
-      [](const auto& p) {
+      [&](const auto& p) {
         FieldRendererId filled_element_id = p.first;
-        return form_util::GetFormControlByRendererId(filled_element_id);
+        return form_util::GetFormControlByRendererId(document,
+                                                     filled_element_id);
       });
   std::erase_if(filled_elements,
                 [](const WebFormControlElement& filled_element) {
@@ -1322,9 +1304,9 @@ void AutofillAgent::ApplyFieldsAction(
   if (password_autofill_agent_) {
     for (const auto& [filled_field_id, filled_form_id] :
          filled_fields_and_forms) {
-      if (WebInputElement input_element =
-              form_util::GetFormControlByRendererId(filled_field_id)
-                  .DynamicTo<WebInputElement>();
+      if (WebInputElement input_element = form_util::GetFormControlByRendererId(
+                                              GetDocument(), filled_field_id)
+                                              .DynamicTo<WebInputElement>();
           input_element && input_element.IsTextField()) {
         if (auto form_it = std::ranges::find(filled_forms, filled_form_id,
                                              &FormData::renderer_id);
@@ -1387,12 +1369,13 @@ void AutofillAgent::ClearPreviewedForm() {
     password_autofill_agent_->ClearPreviewedForm();
   }
 
+  WebDocument document = GetDocument();
   std::vector<std::pair<WebFormControlElement, WebAutofillState>>
       previewed_elements;
   for (const auto& [previewed_element_id, prior_autofill_state] :
        previewed_elements_) {
-    if (WebFormControlElement field =
-            form_util::GetFormControlByRendererId(previewed_element_id)) {
+    if (WebFormControlElement field = form_util::GetFormControlByRendererId(
+            document, previewed_element_id)) {
       previewed_elements.emplace_back(field, prior_autofill_state);
     }
   }
@@ -1403,8 +1386,9 @@ void AutofillAgent::ClearPreviewedForm() {
 void AutofillAgent::TriggerSuggestions(
     FieldRendererId field_id,
     AutofillSuggestionTriggerSource trigger_source) {
+  WebDocument document = GetDocument();
   if (WebFormControlElement control_element =
-          form_util::GetFormControlByRendererId(field_id)) {
+          form_util::GetFormControlByRendererId(document, field_id)) {
     last_queried_element_id_ = form_util::GetFieldRendererId(control_element);
     std::optional<PasswordSuggestionRequest> password_request;
     if (password_autofill_agent_) {
@@ -1427,9 +1411,6 @@ void AutofillAgent::TriggerSuggestions(
     switch (trigger_source) {
       case kComposeDialogLostFocus:
       case kComposeDelayedProactiveNudge:
-      case kAtMemoryContextMenu:
-      case kAtMemoryDoubleCtrl:
-      case kAtMemoryKeyboardShortcut:
         return true;
       case kUnspecified:
       case kFormControlElementClicked:
@@ -1445,14 +1426,13 @@ void AutofillAgent::TriggerSuggestions(
       case kProactivePasswordRecovery:
       case kGmailOneTimePasswordAvailable:
       case kGlic:
-      case kAtMemoryInactivityNudge:
         return false;
     }
     NOTREACHED();
   }();
   if (may_trigger_on_contenteditable) {
     if (WebElement content_editable =
-            form_util::GetContentEditableByRendererId(field_id)) {
+            form_util::GetContentEditableByRendererId(document, field_id)) {
       ShowSuggestionsForContentEditable(content_editable, trigger_source);
     }
   }
@@ -1463,13 +1443,13 @@ void AutofillAgent::ApplyFieldAction(
     mojom::ActionPersistence action_persistence,
     FieldRendererId field_id,
     const std::u16string& value) {
-  inactivity_timer_.Stop();
   if (!unsafe_render_frame()) {
     return;
   }
+  WebDocument document = GetDocument();
 
   if (WebFormControlElement form_control =
-          form_util::GetFormControlByRendererId(field_id)) {
+          form_util::GetFormControlByRendererId(document, field_id)) {
     switch (action_type) {
       case mojom::FieldActionType::kReplaceAll:
         if (!form_util::IsAutofillableElement(form_control)) {
@@ -1521,10 +1501,8 @@ void AutofillAgent::ApplyFieldAction(
                                    /*smart_replace=*/true);
             break;
           }
-          case mojom::FieldActionType::kReplaceSelectionForAtMemory: {
-            at_memory_handler_.ReplaceSelectionForAtMemory(field_id, value);
+          case mojom::FieldActionType::kReplaceSelectionForAtMemory:
             break;
-          }
           case mojom::FieldActionType::kSelectAll:
             DCHECK(value.empty());
             form_control.SelectText(/*select_all=*/true);
@@ -1536,7 +1514,7 @@ void AutofillAgent::ApplyFieldAction(
         // pattern in order to ensure we're not holding a reference to a
         // disconnected element.
         form_control = form_util::GetFormControlByRendererId(
-            form_util::GetFieldRendererId(form_control));
+            GetDocument(), form_util::GetFieldRendererId(form_control));
         if (form_control) {
           if (WebFormElement form_element =
                   form_control.GetOwningFormForAutofill()) {
@@ -1550,44 +1528,34 @@ void AutofillAgent::ApplyFieldAction(
     return;
   }
 
-  switch (action_persistence) {
-    case mojom::ActionPersistence::kPreview:
-      if (WebElement content_editable =
-              form_util::GetContentEditableByRendererId(field_id)) {
+  if (WebElement content_editable =
+          form_util::GetContentEditableByRendererId(document, field_id)) {
+    switch (action_persistence) {
+      case mojom::ActionPersistence::kPreview:
         // TODO(crbug.com/488311191): Implement for contenteditable.
         NOTIMPLEMENTED() << "Previewing on contenteditables is not implemented";
-      }
-      break;
-    case mojom::ActionPersistence::kFill:
-      switch (action_type) {
-        case mojom::FieldActionType::kReplaceAll:
-          if (WebElement content_editable =
-                  form_util::GetContentEditableByRendererId(field_id)) {
+        break;
+      case mojom::ActionPersistence::kFill:
+        switch (action_type) {
+          case mojom::FieldActionType::kReplaceAll:
             content_editable.PasteText(WebString::FromUtf16(value),
                                        /*replace_all=*/true,
                                        /*smart_replace=*/true);
-          }
-          break;
+            break;
         case mojom::FieldActionType::kReplaceSelection:
-          if (WebElement content_editable =
-                  form_util::GetContentEditableByRendererId(field_id)) {
-            content_editable.PasteText(WebString::FromUtf16(value),
-                                       /*replace_all=*/false,
-                                       /*smart_replace=*/true);
-          }
+          content_editable.PasteText(WebString::FromUtf16(value),
+                                     /*replace_all=*/false,
+                                     /*smart_replace=*/true);
           break;
         case mojom::FieldActionType::kReplaceSelectionForAtMemory:
-          at_memory_handler_.ReplaceSelectionForAtMemory(field_id, value);
           break;
         case mojom::FieldActionType::kSelectAll:
           DCHECK(value.empty());
-          if (WebElement content_editable =
-                  form_util::GetContentEditableByRendererId(field_id)) {
-            content_editable.SelectText(/*select_all=*/true);
-          }
+          content_editable.SelectText(/*select_all=*/true);
           break;
-      }
+        }
       break;
+    }
   }
 }
 
@@ -1595,7 +1563,7 @@ void AutofillAgent::SetSuggestionAvailability(
     FieldRendererId field_id,
     mojom::AutofillSuggestionAvailability suggestion_availability) {
   WebFormControlElement form_control =
-      form_util::GetFormControlByRendererId(field_id);
+      form_util::GetFormControlByRendererId(GetDocument(), field_id);
   if (!form_control) {
     return;
   }
@@ -1607,7 +1575,7 @@ void AutofillAgent::AcceptDataListSuggestion(
     FieldRendererId field_id,
     const std::u16string& suggested_value) {
   WebFormControlElement form_control =
-      form_util::GetFormControlByRendererId(field_id);
+      form_util::GetFormControlByRendererId(GetDocument(), field_id);
   if (!form_control) {
     return;
   }
@@ -1678,10 +1646,6 @@ bool AutofillAgent::ShouldThrottleAskForValuesToFill(
   auto may_throttle = [](AutofillSuggestionTriggerSource trigger_source) {
     using enum AutofillSuggestionTriggerSource;
     switch (trigger_source) {
-      case kAtMemoryContextMenu:
-      case kAtMemoryDoubleCtrl:
-      case kAtMemoryInactivityNudge:
-      case kAtMemoryKeyboardShortcut:
       case kComposeDelayedProactiveNudge:
       case kComposeDialogLostFocus:
       case kManualFallbackPasswords:
@@ -1833,8 +1797,12 @@ void AutofillAgent::ShowSuggestions(
     }
   }
 
+  WebDocument document =
+      base::FeatureList::IsEnabled(features::kAutofillRequireSameDocument)
+          ? GetDocument()
+          : element.GetDocument();
   if (config_.secure_context_required &&
-      !element.GetDocument().IsSecureContext()) {
+      (!document || !document.IsSecureContext())) {
     LOG(WARNING) << "Autofill suggestions are disabled because the document "
                     "isn't a secure context.";
     return;
@@ -1857,14 +1825,14 @@ void AutofillAgent::ShowSuggestions(
     autofill_driver->AskForValuesToFill(form, field.renderer_id(),
                                         GetCaretBounds(), trigger_source,
                                         password_request);
-    at_memory_handler_.MaybeUpdateAskForValuesToFill(element, trigger_source);
   }
 }
 
 void AutofillAgent::ShowSuggestionsForContentEditable(
     const blink::WebElement& element,
     AutofillSuggestionTriggerSource trigger_source) {
-  std::optional<FormData> form = form_util::FindFormForContentEditable(element);
+  std::optional<FormData> form =
+      form_util::FindFormForContentEditable(GetDocument(), element);
   if (!form) {
     return;
   }
@@ -1881,7 +1849,6 @@ void AutofillAgent::ShowSuggestionsForContentEditable(
     autofill_driver->AskForValuesToFill(*form, field.renderer_id(),
                                         GetCaretBounds(), trigger_source,
                                         std::nullopt);
-    at_memory_handler_.MaybeUpdateAskForValuesToFill(element, trigger_source);
   }
 }
 
@@ -1916,7 +1883,7 @@ void AutofillAgent::ObserveFieldVisibility(
     FieldRendererId field_id,
     mojo::PendingRemote<mojom::AutofillVisibilityObserver> observer) {
   if (WebFormControlElement element =
-          form_util::GetFormControlByRendererId(field_id)) {
+          form_util::GetFormControlByRendererId(GetDocument(), field_id)) {
     mojo::Remote<mojom::AutofillVisibilityObserver> remote(std::move(observer));
     auto callback = base::BindOnce(
         [](mojo::Remote<mojom::AutofillVisibilityObserver> remote) {
@@ -1943,7 +1910,7 @@ void AutofillAgent::DoFillFieldWithValue(std::u16string_view value,
 
 void AutofillAgent::ScrollFieldIntoView(FieldRendererId field_id) {
   WebFormControlElement element =
-      form_util::GetFormControlByRendererId(field_id);
+      form_util::GetFormControlByRendererId(GetDocument(), field_id);
   if (!element) {
     return;
   }
@@ -1983,7 +1950,7 @@ void AutofillAgent::ExtractFormWithField(
     return;
   }
   if (WebFormControlElement form_control =
-          form_util::GetFormControlByRendererId(field_id)) {
+          form_util::GetFormControlByRendererId(document, field_id)) {
     if (std::optional<FormData> form =
             ExtractFormData(document,
                             form_util::GetFormRendererId(
@@ -1994,9 +1961,9 @@ void AutofillAgent::ExtractFormWithField(
     }
   }
   if (WebElement contenteditable =
-          form_util::GetContentEditableByRendererId(field_id)) {
+          form_util::GetContentEditableByRendererId(document, field_id)) {
     std::move(callback).Run(
-        form_util::FindFormForContentEditable(contenteditable));
+        form_util::FindFormForContentEditable(document, contenteditable));
     return;
   }
   // TODO(crbug.com/583682385): Extracting the form of a custom form control
@@ -2268,7 +2235,6 @@ void AutofillAgent::DidCompleteFocusChangeInFrame() {
 void AutofillAgent::DidReceiveLeftMouseDownOrGestureTapInNode(
     const WebNode& node) {
   DCHECK(node);
-  at_memory_handler_.DidReceiveLeftMouseDownOrGestureTapInNode(node);
   WebElement contenteditable;
   const bool is_focused =
       node.Focused() || ((contenteditable = node.RootEditableElement()) &&
@@ -2287,7 +2253,9 @@ void AutofillAgent::DidReceiveLeftMouseDownOrGestureTapInNode(
 
 void AutofillAgent::DidReceiveLeftPointerDownBeforeDispatch(
     const blink::WebNode& target_node) {
+#if !BUILDFLAG(IS_ANDROID)
   javascript_autofill_tracker_.HandlePointerdown(target_node);
+#endif
 }
 
 void AutofillAgent::SelectControlSelectionChanged(
@@ -2337,7 +2305,7 @@ void AutofillAgent::SelectFieldOptionsChanged(
 void AutofillAgent::BatchSelectOptionChange(FieldRendererId element_id) {
   select_option_change_batch_timer_.erase(element_id);
   WebFormControlElement element =
-      form_util::GetFormControlByRendererId(element_id);
+      form_util::GetFormControlByRendererId(GetDocument(), element_id);
   if (!element) {
     return;
   }
@@ -2450,7 +2418,9 @@ void AutofillAgent::JavaScriptSetValue(WebFormControlElement element,
                                        const WebString& old_value,
                                        bool was_autofilled,
                                        bool value_changed) {
+#if !BUILDFLAG(IS_ANDROID)
   javascript_autofill_tracker_.OnJavaScriptSetValue(element, old_value);
+#endif
 
   if (!form_util::IsAccessible(element) || !value_changed) {
     return;
@@ -2511,6 +2481,7 @@ mojom::AutofillDriver* AutofillAgent::unsafe_autofill_driver() {
   return autofill_driver_.get();
 }
 
+#if !BUILDFLAG(IS_ANDROID)
 void AutofillAgent::OnJavaScriptAutofillDetected(
     blink::WebFormControlElement trigger_field,
     std::vector<mojom::JavaScriptFieldModificationPtr> field_modifications,
@@ -2527,5 +2498,6 @@ void AutofillAgent::OnJavaScriptAutofillDetected(
     }
   }
 }
+#endif
 
 }  // namespace autofill

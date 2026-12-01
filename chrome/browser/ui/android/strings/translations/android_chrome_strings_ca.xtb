@@ -150,7 +150,6 @@ Per veure més opcions de configuració que utilitzin dades per millorar la teva
 <translation id="1543035591122163372">Inicia la sessió per obtenir les teves contrasenyes i més de <ph name="DEVICE_TYPE" /></translation>
 <translation id="1544084554881119930">Les formes de pagament i les adreces no s'encriptaran. L'historial de navegació de Chrome no se sincronitzarà.
 Només les persones que sàpiguen la teva frase de contrasenya podran llegir les dades encriptades. La frase de contrasenya no s'envia a Google, i Google tampoc no l'emmagatzema. Si oblides la frase de contrasenya o vols canviar aquesta opció de configuració, <ph name="BEGIN_LINK" />esborra les dades de Chrome del compte<ph name="END_LINK" />.</translation>
-<translation id="1544826120773021464">Per gestionar el teu Compte de Google, toca el botó Gestiona el compte</translation>
 <translation id="1549000191223877751">Mou a l'altra finestra</translation>
 <translation id="1553358976309200471">Actualitza Chrome</translation>
 <translation id="1554352084785952638"><ph name="SEARCH_ENGINE" /> per a <ph name="SEARCH_TERMS" /></translation>
@@ -167,7 +166,6 @@ Només les persones que sàpiguen la teva frase de contrasenya podran llegir les
 <translation id="1600756129506222718"><ph name="TAB_TITLE" />, pestanya de compartició</translation>
 <translation id="1601378265092360672">Les dades de navegació inclouen l'historial de navegació, les galetes i altres dades de llocs web, les imatges i els fitxers desats a la memòria cau, i les pestanyes obertes</translation>
 <translation id="160275202205869636">Quan l'opció està activada, utilitza i desa les dades al teu Compte de Google. Quan està desactivada, les dades només es desen en aquest dispositiu.</translation>
-<translation id="160403827062749147">Et donem la benvinguda a Google Chrome, el navegador més segur del món</translation>
 <translation id="1628019612362412531">{NUM_SELECTED,plural, =1{Suprimeix 1 element seleccionat}other{Suprimeix # elements seleccionats}}</translation>
 <translation id="1639239467298939599">S'està carregant</translation>
 <translation id="1641113438599504367">Navegació segura</translation>
@@ -212,6 +210,7 @@ Només les persones que sàpiguen la teva frase de contrasenya podran llegir les
 <translation id="1820408774134375111">Full inferior d'inici de sessió</translation>
 <translation id="1824902652744048041">Toca Suprimeix les dades de navegació</translation>
 <translation id="1829244130665387512">Cerca a la pàgina</translation>
+<translation id="1831587114257679402">Dissenyat per oferir seguretat perquè puguis navegar amb confiança</translation>
 <translation id="1832459821645506983">Sí, endavant</translation>
 <translation id="1845958458910716240">Per protegir les teves dades, permet que Chrome suprimeixi els permisos dels llocs web que no has visitat recentment</translation>
 <translation id="1851551847729706116">S'està compartint <ph name="TAB_NAME" /> en aquesta pestanya</translation>
@@ -283,6 +282,7 @@ Només les persones que sàpiguen la teva frase de contrasenya podran llegir les
 <translation id="2122601567107267586">L'aplicació no s'ha pogut obrir</translation>
 <translation id="2128579426409352593"><ph name="TAB_TITLE" />, pestanya de compartició fixada multiseleccionada</translation>
 <translation id="213279576345780926">Pestanya <ph name="TAB_TITLE" /> tancada</translation>
+<translation id="2133857665503360653">Torna a provar <ph name="FILE_NAME" /></translation>
 <translation id="2138283760993967204">Icona Gestiona</translation>
 <translation id="2138632817776076519"><ph name="TAB_TITLE" />, pestanya de gravació seleccionada</translation>
 <translation id="2141396931810938595">Segons l'ús que en fas</translation>
@@ -386,6 +386,7 @@ Només les persones que sàpiguen la teva frase de contrasenya podran llegir les
 <translation id="2496180316473517155">Historial de navegació</translation>
 <translation id="250020030759455918">Veuràs l'estat de l'inici de sessió a <ph name="SITE_NAME" />, les dades de navegació i les dades del lloc web a Chrome</translation>
 <translation id="2501278716633472235">Torna</translation>
+<translation id="2505742559092758182">{COUNT,plural, =1{# baixada en curs}other{# baixades en curs}}</translation>
 <translation id="2510106555128151389">S'està instal·lant <ph name="WEBAPK_NAME" />...</translation>
 <translation id="2512234228327349533">Cerca opcions de compra</translation>
 <translation id="2513403576141822879">Per trobar més opcions de configuració relacionades amb la privadesa, la seguretat i la recollida de dades, consulta <ph name="BEGIN_LINK" />Sincronització i serveis de Google<ph name="END_LINK" /></translation>
@@ -449,6 +450,7 @@ Només les persones que sàpiguen la teva frase de contrasenya podran llegir les
 <translation id="2762000892062317888">ara mateix</translation>
 <translation id="276378135349383280">Mostra Gemini a la barra d'eines inferior</translation>
 <translation id="276969039800130567">Inici de sessió com a <ph name="USER_EMAIL_ADDRESS" />.</translation>
+<translation id="2770082596325051055">Posa en pausa <ph name="FILE_NAME" /></translation>
 <translation id="2777555524387840389">Queden <ph name="SECONDS" /> segons</translation>
 <translation id="2779651927720337254">ha fallat</translation>
 <translation id="2781151931089541271">Queda 1 segon</translation>
@@ -530,6 +532,7 @@ Només les persones que sàpiguen la teva frase de contrasenya podran llegir les
 <translation id="3036750288708366620"><ph name="BEGIN_LINK" />Obteniu ajuda<ph name="END_LINK" /></translation>
 <translation id="3037177537145227281">Estàs fent un seguiment del preu</translation>
 <translation id="3037517125981011456">Mostra sol·licituds per iniciar la sessió a Chrome</translation>
+<translation id="3038505649933066250">Filtra per data</translation>
 <translation id="3044436568790455247">Tria un dispositiu s'ha obert a alçada completa.</translation>
 <translation id="3057938290530993634">Mantén premuts els llocs web que més visites per fixar-los i accedir-hi fàcilment la propera vegada</translation>
 <translation id="3060635849835183725">{BOOKMARKS_COUNT,plural, =1{<ph name="BOOKMARKS_COUNT_ONE" /> adreça d'interès}other{<ph name="BOOKMARKS_COUNT_MANY" /> adreces d'interès}}</translation>
@@ -576,6 +579,7 @@ Només les persones que sàpiguen la teva frase de contrasenya podran llegir les
 <translation id="3243650379537999343">Dibuixa</translation>
 <translation id="3244271242291266297">MM</translation>
 <translation id="3245429137663807393">Si també comparteixes els informes d'ús de Chrome, aquests informes inclouen els URL que visites</translation>
+<translation id="3248185426436836442">Pendent</translation>
 <translation id="3250563604907490871">Les descripcions de les imatges es reprendran quan et connectis a la Wi-Fi</translation>
 <translation id="3254409185687681395">Afegeix aquesta pàgina a les adreces d'interès</translation>
 <translation id="3265093782546847662">Totes les pàgines de <ph name="DOMAIN" /></translation>
@@ -615,7 +619,7 @@ Només les persones que sàpiguen la teva frase de contrasenya podran llegir les
 <translation id="3435914367318771664">Afegeix la pestanya a un grup nou</translation>
 <translation id="3439276997620616816">Trobaràs les teves pestanyes recents aquí</translation>
 <translation id="3443221991560634068">Torna a carregar la pàgina actual</translation>
-<translation id="3444179773590444986">Vols compartir suggeriments sobre el tema fosc per als llocs web?</translation>
+<translation id="3444179773590444986">Vols compartir comentaris sobre el tema fosc per als llocs web?</translation>
 <translation id="3452832259067974318">Amb la finalitat de protegir la teva privadesa, Chrome no emplenarà automàticament la contrasenya en aquest camp.</translation>
 <translation id="3474624961160222204">Continua com a <ph name="NAME" /></translation>
 <translation id="3478363558367712427">Pots triar el motor de cerca que prefereixis</translation>
@@ -695,6 +699,7 @@ Només les persones que sàpiguen la teva frase de contrasenya podran llegir les
 <translation id="3740290940447881599">Assegura't que confies en aquest lloc web</translation>
 <translation id="3740525748616366977">La cerca per veu no està disponible en aquest dispositiu</translation>
 <translation id="3749289110408117711">Nom del fitxer</translation>
+<translation id="3751708358601675711">Edita el seguiment de preus</translation>
 <translation id="3756823472711156529">Restaura el grup</translation>
 <translation id="3759306015475526475">Gestiona la configuració de les dades d'ús i d'error</translation>
 <translation id="3763110477555836428">S'utilitzarà un número de targeta virtual per a l'emplenament quan tramitis una compra amb aquesta targeta a fi de protegir les teves dades reals. Gestiona-ho a Google Wallet. <ph name="BEGIN_LINK1" />Més informació sobre les targetes virtuals<ph name="END_LINK1" /></translation>
@@ -787,6 +792,7 @@ Només les persones que sàpiguen la teva frase de contrasenya podran llegir les
 <translation id="4121654769234887259">No caldrà que recordis aquesta contrasenya. Es desarà al gestor de contrasenyes de Google per a <ph name="USERNAME" />.</translation>
 <translation id="4128312955780560730">Bloqueja les pestanyes d'incògnit</translation>
 <translation id="4132137475637520539">Permet que s'hi uneixi tothom que tingui l'enllaç</translation>
+<translation id="4132969033912447558">Reprèn <ph name="FILE_NAME" /></translation>
 <translation id="4136632885151622181"><ph name="TAB_TITLE" />, pestanya de gravació fixada multiseleccionada</translation>
 <translation id="4137746084635924146">Idioma actual del dispositiu</translation>
 <translation id="414128724510021958">Llocs web per a ordinadors sol·licitats de manera predeterminada</translation>
@@ -862,7 +868,6 @@ Només les persones que sàpiguen la teva frase de contrasenya podran llegir les
 <translation id="4374192654218566997">\n\nTambé pots suprimir aquestes dades d'aquest dispositiu:</translation>
 <translation id="4378154925671717803">Telèfon</translation>
 <translation id="4380055775103003110">Si el problema persisteix, pots provar altres maneres de continuar a <ph name="SITE_ETLD_PLUS_ONE" />.</translation>
-<translation id="4381351546374507910">Inicia la sessió per obtenir les teves adreces d'interès, contrasenyes i informació d'Emplenament automàtic en tots els teus dispositius.</translation>
 <translation id="4384468725000734951">S'utilitza Sogou per a la cerca</translation>
 <translation id="4387647248986092471">Crea un bloqueig de perfil al cotxe</translation>
 <translation id="4387817230000841154">Obre les baixades</translation>
@@ -917,6 +922,7 @@ Només les persones que sàpiguen la teva frase de contrasenya podran llegir les
 <translation id="4585793705637313973">Edita la pàgina</translation>
 <translation id="4587589328781138893">Llocs web</translation>
 <translation id="4587590257937792551">Chrome té una barra d'eines inferior nova, dissenyada per a la teva comoditat. Pots tornar a canviar-ho en qualsevol moment a la <ph name="BEGIN_LINK" />configuració<ph name="END_LINK" />.</translation>
+<translation id="4592634244097223647">Pregunta a Google sobre aquesta imatge</translation>
 <translation id="4594952190837476234">Aquesta pàgina sense connexió és del dia <ph name="CREATION_TIME" /> i pot ser diferent de la versió en línia.</translation>
 <translation id="4595237294768457124">Obre una pàgina Pestanya nova</translation>
 <translation id="4595276580892809760">Adjunta imatges de la galeria</translation>
@@ -976,7 +982,6 @@ Només les persones que sàpiguen la teva frase de contrasenya podran llegir les
 <translation id="4777866634702576038">Vols suprimir el grup de pestanyes?</translation>
 <translation id="4778653490315793244">Encara no hi ha res per mostrar</translation>
 <translation id="4782929588435725897"><ph name="SEARCH_ENGINE" /> és el teu motor de cerca predeterminat</translation>
-<translation id="4784349455504343791"><ph name="WEBSITE_ORIGIN" /> vol utilitzar informació personal de la teva cartera digital.</translation>
 <translation id="4787736314074622408">Vols suprimir <ph name="ITEM_TITLE" />?</translation>
 <translation id="4793679854893018356">Informació sobre com et protegeix Chrome</translation>
 <translation id="4794291718671962615">(<ph name="MEGABYTES" />) <ph name="URL" /></translation>
@@ -1099,6 +1104,7 @@ Només les persones que sàpiguen la teva frase de contrasenya podran llegir les
 <translation id="5257142004843671642">Canvia la mida del tauler lateral</translation>
 <translation id="5264813352784073502">24 darreres hores</translation>
 <translation id="5267572070504076962">Activa Navegació segura per obtenir protecció contra llocs web perillosos</translation>
+<translation id="526760395289305534">Desplega o replega les pestanyes verticals</translation>
 <translation id="5273031377282080577">El teu administrador gestiona aquesta opció de configuració.</translation>
 <translation id="5284295735376057059">Propietats del document</translation>
 <translation id="5286907366254680517">Detectat</translation>
@@ -1122,7 +1128,6 @@ Només les persones que sàpiguen la teva frase de contrasenya podran llegir les
 <translation id="5370504953185181057"><ph name="TAB_TITLE" />, pestanya d'incògnit de compartició fixada</translation>
 <translation id="5375374982898812658">Perdràs immediatament l'accés al grup de pestanyes "<ph name="GROUP_NAME" />" i se suprimirà de tots els teus dispositius</translation>
 <translation id="537865165090710757">Desa i comparteix</translation>
-<translation id="5390367025924544771"><ph name="WEBSITE_ORIGIN" /> vol utilitzar informació personal de la teva cartera digital. Continua només si hi confies. Els llocs web perillosos poden enganyar-te perquè revelis dades com ara el teu nom legal o el número del document d'identitat.</translation>
 <translation id="5395376160638294582">Assegura't de poder utilitzar sempre les dades de Chrome al teu Compte de Google</translation>
 <translation id="5397794290049113714">Usuari</translation>
 <translation id="539881862970320163">S'ha suggerit una contrasenya segura. El teclat està amagat.</translation>
@@ -1134,6 +1139,7 @@ Només les persones que sàpiguen la teva frase de contrasenya podran llegir les
 <translation id="5415871492522952905">Tindràs el teu historial i les teves pestanyes en tots els dispositius perquè puguis continuar el que estaves fent</translation>
 <translation id="542073632571549028"><ph name="MEMBER_FULL_NAME" /> (<ph name="EMAIL" />) perdrà immediatament l'accés al grup de pestanyes "<ph name="GROUP_NAME" />"</translation>
 <translation id="5424588387303617268">GB disponibles: <ph name="GIGABYTES" /></translation>
+<translation id="5430861625274552852">Pregunta sobre el contingut d'una pàgina o compara diverses pestanyes</translation>
 <translation id="543271133149552180"><ph name="TAB_TITLE" />, pestanya d'incògnit multiseleccionada d'imatge sobre imatge</translation>
 <translation id="5436928407363358055">Per continuar fàcilment des d'on ho vas deixar, sincronitza l'historial i les pestanyes</translation>
 <translation id="5438292632479953702">Torna a baixar</translation>
@@ -1170,6 +1176,7 @@ Només les persones que sàpiguen la teva frase de contrasenya podran llegir les
 <translation id="557018954714092179">Crea una carpeta</translation>
 <translation id="5578795271662203820">Cerca aquesta imatge a <ph name="SEARCH_ENGINE" /></translation>
 <translation id="558563010977877295">Obre una pàgina o un conjunt de pàgines determinats</translation>
+<translation id="5594132774273121146">Usuari i compte</translation>
 <translation id="5596627076506792578">Més opcions</translation>
 <translation id="5599455543593328020">Mode d'incògnit</translation>
 <translation id="5601180634394228718">Per veure més opcions de configuració que utilitzin dades per millorar la teva experiència de Chrome, ves a <ph name="BEGIN_LINK" />Serveis de Google<ph name="END_LINK" />.</translation>
@@ -1227,6 +1234,7 @@ Només les persones que sàpiguen la teva frase de contrasenya podran llegir les
 <translation id="583281660410589416">Desconegut</translation>
 <translation id="5833984609253377421">Comparteix l'enllaç</translation>
 <translation id="5839058148541733625">El dinosaure de Chrome</translation>
+<translation id="5839059463554891940">Seguretat i protecció</translation>
 <translation id="5841444063256914865">Vols baixar "<ph name="FILE_NAME" />" igualment?</translation>
 <translation id="5847265694842662173">Chrome ha impedit que els llocs web abusius i els que no s'utilitzen enviïn notificacions</translation>
 <translation id="5848257610304005265">Vols obrir el PDF amb <ph name="APP_NAME" />?</translation>
@@ -1343,7 +1351,6 @@ Per exemple, és possible que alguns llocs web responguin a aquesta sol·licitud
 <translation id="6259107733340311168">El full inferior de l'avís d'exempció de responsabilitat dels senyals d'Enterprise s'ha obert a alçada completa</translation>
 <translation id="6260260490042862943">Controls del lloc web</translation>
 <translation id="6264376385120300461">Baixa igualment</translation>
-<translation id="6264485186158353794">Torna a una pàgina segura</translation>
 <translation id="6267106249090587268">Notificacions <ph name="SEPARATOR" /> Chrome ha suprimit aquests permisos perquè el lloc web conté contingut brossa o enganyós</translation>
 <translation id="6276708887952587684">Mostra el codi font de la pàgina</translation>
 <translation id="62768169905160414">Copia el fotograma</translation>
@@ -1462,7 +1469,6 @@ Per exemple, és possible que alguns llocs web responguin a aquesta sol·licitud
 <translation id="6659594942844771486">Tab</translation>
 <translation id="666731172850799929">Obre a <ph name="APP_NAME" /></translation>
 <translation id="6669390930482049506">Notifica-m'ho</translation>
-<translation id="6670742294143102726">Selecciona una o més pestanyes per afegir-les a la cerca</translation>
 <translation id="6671495933530132209">Copia la imatge</translation>
 <translation id="6672697278890207089">Introduïu la vostra contrasenya</translation>
 <translation id="6675622031235530028">Mantén premut Ctrl+Q per sortir</translation>
@@ -1485,7 +1491,7 @@ Per exemple, és possible que alguns llocs web responguin a aquesta sol·licitud
 <translation id="6746338529702829275">Revisa les dades del compte</translation>
 <translation id="6751521182688001123">Obre ràpidament una pestanya nova. Mantingues premuda aquesta drecera per editar-la.</translation>
 <translation id="6754359471209693699">Inicia una cerca nova</translation>
-<translation id="6756507620369789050">Comparteix suggeriments</translation>
+<translation id="6756507620369789050">Comparteix comentaris</translation>
 <translation id="6762511428368667596"><ph name="NAME" />, <ph name="EMAIL" />.</translation>
 <translation id="6764137532716892442">Grup de pestanyes compartit <ph name="GROUP_TITLE" /> amb activitat nova</translation>
 <translation id="6783664456110886353">{TAB_COUNT,plural, =1{Es tancaran <ph name="INCOGNITO_TAB_COUNT" /> pestanyes d'incògnit i <ph name="TAB_COUNT_ONE" /> pestanya més}other{Es tancaran <ph name="INCOGNITO_TAB_COUNT" /> pestanyes d'incògnit i <ph name="TAB_COUNT_MANY" /> pestanyes més}}</translation>
@@ -1728,6 +1734,7 @@ Per canviar aquesta opció de configuració, <ph name="BEGIN_LINK" />suprimeix l
 <translation id="7597601275223325603">{NUMBER_OF_TABS,plural, =1{<ph name="TABS_COUNT_ONE" /> pestanya estàndard}other{<ph name="TABS_COUNT_MANY" /> pestanyes estàndard}}</translation>
 <translation id="7603168929588204083">La data no és vàlida</translation>
 <translation id="7605594153474022051">La sincronització no funciona</translation>
+<translation id="7607002721634913082">En pausa</translation>
 <translation id="7608245556672190037">El full d'activació de les troballes de Chrome s'ha obert a alçada completa</translation>
 <translation id="7612619742409846846">Has iniciat la sessió a Google com a</translation>
 <translation id="7612989789287281429">S'està iniciant la sessió…</translation>
@@ -1836,6 +1843,7 @@ Per canviar aquesta opció de configuració, <ph name="BEGIN_LINK" />suprimeix l
 <translation id="800155843932969169">Crea i emmagatzema les teves contrasenyes de manera segura, inicia la sessió més ràpidament i identifica els problemes de seguretat de les contrasenyes per protegir-te</translation>
 <translation id="8004582292198964060">Navegador</translation>
 <translation id="8006630792898017994">Espai o Tab</translation>
+<translation id="802154636333426148">Error de baixada</translation>
 <translation id="8023190977980579548"><ph name="TAB_TITLE" />, pestanya d'incògnit de compartició fixada multiseleccionada</translation>
 <translation id="8025972204417227828">Afegeix</translation>
 <translation id="8027863900915310177">Tria on vols fer la baixada</translation>
@@ -1843,6 +1851,7 @@ Per canviar aquesta opció de configuració, <ph name="BEGIN_LINK" />suprimeix l
 <translation id="8032569120109842252">Seguint</translation>
 <translation id="8035522026858423976"><ph name="TAB_TITLE" />, pestanya d'incògnit silenciada seleccionada</translation>
 <translation id="8036587585440959897">Algunes extensions poden afegir motors de cerca a Chrome.</translation>
+<translation id="803703704549420287">Esborra els filtres</translation>
 <translation id="8037750541064988519">Queden <ph name="DAYS" /> dies</translation>
 <translation id="8037801708772278989">Comprovat ara mateix</translation>
 <translation id="804335162455518893">La targeta SD no s'ha trobat</translation>
@@ -1884,6 +1893,7 @@ Per canviar aquesta opció de configuració, <ph name="BEGIN_LINK" />suprimeix l
 <translation id="8152331954420209374">Ves a Lens</translation>
 <translation id="8153206878708357851">Commutar la navegació amb cursor de text</translation>
 <translation id="8154784523622173959">Personalitza el fons d'aquesta pàgina</translation>
+<translation id="8161480780962562636">Assegura't que les teves contrasenyes siguin segures, esbrina si estan en perill i obtén consells per protegir-te en línia</translation>
 <translation id="8163820386638255770">Per utilitzar i desar contrasenyes al teu Compte de Google, verifica la teva identitat</translation>
 <translation id="8174047975335711832">Informació del dispositiu</translation>
 <translation id="8175940240143658258">{ARCHIVED_TAB_COUNT,plural, =1{(1) element inactiu}other{(#) elements inactius}}</translation>
@@ -1898,7 +1908,6 @@ Per canviar aquesta opció de configuració, <ph name="BEGIN_LINK" />suprimeix l
 <translation id="8210770465353466621">Trobaràs les teves pestanyes aquí</translation>
 <translation id="8212799748012101103">Obre la cerca de pestanyes</translation>
 <translation id="8215740705341534369">Full lateral</translation>
-<translation id="8218622182176210845">Gestiona el compte</translation>
 <translation id="8221985041778490865">S'estan suprimint les dades de navegació</translation>
 <translation id="8223642481677794647">Menú de la targeta del tauler</translation>
 <translation id="82296173028782770">Edita la consulta de cerca: <ph name="SEARCH_QUERY" /></translation>
@@ -2029,6 +2038,7 @@ Per canviar aquesta opció de configuració, <ph name="BEGIN_LINK" />suprimeix l
 <translation id="8676789164135894283">Verificacions d'inici de sessió</translation>
 <translation id="867914734596684889">Mostra o amaga la barra d'adreces d'interès</translation>
 <translation id="8683039184091909753">imatge</translation>
+<translation id="8687103160920393343">Cancel·la <ph name="FILE_NAME" /></translation>
 <translation id="8688183792442786085"><ph name="TAB_TITLE" />, pestanya seleccionada</translation>
 <translation id="8694622119922491927">Per visitar aquest lloc web, <ph name="APP_NAME" /> necessita permís per accedir als dispositius d'interfície humana (HID). Pots canviar aquesta opció de configuració més endavant a Configuració &gt; Aplicacions &gt; Accés especial d'aplicacions.</translation>
 <translation id="8696297579102085705">Envia al teu dispositiu</translation>
@@ -2077,6 +2087,7 @@ Per canviar aquesta opció de configuració, <ph name="BEGIN_LINK" />suprimeix l
 <translation id="8865415417596392024">Dades de Chrome al teu compte</translation>
 <translation id="886968456388055613">Filtra per qui ha navegat</translation>
 <translation id="8872506776304248286">Obre a l'aplicació</translation>
+<translation id="8876112961028111440">Inicia la sessió per obtenir les teves adreces d'interès, contrasenyes, informació d'Emplenament automàtic i més en tots els teus dispositius.</translation>
 <translation id="8880275451109933094">Visualització de dues pàgines</translation>
 <translation id="8890668505403261809">Cerca a les pestanyes d'incògnit</translation>
 <translation id="8892234476517513962">Ja has iniciat la sessió</translation>
@@ -2157,7 +2168,6 @@ Per canviar aquesta opció de configuració, <ph name="BEGIN_LINK" />suprimeix l
 <translation id="9153056436992761257">Tria la posició que prefereixis</translation>
 <translation id="9157212632995922070">Tria un compte per continuar a <ph name="SITE_ETLD_PLUS_ONE" /></translation>
 <translation id="9158770349521403363">Comparteix només el contingut</translation>
-<translation id="9161172953291434881">Confies en aquest lloc web perquè accedeixi a les teves dades?</translation>
 <translation id="916607977885256133">Imatge sobre imatge</translation>
 <translation id="9168847423516963845">Mou la barra d'adreces a la part inferior</translation>
 <translation id="9169507124922466868">L'historial de navegació està obert fins a la meitat</translation>

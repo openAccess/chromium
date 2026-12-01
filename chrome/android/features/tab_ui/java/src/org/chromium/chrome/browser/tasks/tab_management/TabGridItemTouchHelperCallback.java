@@ -37,6 +37,7 @@ import org.chromium.chrome.browser.tasks.tab_management.TabSwitcherMessageManage
 import org.chromium.chrome.tab_ui.R;
 import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.feature_engagement.Tracker;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.SimpleRecyclerViewAdapter;
 import org.chromium.ui.recyclerview.widget.ItemTouchHelper2;
@@ -241,7 +242,7 @@ public class TabGridItemTouchHelperCallback extends TabListItemTouchHelperCallba
         } else {
             // In the Tab Switcher (GROUPED), the destination card can be an entire tab
             // group. Target the edge of that group based on drag direction.
-            Token destGroupId = destinationTab != null ? destinationTab.getTabGroupId() : null;
+            TabGroupId destGroupId = destinationTab != null ? destinationTab.getTabGroupId() : null;
             int newIndex;
             if (destGroupId != null) {
                 List<Tab> destinationTabs = tabModel.getTabsInGroup(destGroupId);
@@ -256,7 +257,7 @@ public class TabGridItemTouchHelperCallback extends TabListItemTouchHelperCallba
             }
             newIndex = adjustIndexBasedOnPinning(tabModel, currentTabId, newIndex);
             Tab currentTab = tabModel.getTabById(currentTabId);
-            Token tabGroupId = currentTab != null ? currentTab.getTabGroupId() : null;
+            TabGroupId tabGroupId = currentTab != null ? currentTab.getTabGroupId() : null;
             if (tabGroupId != null) {
                 tabModel.moveGroupToIndex(tabGroupId, newIndex);
             } else {
@@ -565,7 +566,7 @@ public class TabGridItemTouchHelperCallback extends TabListItemTouchHelperCallba
         Tab tab = tabModel.getTabById(tabId);
         if (tab == null) return false;
 
-        Token groupId = tab.getTabGroupId();
+        TabGroupId groupId = tab.getTabGroupId();
 
         // Check if the tab is in a shared group.
         return groupId == null || !hasCollaboration(tabToBeArchived);
@@ -649,7 +650,8 @@ public class TabGridItemTouchHelperCallback extends TabListItemTouchHelperCallba
 
         if (willMergingCreateNewGroup) {
             RecordUserAction.record("TabGroup.Created.DropToMergeV2");
-            mTabGroupCreationDialogManager.showDialog(hoveredCard.getTabGroupId(), tabModel);
+            mTabGroupCreationDialogManager.showDialog(
+                    TabGroupId.toOptionalToken(hoveredCard.getTabGroupId()), tabModel);
         } else {
             RecordUserAction.record("TabGrid.Drag.DropToMergeV2");
         }
@@ -667,7 +669,7 @@ public class TabGridItemTouchHelperCallback extends TabListItemTouchHelperCallba
         if (!mModel.isValidIndex(cardIndex)) return List.of();
         Token tabGroupId = mModel.getTabGroupIdForIndex(cardIndex);
         if (tabGroupId != null) {
-            return tabModel.getTabsInGroup(tabGroupId);
+            return tabModel.getTabsInGroup(TabGroupId.fromOptionalToken(tabGroupId));
         }
         PropertyModel model = mModel.get(cardIndex).model;
         @TabId int tabId = TabProperties.getTabId(model);
@@ -681,7 +683,7 @@ public class TabGridItemTouchHelperCallback extends TabListItemTouchHelperCallba
 
         // With the refactor flag off, a group card is a TAB card for one tab in the group, so
         // expand it to the whole group.
-        Token fallbackGroupId = tab.getTabGroupId();
+        TabGroupId fallbackGroupId = tab.getTabGroupId();
         if (fallbackGroupId != null) {
             return tabModel.getTabsInGroup(fallbackGroupId);
         }

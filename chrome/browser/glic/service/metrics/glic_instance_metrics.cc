@@ -5,7 +5,9 @@
 #include "chrome/browser/glic/service/metrics/glic_instance_metrics.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -21,6 +23,8 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "build/build_config.h"
+#include "chrome/browser/actor/actor_keyed_service.h"
 #include "chrome/browser/glic/glic_metrics.h"
 #include "chrome/browser/glic/glic_pref_names.h"
 #include "chrome/browser/glic/public/context/glic_sharing_manager.h"
@@ -37,6 +41,7 @@
 #include "chrome/browser/glic/service/glic_state_tracker.h"
 #include "chrome/browser/glic/service/metrics/glic_instance_helper_metrics.h"
 #include "chrome/browser/glic/service/metrics/glic_metrics_session_manager.h"
+#include "chrome/browser/glic/service/metrics/glic_structured_metrics_conversions.h"
 #include "chrome/browser/glic/service/metrics/metrics_types.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/common/chrome_features.h"
@@ -67,6 +72,32 @@ namespace glic {
 // User actions are not split by provider; histograms carry the provider split.
 
 namespace {
+
+struct GuestMilestoneSpec {
+  GlicInstanceMetrics::GuestMilestone milestone;
+  std::string_view metric_prefix;
+  bool suppress_during_blocking_fre;
+};
+
+constexpr auto kGuestMilestoneSpecs = std::to_array<GuestMilestoneSpec>({
+    {GlicInstanceMetrics::GuestMilestone::kActionable,
+     "Instance.TimeToActionable.", /*suppress_during_blocking_fre=*/false},
+    {GlicInstanceMetrics::GuestMilestone::kSubmittable,
+     "Instance.TimeToSubmittable.", /*suppress_during_blocking_fre=*/true},
+});
+
+static_assert(kGuestMilestoneSpecs.size() ==
+              GlicInstanceMetrics::kGuestMilestoneCount);
+static_assert([] {
+  for (size_t i = 0; i < GlicInstanceMetrics::kGuestMilestoneCount; ++i) {
+    if (static_cast<size_t>(kGuestMilestoneSpecs[i].milestone) != i ||
+        kGuestMilestoneSpecs[i].metric_prefix.empty() ||
+        kGuestMilestoneSpecs[i].metric_prefix.back() != '.') {
+      return false;
+    }
+  }
+  return true;
+}());
 
 SafeEmbedderKey ToSafeKey(const EmbedderKey& key) {
   return std::visit(
@@ -140,7 +171,7 @@ void RecordSelectionOverlayMetrics(
     reporter.RecordExactLinear("Instance.InputSubmitted.SelectionCount",
                                selection_areas_count, 10);
   }
-  if (base::FeatureList::IsEnabled(features::kGlicRegionSelectionLine)) {
+  if (features::IsGlicRegionSelectionLineAllowed()) {
     for (int count : polyline_point_counts) {
       reporter.RecordCounts1000(
           "Instance.InputSubmitted.Selection.PolylinePointCount", count);
@@ -150,56 +181,6 @@ void RecordSelectionOverlayMetrics(
 }
 
 #if BUILDFLAG(STRUCTURED_METRICS_ENABLED)
-// Translates the browser-side enum into the structured metrics enum generated
-// from structured.xml. Written as an exhaustive switch with no default so that
-// adding a ClientLoadErrorReason without adding the matching structured.xml
-// variant is a compile error rather than a silently mislabelled metric.
-// LINT.IfChange(ToStructuredReason)
-metrics::structured::events::v2::glic::GlicClientLoadErrorReason
-ToStructuredReason(ClientLoadErrorReason reason) {
-  using Reason =
-      metrics::structured::events::v2::glic::GlicClientLoadErrorReason;
-  switch (reason) {
-    case ClientLoadErrorReason::kUnknown:
-      return Reason::UNKNOWN;
-    case ClientLoadErrorReason::kUnavailable:
-      return Reason::UNAVAILABLE;
-    case ClientLoadErrorReason::kIneligibleAccount:
-      return Reason::INELIGIBLE_ACCOUNT;
-    case ClientLoadErrorReason::kLocationMismatch:
-      return Reason::LOCATION_MISMATCH;
-    case ClientLoadErrorReason::kDisabledByAdmin:
-      return Reason::DISABLED_BY_ADMIN;
-    case ClientLoadErrorReason::kOffline:
-      return Reason::OFFLINE;
-    case ClientLoadErrorReason::kSignIn:
-      return Reason::SIGN_IN;
-    case ClientLoadErrorReason::kCookieSyncFailed:
-      return Reason::COOKIE_SYNC_FAILED;
-    case ClientLoadErrorReason::kGuestLoadFailed:
-      return Reason::GUEST_LOAD_FAILED;
-    case ClientLoadErrorReason::kGuestProcessGone:
-      return Reason::GUEST_PROCESS_GONE;
-    case ClientLoadErrorReason::kClientError:
-      return Reason::CLIENT_ERROR;
-    case ClientLoadErrorReason::kClientLoadTimeout:
-      return Reason::CLIENT_LOAD_TIMEOUT;
-    case ClientLoadErrorReason::kWarmedTimeout:
-      return Reason::WARMED_TIMEOUT;
-    case ClientLoadErrorReason::kGuestOriginBlocked:
-      return Reason::GUEST_ORIGIN_BLOCKED;
-    case ClientLoadErrorReason::kGuestApiNotAllowed:
-      return Reason::GUEST_API_NOT_ALLOWED;
-    case ClientLoadErrorReason::kPendingProviderChange:
-      return Reason::PENDING_PROVIDER_CHANGE;
-    case ClientLoadErrorReason::kGuestHttpClientError:
-      return Reason::GUEST_HTTP_CLIENT_ERROR;
-    case ClientLoadErrorReason::kGuestHttpServerError:
-      return Reason::GUEST_HTTP_SERVER_ERROR;
-  }
-}
-// LINT.ThenChange(//chrome/browser/glic/glic_enums.h:ClientLoadErrorReason)
-
 // Translates GlicInstanceMetrics::FreDecision into the structured metrics
 // enum; exhaustive so a new decision without a structured.xml variant fails
 // to compile.
@@ -218,6 +199,25 @@ metrics::structured::events::v2::glic::GlicFreDecision ToStructuredFreDecision(
       return Decision::INSTANCE_DESTROYED;
     case FreDecision::kAcceptedElsewhere:
       return Decision::ACCEPTED_ELSEWHERE;
+  }
+}
+
+// As above, for GlicInstanceMetrics::TurnEnd.
+metrics::structured::events::v2::glic::GlicTurnEnd ToStructuredTurnEnd(
+    GlicInstanceMetrics::TurnEnd end) {
+  using End = metrics::structured::events::v2::glic::GlicTurnEnd;
+  using TurnEnd = GlicInstanceMetrics::TurnEnd;
+  switch (end) {
+    case TurnEnd::kResponseCompleted:
+      return End::RESPONSE_COMPLETED;
+    case TurnEnd::kStoppedByUser:
+      return End::STOPPED_BY_USER;
+    case TurnEnd::kStoppedOther:
+      return End::STOPPED_OTHER;
+    case TurnEnd::kSuperseded:
+      return End::SUPERSEDED;
+    case TurnEnd::kInstanceDestroyed:
+      return End::INSTANCE_DESTROYED;
   }
 }
 #endif
@@ -296,6 +296,12 @@ bool GlicInstanceMetrics::CanRecordOptInImpression() const {
 }
 
 void GlicInstanceMetrics::OnOptinImpression() {
+  // TODO(b/587079823): This misses impressions after a peek-expand, which
+  // resets `native_fre_state_`.
+  if (native_fre_state_ == NativeFreState::kWaitingForAccept &&
+      !GlicEnabling::HasConsentedForProfile(profile_)) {
+    base::RecordAction(base::UserMetricsAction("Glic.Fre.UnexpectedWebFre"));
+  }
   // Remembered for the FRE attempt even when the UMA impression is
   // suppressed or disabled.
   guest_reported_opt_in_impression_ = true;
@@ -339,6 +345,10 @@ void GlicInstanceMetrics::OnOnboardingCompleted() {
 
 void GlicInstanceMetrics::OnOptinRejected() {
   RecordFreDecision(FreDecision::kNoThanks);
+}
+
+void GlicInstanceMetrics::OnUserInputHeldForOnboarding() {
+  held_input_pending_ = true;
 }
 
 void GlicInstanceMetrics::MaybeStartFreAttempt() {
@@ -500,6 +510,7 @@ void GlicInstanceMetrics::OnInstanceDestroyed() {
 
   session_manager_.OnOwnerDestroyed();
   RecordFreDecision(FreDecision::kInstanceDestroyed);
+  RecordTurnTerminated(TurnEnd::kInstanceDestroyed);
 
   if (visibility_tracker_ && visibility_tracker_->state()) {
     RecordTooltipClosedMetrics();
@@ -596,12 +607,9 @@ void GlicInstanceMetrics::OnVisibilityChanged(bool is_visible) {
   }
   if (!was_visible && is_visible) {
     MaybeResolvePendingResponse();
-    if (guest_actionable_.frame_submitted_while_hidden &&
-        !actionable_invocation_state_.start_time.is_null()) {
-      // The guest's frame was ready while the panel was briefly hidden; it's on
-      // screen as soon as the panel is shown again.
-      guest_actionable_.frame_submitted_while_hidden = false;
-      RecordTimeToActionable(base::TimeTicks::Now());
+    const base::TimeTicks now = base::TimeTicks::Now();
+    for (const GuestMilestoneSpec& spec : kGuestMilestoneSpecs) {
+      MaybeRecordFrameSubmittedWhileHidden(spec.milestone, now);
     }
   }
   MaybeRecordOptInImpression();
@@ -1011,10 +1019,15 @@ void GlicInstanceMetrics::OnClose(bool is_active_embedder) {
   MaybeRecordTimeToDismissWhileLoading();
   CancelNativeFreWait();
   invocation_load_state_ = {};
-  actionable_invocation_state_ = {};
-  // A frame submitted during this invocation is stale for the next one.
-  guest_actionable_.frame_submitted_while_hidden = false;
+  // Frames submitted during this invocation are stale for the next one.
+  for (GuestMilestoneSlot& slot : guest_milestones_) {
+    slot.invocation_state = {};
+  }
   opt_in_impression_recorded_for_current_open_ = false;
+  open_invocation_id_.reset();
+  // A prompt held in this open that was never released is restored by the
+  // client in a later session and reported as a plain submit then.
+  held_input_pending_ = false;
   open_start_time_ = base::TimeTicks();
 }
 
@@ -1119,6 +1132,11 @@ void GlicInstanceMetrics::UpdateNativeFreStateForShow(
     }
   } else if (options.fre_override == mojom::FreOverride::kNativeFre) {
     native_fre_state_ = NativeFreState::kWaitingForAccept;
+    for (const GuestMilestoneSpec& spec : kGuestMilestoneSpecs) {
+      if (spec.suppress_during_blocking_fre) {
+        MilestoneSlot(spec.milestone).invocation_state = {};
+      }
+    }
   } else if (options.invocation_source !=
              mojom::InvocationSource::kReshowInactive) {
     native_fre_state_ = NativeFreState::kNone;
@@ -1163,11 +1181,23 @@ void GlicInstanceMetrics::OnOpen(glic::mojom::InvocationSource source,
     }
     invocation_load_state_.embedder_type = embedder_type;
   }
-  if (!guest_actionable_.recorded) {
-    if (actionable_invocation_state_.start_time.is_null()) {
-      actionable_invocation_state_.start_time = now;
+  const bool is_unconsented = !GlicEnabling::HasConsentedForProfile(profile_);
+  for (const GuestMilestoneSpec& spec : kGuestMilestoneSpecs) {
+    GuestMilestoneSlot& slot = MilestoneSlot(spec.milestone);
+    if (spec.suppress_during_blocking_fre &&
+        native_fre_state_ == NativeFreState::kWaitingForAccept) {
+      // An unaccepted Native FRE dialog cannot submit prompts, so do not emit a
+      // 0ms sample or start timing while waiting on consent.
+      continue;
     }
-    actionable_invocation_state_.embedder_type = embedder_type;
+    if (slot.guest_state.recorded) {
+      continue;
+    }
+    if (slot.invocation_state.start_time.is_null()) {
+      slot.invocation_state.start_time = now;
+      slot.invocation_state.started_before_consent = is_unconsented;
+    }
+    slot.invocation_state.embedder_type = embedder_type;
   }
   last_invocation_source_ = source;
 
@@ -1198,6 +1228,8 @@ void GlicInstanceMetrics::OnOpen(glic::mojom::InvocationSource source,
       cui_trackers_.push_back(std::move(fre_tracker));
     }
     if (native_fre_state_ == NativeFreState::kWaitingForAccept) {
+      base::RecordAction(
+          base::UserMetricsAction("Glic.Fre.NativeFreTriggered"));
       if (base::FeatureList::IsEnabled(features::kGlicOptInImpressionMetrics) &&
           !opt_in_impression_recorded_for_current_open_) {
         RecordOptInImpression();
@@ -1206,7 +1238,7 @@ void GlicInstanceMetrics::OnOpen(glic::mojom::InvocationSource source,
       // screen as soon as the panel opens, before the web client is ready.
       RecordFreImpression();
       RecordPanelPresentationTime(now);
-      RecordTimeToActionable(now);
+      RecordMilestoneTime(GuestMilestone::kActionable, now);
     }
   }
 
@@ -1301,6 +1333,9 @@ void GlicInstanceMetrics::UninterruptActorTask() {
 void GlicInstanceMetrics::SetActiveInvocationId(
     std::optional<uint64_t> invocation_id) {
   active_invocation_id_ = invocation_id;
+  if (invocation_id.has_value()) {
+    open_invocation_id_ = invocation_id;
+  }
   active_invocation_start_time_ =
       invocation_id ? base::TimeTicks::Now() : base::TimeTicks();
   input_focused_for_current_invocation_ = false;
@@ -1310,7 +1345,7 @@ void GlicInstanceMetrics::OnClientLoadError(ClientLoadErrorReason reason) {
   CancelNativeFreWait();
 #if BUILDFLAG(STRUCTURED_METRICS_ENABLED)
   metrics::structured::events::v2::glic::ClientLoadError event;
-  event.SetReason(ToStructuredReason(reason));
+  event.SetReason(ToStructuredClientLoadErrorReason(reason));
   if (active_invocation_id_.has_value()) {
     event.SetInvocationId(*active_invocation_id_);
     event.SetElapsedMs((base::TimeTicks::Now() - active_invocation_start_time_)
@@ -1457,6 +1492,11 @@ void GlicInstanceMetrics::OnWebUiStateChanged(mojom::WebUiState state) {
           "Glic.Instance.WebUiStateChanged.PendingProviderChangeGeminiToGeic"));
       LogEvent(GlicInstanceEvent::kWebUiStatePendingProviderChangeGeminiToGeic);
       break;
+    case mojom::WebUiState::kProviderSwitchNoticeGeicToGemini:
+      base::RecordAction(base::UserMetricsAction(
+          "Glic.Instance.WebUiStateChanged.ProviderSwitchNoticeGeicToGemini"));
+      LogEvent(GlicInstanceEvent::kWebUiStateProviderSwitchNoticeGeicToGemini);
+      break;
   }
 }
 
@@ -1492,6 +1532,7 @@ void GlicInstanceMetrics::RecordPanelPresentationTime(
 }
 
 void GlicInstanceMetrics::OnWebClientCleared() {
+  web_client_mode_ = mojom::WebClientMode::kUnknown;
   tooltip_currently_visible_ = false;
   last_tooltip_impression_time_ = base::TimeTicks();
   tooltip_shown_in_session_ = false;
@@ -1507,14 +1548,29 @@ void GlicInstanceMetrics::OnNativeFreAccepted() {
       GetGlicProviderSpec(profile_).RequiresGeminiAccountEligibility()) {
     fre_accept_to_actionable_start_time_ = base::TimeTicks::Now();
   }
-  if (guest_actionable_.guest_frame_submitted) {
+  if (MilestoneSlot(GuestMilestone::kActionable)
+          .guest_state.guest_frame_submitted) {
     MaybeRecordAcceptToChatActionable(base::TimeTicks::Now());
   }
 }
 
 void GlicInstanceMetrics::OnWebFreAccepted() {
-  if (native_fre_state_ != NativeFreState::kNone ||
-      guest_actionable_.recorded || guest_actionable_.guest_frame_submitted ||
+  for (const GuestMilestoneSpec& spec : kGuestMilestoneSpecs) {
+    if (!spec.suppress_during_blocking_fre) {
+      continue;
+    }
+    GuestMilestoneSlot& slot = MilestoneSlot(spec.milestone);
+    if (slot.invocation_state.started_before_consent) {
+      // Clear any pre-consent timing even if the WebUI FRE screen already
+      // satisfied `kActionable`, so consent reading time cannot inflate
+      // `TimeToSubmittable` once chat becomes submittable.
+      slot.invocation_state = {};
+    }
+  }
+  const GuestMilestoneState& actionable_state =
+      MilestoneSlot(GuestMilestone::kActionable).guest_state;
+  if (native_fre_state_ != NativeFreState::kNone || actionable_state.recorded ||
+      actionable_state.guest_frame_submitted ||
       !fre_accept_to_actionable_start_time_.is_null() || !IsVisible() ||
       GlicEnabling::HasConsentedForProfile(profile_) ||
       !GetGlicProviderSpec(profile_).RequiresGeminiAccountEligibility()) {
@@ -1528,79 +1584,116 @@ void GlicInstanceMetrics::CancelNativeFreWait() {
   fre_accept_to_actionable_start_time_ = base::TimeTicks();
 }
 
-void GlicInstanceMetrics::OnGuestActionableMarkObserved(
+void GlicInstanceMetrics::OnGuestMilestoneMarkObserved(
+    GuestMilestone milestone,
     base::TimeTicks mark_time) {
-  if (guest_actionable_.actionable_mark_time.has_value()) {
+  GuestMilestoneSlot& slot = MilestoneSlot(milestone);
+  if (std::exchange(slot.guest_state.mark_observed, true)) {
     return;
   }
-  guest_actionable_.actionable_mark_time = mark_time;
-  const bool is_visible =
-      visibility_tracker_ ? visibility_tracker_->state() : false;
-  // When the panel is visible, active TimeToActionable waits for
-  // OnGuestFrameSubmitted() so it includes the compositor frame that renders
-  // the actionable state. When the panel was hidden before the mark arrived
-  // (but not yet closed), no visible frame will be produced, so record the
-  // Inactive variant immediately using the mark's timestamp.
-  if (!is_visible && !actionable_invocation_state_.start_time.is_null() &&
-      mark_time >= actionable_invocation_state_.start_time) {
-    RecordTimeToActionable(mark_time);
+  // When the panel is visible, active milestone timing waits for the
+  // compositor frame so it includes rendering the milestone state. When the
+  // panel was hidden before the mark arrived (but not yet closed), no visible
+  // frame will be produced, so record the Inactive variant immediately using
+  // the mark's timestamp.
+  if (!IsVisible() && !slot.invocation_state.start_time.is_null() &&
+      mark_time >= slot.invocation_state.start_time) {
+    RecordMilestoneTime(milestone, mark_time);
   }
 }
 
-void GlicInstanceMetrics::OnGuestFrameSubmitted() {
-  guest_actionable_.guest_frame_submitted = true;
+void GlicInstanceMetrics::OnGuestMilestoneFrameSubmitted(
+    GuestMilestone milestone) {
+  GuestMilestoneSlot& slot = MilestoneSlot(milestone);
+  slot.guest_state.guest_frame_submitted = true;
   if (IsVisible()) {
-    MaybeRecordAcceptToChatActionable(base::TimeTicks::Now());
-    RecordTimeToActionable(base::TimeTicks::Now());
-  } else if (!actionable_invocation_state_.start_time.is_null()) {
+    const base::TimeTicks now = base::TimeTicks::Now();
+    if (milestone == GuestMilestone::kActionable) {
+      MaybeRecordAcceptToChatActionable(now);
+    }
+    RecordMilestoneTime(milestone, now);
+  } else if (!slot.invocation_state.start_time.is_null()) {
     // `InsertVisualStateCallback` is requested while the guest is mounted and
     // visible, but the renderer's compositor frame can arrive after the panel
     // was hidden (during the 500ms hide-to-close debounce, while the guest is
     // still mounted). Remember it so if the user shows the panel again before
     // OnClose(), we still record when it appears on screen.
-    guest_actionable_.frame_submitted_while_hidden = true;
+    slot.invocation_state.frame_submitted_while_hidden = true;
   }
 }
 
 void GlicInstanceMetrics::OnGuestReset() {
-  const bool keep_recorded =
-      guest_actionable_.recorded &&
+  const bool keep_actionable_recorded =
+      MilestoneSlot(GuestMilestone::kActionable).guest_state.recorded &&
       native_fre_state_ == NativeFreState::kWaitingForAccept;
-  guest_actionable_ = {};
-  guest_actionable_.recorded = keep_recorded;
+  for (GuestMilestoneSlot& slot : guest_milestones_) {
+    slot.guest_state = {};
+    slot.invocation_state.frame_submitted_while_hidden = false;
+  }
+  MilestoneSlot(GuestMilestone::kActionable).guest_state.recorded =
+      keep_actionable_recorded;
   guest_reported_opt_in_impression_ = false;
 }
 
-bool GlicInstanceMetrics::IsWaitingForActionable() const {
-  return !guest_actionable_.recorded ||
-         (!guest_actionable_.guest_frame_submitted &&
-          (native_fre_state_ == NativeFreState::kWaitingForAccept ||
-           !fre_accept_to_actionable_start_time_.is_null()));
+bool GlicInstanceMetrics::IsWaitingForGuestMilestone(
+    GuestMilestone milestone) const {
+  const GuestMilestoneState& state = MilestoneSlot(milestone).guest_state;
+  if (milestone == GuestMilestone::kActionable) {
+    return !state.recorded ||
+           (!state.guest_frame_submitted &&
+            (native_fre_state_ == NativeFreState::kWaitingForAccept ||
+             !fre_accept_to_actionable_start_time_.is_null()));
+  }
+  return !state.recorded;
 }
 
-void GlicInstanceMetrics::RecordTimeToActionable(base::TimeTicks end_time) {
-  if (guest_actionable_.recorded) {
+void GlicInstanceMetrics::RecordMilestoneTime(GuestMilestone milestone,
+                                              base::TimeTicks end_time) {
+  const GuestMilestoneSpec& spec =
+      kGuestMilestoneSpecs[static_cast<size_t>(milestone)];
+  GuestMilestoneSlot& slot = MilestoneSlot(milestone);
+  if (std::exchange(slot.guest_state.recorded, true)) {
     return;
   }
-  guest_actionable_.recorded = true;
-  if (actionable_invocation_state_.start_time.is_null()) {
+  slot.invocation_state.frame_submitted_while_hidden = false;
+  if (slot.invocation_state.start_time.is_null()) {
+    return;
+  }
+  // Suppress samples whose open began before profile consent if consent has
+  // since flipped (e.g. via another tab, settings, or racing IPC before
+  // `OnWebFreAccepted()`), while preserving inline pre-consent opens where
+  // the composer becomes submittable while still unconsented.
+  if (spec.suppress_during_blocking_fre &&
+      slot.invocation_state.started_before_consent &&
+      GlicEnabling::HasConsentedForProfile(profile_)) {
+    slot.invocation_state = {};
     return;
   }
 
-  base::TimeDelta actionable_time =
-      end_time - actionable_invocation_state_.start_time;
-  if (actionable_invocation_state_.embedder_type != EmbedderType::kUnknown) {
-    bool is_visible =
-        visibility_tracker_ ? visibility_tracker_->state() : false;
-    std::string_view inactive_str = is_visible ? "" : "Inactive.";
+  base::TimeDelta duration =
+      std::max(base::TimeDelta(), end_time - slot.invocation_state.start_time);
+  if (slot.invocation_state.embedder_type != EmbedderType::kUnknown) {
+    std::string_view inactive_str = IsVisible() ? "" : "Inactive.";
     std::string histogram_name = base::StrCat(
-        {"Instance.TimeToActionable.", inactive_str,
-         GetEmbedderTypeString(actionable_invocation_state_.embedder_type)});
-    metric_reporter_.RecordCustomTimes(histogram_name, actionable_time,
-                                       base::Milliseconds(1), base::Seconds(60),
-                                       50);
+        {spec.metric_prefix, inactive_str,
+         GetEmbedderTypeString(slot.invocation_state.embedder_type)});
+    metric_reporter_.RecordCustomTimes(
+        histogram_name, duration, base::Milliseconds(1), base::Seconds(60), 50);
   }
-  actionable_invocation_state_ = {};
+  slot.invocation_state = {};
+}
+
+void GlicInstanceMetrics::MaybeRecordFrameSubmittedWhileHidden(
+    GuestMilestone milestone,
+    base::TimeTicks now) {
+  GuestMilestoneSlot& slot = MilestoneSlot(milestone);
+  if (slot.invocation_state.frame_submitted_while_hidden &&
+      !slot.invocation_state.start_time.is_null()) {
+    // The guest's frame was ready while the panel was briefly hidden; it's on
+    // screen as soon as the panel is shown again.
+    slot.invocation_state.frame_submitted_while_hidden = false;
+    RecordMilestoneTime(milestone, now);
+  }
 }
 
 void GlicInstanceMetrics::MaybeRecordAcceptToChatActionable(
@@ -1703,9 +1796,21 @@ void GlicInstanceMetrics::OnUserInputSubmitted(mojom::WebClientMode mode,
     }
   }
 
+  // A turn that never got a response is dropped here without the client
+  // ever reporting it stopped; record that before it is forgotten.
+  RecordTurnTerminated(TurnEnd::kSuperseded);
+
   // Reset turn data and start populating it for the new turn being started.
   turn_ = {};
   turn_.input_submitted_time_ = base::TimeTicks::Now();
+  turn_.seq_ = ++turn_count_;
+  // A held message-first prompt is released after consent, so the profile's
+  // status alone would call it a post-consent turn.
+  turn_.pre_consent_ = std::exchange(held_input_pending_, false) ||
+                       !GlicEnabling::HasConsentedForProfile(profile_);
+  turn_.prompt_type_ = prompt_type;
+  turn_.invocation_id_ =
+      active_invocation_id_ ? active_invocation_id_ : open_invocation_id_;
   if (sharing_manager_) {
     // Use the focused tab for UKM source if available. If no tab is focused,
     // leave turn_.chosen_source_id_ as its default of NoURLSourceId.
@@ -1717,6 +1822,49 @@ void GlicInstanceMetrics::OnUserInputSubmitted(mojom::WebClientMode mode,
   turn_.input_mode_ = mode;
   input_mode_ = mode;
   inputs_modes_used_.Put(mode);
+  RecordTurnSubmitted();
+}
+
+void GlicInstanceMetrics::RecordTurnSubmitted() {
+#if BUILDFLAG(STRUCTURED_METRICS_ENABLED)
+  metrics::structured::events::v2::glic::TurnSubmitted event;
+  event.SetTurnSeq(turn_.seq_)
+      .SetPreConsent(turn_.pre_consent_ ? 1 : 0)
+      .SetPromptType(static_cast<int>(turn_.prompt_type_))
+      .SetInputMode(static_cast<int>(turn_.input_mode_))
+      .SetInvocationSource(static_cast<int>(last_invocation_source_));
+  if (turn_.invocation_id_.has_value()) {
+    event.SetInvocationId(*turn_.invocation_id_);
+  }
+  metrics::structured::StructuredMetricsClient::Record(std::move(event));
+#endif
+}
+
+void GlicInstanceMetrics::RecordTurnTerminated(TurnEnd end) {
+  if (turn_.seq_ == 0 || turn_.input_submitted_time_.is_null()) {
+    return;
+  }
+#if BUILDFLAG(STRUCTURED_METRICS_ENABLED)
+  const base::TimeTicks now = base::TimeTicks::Now();
+  metrics::structured::events::v2::glic::TurnTerminated event;
+  event.SetTurnSeq(turn_.seq_)
+      .SetEnd(ToStructuredTurnEnd(end))
+      .SetPreConsent(turn_.pre_consent_ ? 1 : 0)
+      .SetHadContext(turn_.did_request_context_ ? 1 : 0)
+      .SetTimeToEndMs((now - turn_.input_submitted_time_).InMilliseconds());
+  if (!turn_.response_started_time_.is_null()) {
+    event.SetTimeToResponseStartMs(
+        (turn_.response_started_time_ - turn_.input_submitted_time_)
+            .InMilliseconds());
+  }
+  if (turn_.invocation_id_.has_value()) {
+    event.SetInvocationId(*turn_.invocation_id_);
+  }
+  metrics::structured::StructuredMetricsClient::Record(std::move(event));
+#endif
+  // Not reset wholesale: OnResponseStopped() still reads the turn. Clearing
+  // the sequence number is what marks it as terminated.
+  turn_.seq_ = 0;
 }
 
 void GlicInstanceMetrics::DidRequestContextFromFocusedTab() {
@@ -1730,6 +1878,13 @@ void GlicInstanceMetrics::DidRequestContextFromTab() {
 }
 
 void GlicInstanceMetrics::OnResponseStarted() {
+  if (turn_.response_started_time_.is_null()) {
+    turn_.response_started_time_ = base::TimeTicks::Now();
+  }
+  RecordResponseStarted();
+}
+
+void GlicInstanceMetrics::RecordResponseStarted() {
   LogEvent(GlicInstanceEvent::kResponseStarted);
   base::RecordAction(base::UserMetricsAction("GlicResponseStart"));
   turn_.response_started_ = true;
@@ -1795,9 +1950,10 @@ void GlicInstanceMetrics::OnResponseStopped(mojom::ResponseStopCause cause) {
   bool has_action_result = !turn_.action_result_submitted_time_.is_null();
 
   // The client may call "stopped" without "started" for very short responses.
-  // We synthetically call it ourselves in this case.
+  // Synthetically record legacy response-start metrics without populating
+  // `turn_.response_started_time_` on `TurnTerminated`.
   if ((has_input || has_action_result) && !turn_.response_started_) {
-    OnResponseStarted();
+    RecordResponseStarted();
   }
 
   base::RecordAction(base::UserMetricsAction("GlicResponseStop"));
@@ -1807,11 +1963,13 @@ void GlicInstanceMetrics::OnResponseStopped(mojom::ResponseStopCause cause) {
       cause_suffix = ".ByUser";
       base::RecordAction(base::UserMetricsAction("GlicResponseStopByUser"));
       LogEvent(GlicInstanceEvent::kResponseStoppedByUser);
+      RecordTurnTerminated(TurnEnd::kStoppedByUser);
       break;
     case mojom::ResponseStopCause::kOther:
       cause_suffix = ".Other";
       base::RecordAction(base::UserMetricsAction("GlicResponseStopOther"));
       LogEvent(GlicInstanceEvent::kResponseStoppedOther);
+      RecordTurnTerminated(TurnEnd::kStoppedOther);
       break;
     case mojom::ResponseStopCause::kUnknown:
       // `kUnknown` represents an omitted stop cause (`cause === undefined`)
@@ -1820,6 +1978,7 @@ void GlicInstanceMetrics::OnResponseStopped(mojom::ResponseStopCause cause) {
       base::RecordAction(
           base::UserMetricsAction("GlicResponseStopUnknownCause"));
       LogEvent(GlicInstanceEvent::kResponseStoppedSuccess);
+      RecordTurnTerminated(TurnEnd::kResponseCompleted);
       break;
   }
 
@@ -2036,6 +2195,76 @@ void GlicInstanceMetrics::OnSessionFinished() {
 
 void GlicInstanceMetrics::OnZoomLevelChange() {
   ++zoom_change_count_;
+}
+
+void GlicInstanceMetrics::SetWebClientMode(mojom::WebClientMode mode) {
+  web_client_mode_ = mode;
+}
+
+void GlicInstanceMetrics::LogGetContextFromFocusedTabError(
+    GlicGetContextFromTabError error) {
+  std::string_view mode_string = GetInputModeString(web_client_mode_);
+  metric_reporter_.RecordEnumeration(
+      base::StrCat({"Api.GetContextFromFocusedTab.Error.", mode_string}),
+      error);
+}
+
+void GlicInstanceMetrics::LogGetContextFromTabError(
+    GlicGetContextFromTabError error) {
+  std::string_view mode_string = GetInputModeString(web_client_mode_);
+  metric_reporter_.RecordEnumeration(
+      base::StrCat({"Api.GetContextFromTab.Error.", mode_string}), error);
+}
+
+void GlicInstanceMetrics::LogGetContextForActorFromTabError(
+    GlicGetContextFromTabError error) {
+  std::string_view mode_string = GetInputModeString(web_client_mode_);
+  metric_reporter_.RecordEnumeration(
+      base::StrCat({"Api.GetContextForActorFromTab.Error.", mode_string}),
+      error);
+}
+
+void GlicInstanceMetrics::LogGetImageBytesFromTabError(
+    GlicGetContextFromTabError error) {
+  metric_reporter_.RecordEnumeration("Api.GetImageBytesFromTab.Error", error);
+}
+
+void GlicInstanceMetrics::OnContextUploadStarted() {
+  last_upload_start_time_ = base::TimeTicks::Now();
+  base::RecordAction(base::UserMetricsAction("GlicContextUploadStarted"));
+}
+
+void GlicInstanceMetrics::OnContextUploadCompleted() {
+  if (last_upload_start_time_) {
+    metric_reporter_.RecordMediumTimes(
+        "TabContext.UploadTime",
+        base::TimeTicks::Now() - *last_upload_start_time_);
+    last_upload_start_time_ = std::nullopt;
+  }
+  base::RecordAction(base::UserMetricsAction("GlicContextUploadCompleted"));
+}
+
+void GlicInstanceMetrics::OnSessionTerminated() {
+  base::RecordAction(base::UserMetricsAction("GlicWebClientSessionEnd"));
+}
+
+void GlicInstanceMetrics::OnResponseRated(bool positive) {
+  metric_reporter_.RecordBoolean("Response.Rated", positive);
+}
+
+void GlicInstanceMetrics::LogClosedCaptionsShown() {
+  bool pref_enabled = pref_service_ && pref_service_->GetBoolean(
+                                           prefs::kGlicClosedCaptioningEnabled);
+  metric_reporter_.RecordBoolean("Response.ClosedCaptionsShown", pref_enabled);
+}
+
+void GlicInstanceMetrics::OnActivateTabFromInstance(tabs::TabInterface* tab) {
+  if (auto* actor_service = actor::ActorKeyedService::Get(profile_)) {
+    if (actor_service->GetTaskFromTab(*tab)) {
+      base::RecordAction(
+          base::UserMetricsAction("Glic.Instance.TaskTabForegrounded"));
+    }
+  }
 }
 
 void GlicInstanceMetrics::RecordAttachedContextTabCount(int tab_count) {

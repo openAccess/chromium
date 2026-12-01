@@ -350,8 +350,9 @@ void RecentTabsSubMenuModel::ExecuteCommand(int command_id, int event_flags) {
   if (IsCommandType(CommandType::Tab, command_id)) {
     const TabItems& tab_items = *GetTabVectorForCommandId(command_id);
     const TabItem& item = tab_items.at(command_id);
-    CHECK(item.tab_id.is_valid() && item.url.is_valid(),
-          base::NotFatalUntil::M162);
+    // TODO(crbug.com/588592521): CHECK-exclusion: Convert to a CHECK once we
+    // are confident it won't be triggered.
+    DCHECK(item.tab_id.is_valid() && item.url.is_valid());
 
     if (item.session_tag.empty()) {  // Restore tab of local session.
       base::RecordAction(
@@ -531,7 +532,7 @@ void RecentTabsSubMenuModel::BuildTabsFromOtherDevices() {
   AddTitleWithStringId(IDS_YOUR_DEVICES);
 
   sync_sessions::OpenTabsUIDelegate* open_tabs = GetOpenTabsUIDelegate();
-  std::vector<raw_ptr<const sync_sessions::SyncedSession, VectorExperimental>>
+  std::vector<raw_ptr<const sync_sessions::SyncedSession, DanglingUntriaged>>
       sessions;
   if (!open_tabs || !open_tabs->GetAllForeignSessions(
                         &sessions, sync_sessions::OpenTabsUIDelegate::

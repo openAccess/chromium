@@ -2,16 +2,15 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'chrome://webui-toolbar.top-chrome/lazy_load.js';
+import 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
 
 import {isMac} from 'chrome://resources/js/platform.js';
 import {DragEventSource} from 'chrome://resources/mojo/ui/base/dragdrop/mojom/drag_drop_types.mojom-webui.js';
 import {assertDeepEquals, assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {TestBrowserProxy} from 'chrome://webui-test/test_browser_proxy.js';
 import {hasStyle, microtasksFinished} from 'chrome://webui-test/test_util.js';
-import {PointerProxyImpl} from 'chrome://webui-toolbar.top-chrome/lazy_load.js';
-import type {IconFromTableElement, LocationIconElement, PointerProxy} from 'chrome://webui-toolbar.top-chrome/lazy_load.js';
-import {BrowserProxyImpl, IconTable, IconType, LhsChipIdentifier, SecurityChipRole} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
+import {BrowserProxyImpl, IconTable, IconType, LhsChipIdentifier, PointerProxyImpl, SecurityChipRole} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
+import type {IconFromTableElement, LocationIconElement, PointerProxy} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
 
 import {TestToolbarUiHandler} from './test_toolbar_browser_proxy.js';
 
@@ -133,9 +132,10 @@ suite('LocationIconTest', function() {
     assertTrue(locationIcon.hasAttribute('is-text-dangerous'));
     assertTrue(locationIcon.hasAttribute('is-dangerous'));
 
-    const innerButton = locationIcon.$.button.$.button;
-    assertTrue(hasStyle(innerButton, 'background-color', 'rgb(0, 0, 255)'));
-    assertTrue(hasStyle(innerButton, 'color', 'rgb(0, 255, 0)'));
+    const chip = locationIcon.$.button;
+    assertTrue(
+        hasStyle(chip.$.background, 'background-color', 'rgb(0, 0, 255)'));
+    assertTrue(hasStyle(chip.$.button, 'color', 'rgb(0, 255, 0)'));
   });
 
   test('Dangerous level, Not secure text', async function() {
@@ -212,8 +212,22 @@ suite('LocationIconTest', function() {
     assertTrue(container.hasAttribute('disable-hover-highlight'));
     assertTrue(container.hasAttribute('disable-pressed-highlight'));
     assertEquals(-1, container.$.button.tabIndex);
-    container.dispatchEvent(new PointerEvent('pointerdown'));
-    assertEquals(0, toolbarUiHandler.getCallCount('onLhsChipMousePressed'));
+    // Like native Views, every press is still reported (e.g. for middle-click
+    // paste-and-go), but the click is blocked.
+    container.dispatchEvent(new PointerEvent('pointerdown', {button: 0}));
+    container.dispatchEvent(new PointerEvent('pointerup'));
+    container.dispatchEvent(new PointerEvent('pointerdown', {button: 2}));
+    container.dispatchEvent(new PointerEvent('pointerup'));
+    container.dispatchEvent(
+        new PointerEvent('pointerdown', {button: 1, buttons: 4}));
+    container.dispatchEvent(new PointerEvent('pointerup'));
+    assertDeepEquals(
+        [
+          {identifier: LhsChipIdentifier.kLocationIcon, isMiddleClick: false},
+          {identifier: LhsChipIdentifier.kLocationIcon, isMiddleClick: false},
+          {identifier: LhsChipIdentifier.kLocationIcon, isMiddleClick: true},
+        ],
+        toolbarUiHandler.getArgs('onLhsChipMousePressed'));
 
     container.click();
     assertEquals(0, toolbarUiHandler.getCallCount('onLhsChipClicked'));
@@ -436,7 +450,7 @@ suite('LocationIconTest', function() {
 
   // Like native Views, which closes the omnibox suggestions popup on a drag of
   // the icon even when there is nothing to drag, the browser is notified of
-  // the drag. A press alone is not reported, since it does nothing.
+  // the drag.
   test('Dragging an unclickable icon notifies the browser', async function() {
     await setClickable(false);
     const container = locationIcon.$.button;
@@ -445,7 +459,6 @@ suite('LocationIconTest', function() {
         'pointerdown', {pointerId: 1, button: 0, clientX: 0, clientY: 0}));
     container.dispatchEvent(new PointerEvent(
         'pointermove', {pointerId: 1, clientX: 20, clientY: 0}));
-    assertEquals(0, toolbarUiHandler.getCallCount('onLhsChipMousePressed'));
     assertEquals(1, toolbarUiHandler.getCallCount('onLhsChipDrag'));
   });
 
@@ -781,15 +794,19 @@ suite('LocationIconTest', function() {
           };
           await microtasksFinished();
         };
-        const innerButton = locationIcon.$.button.$.button;
+        const visualTarget = locationIcon.$.button.$.background;
         const getPulseStyle = () =>
-            window.getComputedStyle(innerButton, '::before');
+            window.getComputedStyle(visualTarget, '::before');
 
         locationIcon.hasHelpBubble = true;
         const pressedGradient = (color: string) => `linear-gradient(${color})`;
 
+        const prefersReducedMotion =
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         await setState(/*isClickable=*/ true, /*isTextDangerous=*/ false);
-        assertEquals('pulse', getPulseStyle().animationName);
+        assertEquals(
+            prefersReducedMotion ? 'none' : 'pulse',
+            getPulseStyle().animationName);
         assertEquals(ATTENTION_COLOR, getPulseStyle().backgroundColor);
         assertEquals(
             pressedGradient(PRESSED_COLOR), getPulseStyle().backgroundImage);
@@ -799,7 +816,7 @@ suite('LocationIconTest', function() {
         // highlighted).
         locationIcon.$.button.toggleAttribute('is-menu-open', true);
         assertEquals(
-            '0', window.getComputedStyle(innerButton, '::after').opacity);
+            '0', window.getComputedStyle(visualTarget, '::after').opacity);
         locationIcon.$.button.toggleAttribute('is-menu-open', false);
 
         await setState(/*isClickable=*/ true, /*isTextDangerous=*/ true);

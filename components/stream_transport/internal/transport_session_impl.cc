@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -14,8 +15,10 @@
 #include <vector>
 
 #include "base/check.h"
+#include "base/check_op.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
 #include "base/types/expected.h"
 #include "components/sharing_message/proto/actuator_downstream_message.pb.h"
@@ -70,6 +73,22 @@ bool HasTerminatingControlCommand(
 
 }  // namespace
 
+// static
+std::unique_ptr<TransportSessionImpl> TransportSessionImpl::Create(
+    std::string_view session_id,
+    base::WeakPtr<TransportChannel> channel,
+    InitIngressSource ingress_source,
+    DownstreamMessageCallback on_downstream_message) {
+  auto session = std::make_unique<TransportSessionImpl>(
+      session_id, std::move(channel), std::move(on_downstream_message));
+  if (ingress_source == InitIngressSource::kLocalChromeIngest) {
+    // Sequence 1 was already dispatched during the client-initiated handshake,
+    // so seed the sequence cursor at 1 and start subsequent sends at 2.
+    session->IncrementClientSequenceNumber();
+  }
+  return session;
+}
+
 TransportSessionImpl::TransportSessionImpl(
     std::string_view session_id,
     base::WeakPtr<TransportChannel> channel,
@@ -110,19 +129,34 @@ TransportSessionImpl::SendUpstreamMessage(
   return base::unexpected(SendUpstreamMessageError::kChannelDisconnected);
 }
 
-void TransportSessionImpl::OnMessage(PayloadType payload_type,
-                                     std::string_view serialized_payload) {
+void TransportSessionImpl::OnWakeMessage(PayloadType payload_type,
+                                         std::string_view serialized_payload) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  last_activity_time_ = base::TimeTicks::Now();
   // This entry point exists for the out-of-band FCM wake-up path, which
-  // carries `sequence_number = 0`. Setting `dispatching_sequence_number_ = 0`
-  // ensures synchronous control replies (e.g. `StartSessionAck`) populate
-  // `responding_to_sequence_number = 0`.
+  // carries `sequence_number = 0`. Ignore late or duplicate wake payloads once
+  // the session has already processed the payload type at sequence 0 or
+  // accepted any message on the downstream stream.
+  CHECK(static_cast<uint32_t>(payload_type) < 32u);
+  const uint32_t payload_bit = 1u << static_cast<uint32_t>(payload_type);
+  uint32_t& seen_mask = serialized_payload.empty()
+                            ? wake_empty_payload_types_seen_
+                            : wake_payload_types_seen_;
+  if (stream_message_seen_ || (seen_mask & payload_bit) != 0) {
+    return;
+  }
+  // Internal invariant: `sequencer_` only advances past 0 via
+  // `ProcessDownstreamMessage()`, which sets `stream_message_seen_` on every
+  // accepted message, so untrusted network input cannot violate this.
+  CHECK_LE(sequencer_.last_seen_sequence_number(), 0);
+  seen_mask |= payload_bit;
+  sequencer_.AdvanceLastSeenTo(0);
+  last_seen_sequence_number_ = std::max<int64_t>(last_seen_sequence_number_, 0);
+  last_activity_time_ = base::TimeTicks::Now();
   base::WeakPtr<TransportSessionImpl> weak_this = GetWeakPtr();
   if (on_downstream_message_) {
     // `BrowserActuatorMessageHandler` unpacks bundled FCM messages and calls
-    // `OnMessage()` one payload at a time, so report each call to observers as
-    // a single-payload envelope.
+    // `OnWakeMessage()` one payload at a time, so report each call to observers
+    // as a single-payload envelope.
     browser_actuator::ActuatorDownstreamMessage envelope;
     envelope.set_session_id(session_id_);
     envelope.set_sequence_number(0);
@@ -327,6 +361,7 @@ TransportSessionImpl::ProcessDownstreamMessage(
         });
     deliverable.insert(it, std::move(message));
     sequencer_.AdvanceLastSeenTo(deliverable.back().sequence_number());
+    stream_message_seen_ = true;
   } else {
     base::expected<std::vector<browser_actuator::ActuatorDownstreamMessage>,
                    DownstreamMessageSequencer::Error>
@@ -342,6 +377,7 @@ TransportSessionImpl::ProcessDownstreamMessage(
       }
       return base::unexpected(ready_messages.error());
     }
+    stream_message_seen_ = true;
     consecutive_invalid_sequence_numbers_ = 0;
     deliverable = std::move(*ready_messages);
     if (!deliverable.empty()) {

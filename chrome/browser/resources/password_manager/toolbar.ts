@@ -2,10 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'chrome://resources/cr_elements/cr_drawer/cr_drawer.js';
 import 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
 import 'chrome://resources/cr_elements/cr_toolbar/cr_toolbar.js';
 
+import type {CrIconButtonElement} from 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
 import type {CrToolbarElement} from 'chrome://resources/cr_elements/cr_toolbar/cr_toolbar.js';
 import type {CrToolbarSearchFieldElement} from 'chrome://resources/cr_elements/cr_toolbar/cr_toolbar_search_field.js';
 import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
@@ -19,6 +19,7 @@ import {getHtml} from './toolbar.html.js';
 
 export interface PasswordManagerToolbarElement {
   $: {
+    helpButton: CrIconButtonElement,
     mainToolbar: CrToolbarElement,
   };
 }
@@ -90,8 +91,6 @@ export class PasswordManagerToolbarElement extends
     }
   }
 }
-
-export type ToolbarElement = PasswordManagerToolbarElement;
 
 declare global {
   interface HTMLElementTagNameMap {

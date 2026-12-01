@@ -28,7 +28,6 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
-import org.chromium.base.Token;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.chrome.browser.collaboration.CollaborationServiceFactory;
 import org.chromium.chrome.browser.collaboration.messaging.MessagingBackendServiceFactory;
@@ -52,6 +51,7 @@ import org.chromium.components.collaboration.messaging.MessagingBackendService.P
 import org.chromium.components.collaboration.messaging.PersistentMessage;
 import org.chromium.components.collaboration.messaging.PersistentNotificationType;
 import org.chromium.components.collaboration.messaging.TabMessageMetadata;
+import org.chromium.components.tab_groups.TabGroupId;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -61,7 +61,7 @@ import java.util.List;
 public class TabModelNotificationDotManagerUnitTest {
     private static final int EXISTING_TAB_ID = 5;
     private static final int NON_EXISTANT_TAB_ID = 7;
-    private static final Token TAB_GROUP_ID = new Token(378L, 4378L);
+    private static final TabGroupId TAB_GROUP_ID = TabGroupId.generateNew();
     private static final String TITLE = "Vacation";
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();

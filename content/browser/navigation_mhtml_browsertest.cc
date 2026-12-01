@@ -52,6 +52,7 @@
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/page_state/page_state.h"
+#include "third_party/blink/public/mojom/blob/blob.mojom.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 #include "url/url_constants.h"
@@ -152,6 +153,17 @@ class MhtmlArchive {
   base::ScopedTempDir file_directory_;
   std::string content_;
 };
+
+// Writes `archive` to a file and returns the file's contents.
+std::string ReadMhtmlArchive(MhtmlArchive& archive) {
+  const GURL file_url = archive.Write("index.mhtml");
+  base::ScopedAllowBlockingForTesting allow_blocking;
+  base::FilePath path;
+  std::string contents;
+  EXPECT_TRUE(net::FileURLToFilePath(file_url, &path));
+  EXPECT_TRUE(base::ReadFileToString(path, &contents));
+  return contents;
+}
 
 }  // namespace
 
@@ -1274,12 +1286,17 @@ namespace {
 // this does not derive the MIME type from HttpResponseHeaders (which lowercases
 // it). This mimics embedder loaders, such as WebView's handling of
 // shouldInterceptRequest(), that pass app-supplied MIME types through as-is.
+// If `with_headers` is false, the response has no HttpResponseHeaders, like
+// responses from some embedder loaders (e.g., Android offline pages).
 void WriteResponseWithRawMimeType(const std::string& mime_type,
                                   const std::string& body,
-                                  network::mojom::URLLoaderClient* client) {
+                                  network::mojom::URLLoaderClient* client,
+                                  bool with_headers = true) {
   auto head = network::mojom::URLResponseHead::New();
-  head->headers =
-      base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 200 OK");
+  if (with_headers) {
+    head->headers =
+        base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 200 OK");
+  }
   head->mime_type = mime_type;
 
   mojo::ScopedDataPipeProducerHandle producer_handle;
@@ -1354,14 +1371,7 @@ IN_PROC_BROWSER_TEST_F(NavigationMhtmlCaseSensitiveMustDownloadBrowserTest,
         base::StringPrintf("<iframe src=\"%s\"></iframe>",
                            iframe_url.spec().c_str()));
     mhtml_archive.AddHtmlDocument(iframe_url, "<iframe></iframe>");
-    const GURL mhtml_file_url = mhtml_archive.Write("index.mhtml");
-    std::string archive_body;
-    {
-      base::ScopedAllowBlockingForTesting allow_blocking;
-      base::FilePath archive_path;
-      ASSERT_TRUE(net::FileURLToFilePath(mhtml_file_url, &archive_path));
-      ASSERT_TRUE(base::ReadFileToString(archive_path, &archive_body));
-    }
+    const std::string archive_body = ReadMhtmlArchive(mhtml_archive);
 
     const GURL http_url("http://example.com/archive");
     bool saw_iframe_network_request = false;
@@ -1400,6 +1410,32 @@ IN_PROC_BROWSER_TEST_F(NavigationMhtmlCaseSensitiveMustDownloadBrowserTest,
     EXPECT_FALSE(saw_iframe_network_request);
     EXPECT_EQ(1u, sub_document->child_count());
   }
+}
+
+// MHTML served over http(s) without HttpResponseHeaders must still render as
+// MHTML. Embedders rely on this: e.g., Android offline pages serve saved MHTML
+// archives at their original http(s) URLs without headers.
+IN_PROC_BROWSER_TEST_F(NavigationMhtmlBrowserTest,
+                       MhtmlOverHttpWithoutHeadersIsRendered) {
+  MhtmlArchive mhtml_archive;
+  mhtml_archive.AddHtmlDocument(GURL("http://example.com"), "MHTML content");
+  const std::string archive_body = ReadMhtmlArchive(mhtml_archive);
+
+  const GURL url("http://example.com/archive");
+  URLLoaderInterceptor interceptor(base::BindLambdaForTesting(
+      [&](URLLoaderInterceptor::RequestParams* params) {
+        if (params->url_request.url != url) {
+          return false;
+        }
+        WriteResponseWithRawMimeType("multipart/related", archive_body,
+                                     params->client.get(),
+                                     /*with_headers=*/false);
+        return true;
+      }));
+
+  EXPECT_TRUE(NavigateToURL(shell(), url));
+  EXPECT_EQ(url, main_frame_host()->GetLastCommittedURL());
+  EXPECT_TRUE(main_frame_host()->is_mhtml_document());
 }
 
 }  // namespace content

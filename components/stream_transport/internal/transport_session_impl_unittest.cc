@@ -754,7 +754,7 @@ TEST(TransportSessionImplTest, ProcessDownstreamMessageReportsDispatchFailure) {
       DownstreamPayloadDropReason::kDispatchFailed, 1);
 }
 
-TEST(TransportSessionImplTest, OnMessage) {
+TEST(TransportSessionImplTest, OnWakeMessage) {
   MockTransportChannel channel;
   TransportHandlerFactoryRegistryImpl registry;
 
@@ -779,10 +779,10 @@ TEST(TransportSessionImplTest, OnMessage) {
   EXPECT_CALL(*handler_ptr,
               OnMessage(PayloadType::kControl, serialized_command));
 
-  session.OnMessage(PayloadType::kControl, serialized_command);
+  session.OnWakeMessage(PayloadType::kControl, serialized_command);
 }
 
-TEST(TransportSessionImplTest, OnMessageSetsZeroSequenceForControlReplies) {
+TEST(TransportSessionImplTest, OnWakeMessageSetsZeroSequenceForControlReplies) {
   MockTransportChannel channel;
   TransportHandlerFactoryRegistryImpl registry;
   EXPECT_CALL(channel, GetHandlerFactoryRegistry())
@@ -823,7 +823,7 @@ TEST(TransportSessionImplTest, OnMessageSetsZeroSequenceForControlReplies) {
               SendUpstreamMessage("test_session", PayloadType::kControl,
                                   testing::_, std::optional<int64_t>(0)));
 
-  session.OnMessage(PayloadType::kControl, serialized_start);
+  session.OnWakeMessage(PayloadType::kControl, serialized_start);
 
   // Subsequent non-control payload in the same wake bundle does not populate
   // `responding_to_sequence_number`.
@@ -840,9 +840,10 @@ TEST(TransportSessionImplTest, OnMessageSetsZeroSequenceForControlReplies) {
                            "test_session", PayloadType::kExperimentalTriggering,
                            testing::_, std::optional<int64_t>(std::nullopt)));
 
-  session.OnMessage(PayloadType::kExperimentalTriggering, "trigger-bytes");
+  session.OnWakeMessage(PayloadType::kExperimentalTriggering, "trigger-bytes");
 
-  // Unsolicited control message sent outside `OnMessage()` has `std::nullopt`.
+  // Unsolicited control message sent outside `OnWakeMessage()` has
+  // `std::nullopt`.
   browser_actuator::ControlCommand unsolicited;
   EXPECT_CALL(channel, SendUpstreamMessage(
                            "test_session", PayloadType::kControl, testing::_,
@@ -851,7 +852,7 @@ TEST(TransportSessionImplTest, OnMessageSetsZeroSequenceForControlReplies) {
                   .has_value());
 }
 
-TEST(TransportSessionImplTest, OnMessageHandlesSessionDestructionSafely) {
+TEST(TransportSessionImplTest, OnWakeMessageHandlesSessionDestructionSafely) {
   MockTransportChannel channel;
   TransportHandlerFactoryRegistryImpl registry;
   EXPECT_CALL(channel, GetHandlerFactoryRegistry())
@@ -869,11 +870,135 @@ TEST(TransportSessionImplTest, OnMessageHandlesSessionDestructionSafely) {
   EXPECT_CALL(factory, OnNewSession(session_ptr))
       .WillOnce(testing::Return(std::move(handler)));
 
-  session_ptr->OnMessage(PayloadType::kControl, "close-bytes");
+  session_ptr->OnWakeMessage(PayloadType::kControl, "close-bytes");
   EXPECT_EQ(session, nullptr);
 }
 
-TEST(TransportSessionImplTest, OnMessageReportsWakeEnvelopeBeforeDispatch) {
+TEST(TransportSessionImplTest,
+     OnWakeMessageDeduplicatesWakeAndIgnoresWakeAfterStreamAdvances) {
+  MockTransportChannel channel;
+  TransportHandlerFactoryRegistryImpl registry;
+  EXPECT_CALL(channel, GetHandlerFactoryRegistry())
+      .WillRepeatedly(testing::Return(&registry));
+
+  TransportSessionImpl session("test_session", channel.GetWeakPtr());
+
+  MockTransportHandlerFactory control_factory({PayloadType::kControl},
+                                              FactoryId::kControl);
+  MockTransportHandlerFactory triggering_factory(
+      {PayloadType::kExperimentalTriggering},
+      FactoryId::kExperimentalTriggering);
+  MockTransportHandlerFactory actuation_factory({PayloadType::kActuation},
+                                                FactoryId::kActuation);
+  registry.RegisterFactory(&control_factory);
+  registry.RegisterFactory(&triggering_factory);
+  registry.RegisterFactory(&actuation_factory);
+
+  std::unique_ptr<MockTransportHandler> control_handler =
+      std::make_unique<MockTransportHandler>();
+  MockTransportHandler* control_handler_ptr = control_handler.get();
+  std::unique_ptr<MockTransportHandler> triggering_handler =
+      std::make_unique<MockTransportHandler>();
+  MockTransportHandler* triggering_handler_ptr = triggering_handler.get();
+  EXPECT_CALL(control_factory, OnNewSession(&session))
+      .WillOnce(testing::Return(std::move(control_handler)));
+  EXPECT_CALL(triggering_factory, OnNewSession(&session))
+      .WillOnce(testing::Return(std::move(triggering_handler)));
+  EXPECT_CALL(actuation_factory, OnNewSession).Times(0);
+
+  // First sequence-0 wake via `OnWakeMessage()` is dispatched and advances
+  // `last_seen_sequence_number()` to 0.
+  EXPECT_CALL(*control_handler_ptr, OnMessage(PayloadType::kControl, "wake-1"))
+      .Times(1);
+  session.OnWakeMessage(PayloadType::kControl, "wake-1");
+  EXPECT_EQ(session.last_seen_sequence_number(), 0);
+
+  // Duplicate sequence-0 wake for the same payload type is ignored.
+  EXPECT_CALL(*control_handler_ptr, OnMessage).Times(0);
+  session.OnWakeMessage(PayloadType::kControl, "wake-duplicate");
+
+  // Empty wake-up ping and non-empty wake payload of the same payload type are
+  // each allowed once before the stream starts, and duplicates of either are
+  // ignored.
+  EXPECT_CALL(*triggering_handler_ptr,
+              OnMessage(PayloadType::kExperimentalTriggering, ""))
+      .Times(1);
+  EXPECT_CALL(*triggering_handler_ptr,
+              OnMessage(PayloadType::kExperimentalTriggering, "opt-in-wake"))
+      .Times(1);
+  session.OnWakeMessage(PayloadType::kExperimentalTriggering, "");
+  session.OnWakeMessage(PayloadType::kExperimentalTriggering, "");
+  session.OnWakeMessage(PayloadType::kExperimentalTriggering, "opt-in-wake");
+  session.OnWakeMessage(PayloadType::kExperimentalTriggering,
+                        "opt-in-wake-dup");
+
+  // A sequence-0 message arriving on the stream after `OnWakeMessage()`
+  // already advanced the sequencer to 0 is dropped as a duplicate.
+  EXPECT_OK(session.ProcessDownstreamMessage(MakeDownstreamMessage(
+      browser_actuator::ACTUATOR_DOWNSTREAM_PAYLOAD_TYPE_CONTROL_COMMAND,
+      ExpectedTypeUrl(PayloadType::kControl), "stream-seq-0",
+      /*sequence_number=*/0)));
+
+  // Once the stream advances to sequence 1, late sequence-0 wake payloads via
+  // `OnWakeMessage()` (even for a payload type not yet seen on
+  // `OnWakeMessage()`) are ignored.
+  EXPECT_CALL(*triggering_handler_ptr,
+              OnMessage(PayloadType::kExperimentalTriggering, "stream-seq-1"))
+      .Times(1);
+  EXPECT_OK(session.ProcessDownstreamMessage(MakeDownstreamMessage(
+      browser_actuator::
+          ACTUATOR_DOWNSTREAM_PAYLOAD_TYPE_EXPERIMENTAL_TRIGGERING,
+      ExpectedTypeUrl(PayloadType::kExperimentalTriggering), "stream-seq-1",
+      /*sequence_number=*/1)));
+  EXPECT_EQ(session.last_seen_sequence_number(), 1);
+
+  session.OnWakeMessage(PayloadType::kActuation, "late-wake");
+}
+
+TEST(TransportSessionImplTest,
+     OnWakeMessageIgnoredAfterOutOfOrderStreamMessageIsBuffered) {
+  MockTransportChannel channel;
+  TransportHandlerFactoryRegistryImpl registry;
+  EXPECT_CALL(channel, GetHandlerFactoryRegistry())
+      .WillRepeatedly(testing::Return(&registry));
+
+  TransportSessionImpl session("test_session", channel.GetWeakPtr());
+
+  MockTransportHandlerFactory control_factory({PayloadType::kControl},
+                                              FactoryId::kControl);
+  MockTransportHandlerFactory triggering_factory(
+      {PayloadType::kExperimentalTriggering},
+      FactoryId::kExperimentalTriggering);
+  registry.RegisterFactory(&control_factory);
+  registry.RegisterFactory(&triggering_factory);
+
+  std::unique_ptr<MockTransportHandler> control_handler =
+      std::make_unique<MockTransportHandler>();
+  MockTransportHandler* control_handler_ptr = control_handler.get();
+  EXPECT_CALL(control_factory, OnNewSession(&session))
+      .WillOnce(testing::Return(std::move(control_handler)));
+  EXPECT_CALL(triggering_factory, OnNewSession).Times(0);
+
+  // Initial sequence-0 control wake succeeds.
+  EXPECT_CALL(*control_handler_ptr, OnMessage(PayloadType::kControl, "wake-1"))
+      .Times(1);
+  session.OnWakeMessage(PayloadType::kControl, "wake-1");
+  EXPECT_EQ(session.last_seen_sequence_number(), 0);
+
+  // Out-of-order sequence 2 arrives on the stream before sequence 1 and is
+  // buffered (so `deliverable` is empty and `last_seen` remains 0).
+  EXPECT_OK(session.ProcessDownstreamMessage(MakeDownstreamMessage(
+      browser_actuator::ACTUATOR_DOWNSTREAM_PAYLOAD_TYPE_CONTROL_COMMAND,
+      ExpectedTypeUrl(PayloadType::kControl), "stream-seq-2",
+      /*sequence_number=*/2)));
+  EXPECT_EQ(session.last_seen_sequence_number(), 0);
+
+  // A subsequent late `OnWakeMessage()` wake for an unseen payload type must be
+  // ignored without hitting `AdvanceLastSeenTo(0)` or dispatching.
+  session.OnWakeMessage(PayloadType::kExperimentalTriggering, "late-wake");
+}
+
+TEST(TransportSessionImplTest, OnWakeMessageReportsWakeEnvelopeBeforeDispatch) {
   MockTransportChannel channel;
   TransportHandlerFactoryRegistryImpl registry;
   EXPECT_CALL(channel, GetHandlerFactoryRegistry())
@@ -907,7 +1032,7 @@ TEST(TransportSessionImplTest, OnMessageReportsWakeEnvelopeBeforeDispatch) {
         EXPECT_EQ(reported.size(), 1u);
       });
 
-  session.OnMessage(PayloadType::kControl, serialized_start);
+  session.OnWakeMessage(PayloadType::kControl, serialized_start);
 
   ASSERT_EQ(reported.size(), 1u);
   const browser_actuator::ActuatorDownstreamMessage& envelope = reported[0];
@@ -922,7 +1047,7 @@ TEST(TransportSessionImplTest, OnMessageReportsWakeEnvelopeBeforeDispatch) {
             serialized_start);
 }
 
-TEST(TransportSessionImplTest, OnMessageReportsEnvelopeWithoutHandlers) {
+TEST(TransportSessionImplTest, OnWakeMessageReportsEnvelopeWithoutHandlers) {
   MockTransportChannel channel;
   TransportHandlerFactoryRegistryImpl registry;
   EXPECT_CALL(channel, GetHandlerFactoryRegistry())
@@ -939,11 +1064,11 @@ TEST(TransportSessionImplTest, OnMessageReportsEnvelopeWithoutHandlers) {
 
   // No handler is registered for the payload, but the wake-up is still
   // reported.
-  session.OnMessage(PayloadType::kActuation, kTestPayload);
+  session.OnWakeMessage(PayloadType::kActuation, kTestPayload);
   EXPECT_EQ(report_count, 1u);
 }
 
-TEST(TransportSessionImplTest, OnMessageStopsIfObserverDestroysSession) {
+TEST(TransportSessionImplTest, OnWakeMessageStopsIfObserverDestroysSession) {
   MockTransportChannel channel;
   TransportHandlerFactoryRegistryImpl registry;
   EXPECT_CALL(channel, GetHandlerFactoryRegistry())
@@ -962,11 +1087,11 @@ TEST(TransportSessionImplTest, OnMessageStopsIfObserverDestroysSession) {
   registry.RegisterFactory(&factory);
   EXPECT_CALL(factory, OnNewSession).Times(0);
 
-  session->OnMessage(PayloadType::kControl, kTestPayload);
+  session->OnWakeMessage(PayloadType::kControl, kTestPayload);
   EXPECT_EQ(session, nullptr);
 }
 
-TEST(TransportSessionImplTest, OnMessageReportsUnspecifiedPayloadType) {
+TEST(TransportSessionImplTest, OnWakeMessageReportsUnspecifiedPayloadType) {
   MockTransportChannel channel;
   TransportHandlerFactoryRegistryImpl registry;
   EXPECT_CALL(channel, GetHandlerFactoryRegistry())
@@ -981,7 +1106,7 @@ TEST(TransportSessionImplTest, OnMessageReportsUnspecifiedPayloadType) {
             reported.push_back(message);
           }));
 
-  session.OnMessage(PayloadType::kUnspecified, kTestPayload);
+  session.OnWakeMessage(PayloadType::kUnspecified, kTestPayload);
 
   ASSERT_EQ(reported.size(), 1u);
   ASSERT_EQ(reported[0].typed_payloads_size(), 1);
@@ -1676,6 +1801,34 @@ TEST(TransportSessionImplTest, CloseSendsCloseSessionAndDestroysSession) {
 
   session->Close();
   EXPECT_EQ(session_registry.GetSession("s1"), nullptr);
+}
+
+TEST(TransportSessionImplTest, CreateSeedsSequenceNumberByIngressSource) {
+  MockTransportChannel channel;
+
+  std::unique_ptr<TransportSessionImpl> local_session =
+      TransportSessionImpl::Create("s_local", channel.GetWeakPtr(),
+                                   InitIngressSource::kLocalChromeIngest);
+  ASSERT_NE(local_session, nullptr);
+  EXPECT_EQ(local_session->client_sequence_number(), 1);
+
+  std::unique_ptr<TransportSessionImpl> fcm_session =
+      TransportSessionImpl::Create("s_fcm", channel.GetWeakPtr(),
+                                   InitIngressSource::kFcmPush);
+  ASSERT_NE(fcm_session, nullptr);
+  EXPECT_EQ(fcm_session->client_sequence_number(), 0);
+
+  std::unique_ptr<TransportSessionImpl> stream_session =
+      TransportSessionImpl::Create("s_stream", channel.GetWeakPtr(),
+                                   InitIngressSource::kWatchSessionsStream);
+  ASSERT_NE(stream_session, nullptr);
+  EXPECT_EQ(stream_session->client_sequence_number(), 0);
+
+  std::unique_ptr<TransportSessionImpl> unspecified_session =
+      TransportSessionImpl::Create("s_unspecified", channel.GetWeakPtr(),
+                                   InitIngressSource::kUnspecified);
+  ASSERT_NE(unspecified_session, nullptr);
+  EXPECT_EQ(unspecified_session->client_sequence_number(), 0);
 }
 
 }  // namespace

@@ -269,7 +269,7 @@ bool IsSiteInstanceCompatibleWithErrorIsolation(
   // page SiteInstance but the navigation will fail and actually need an error
   // page SiteInstance.
   bool is_site_instance_for_error_page =
-      site_instance->GetSiteInfo().is_error_page();
+      site_instance->GetSecurityPrincipal().IsErrorPage();
   bool should_be_error_page_isolated =
       (error_page_process != ErrorPageProcess::kNotErrorPage &&
        error_page_process != ErrorPageProcess::kPostCommitErrorPage);
@@ -1163,11 +1163,11 @@ void RenderFrameHostManager::DidChangeOpener(
       // is in a different BrowsingInstance from the new opener, as it would be
       // incorrect to establish an opener relationship in those cases.
       //
-      // Note that `IsInactiveAndDisallowActivation` may return false for
+      // Note that `IsInactiveAndDisallowActivation` also returns true for
       // speculative and pending commit RFHs (while killing their renderer
       // process), because this case is unexpected except for compromised
-      // renderers. As a result, also confirm that opener_rfhi is the current
-      // frame of its FTN, to catch speculative and pending commit cases.
+      // renderers. As defense in depth, also confirm that opener_rfhi is the
+      // current frame of its FTN.
       if (opener_rfhi->IsInactiveAndDisallowActivation(
               DisallowActivationReasonId::kDidChangeOpener) ||
           opener_rfhi != opener_rfhi->frame_tree_node()->current_frame_host() ||
@@ -2891,11 +2891,6 @@ RenderFrameHostManager::ShouldSwapBrowsingInstancesForNavigation(
   // completes faster than normal.
   // https://crbug.com/1439246
   if (destination_url_info.is_prefetch_with_cross_site_contamination) {
-    UMA_HISTOGRAM_EXACT_LINEAR(
-        "Preloading.PrefetchBCGSwap.RelatedActiveContents",
-        base::saturated_cast<base::HistogramBase::Sample32>(
-            current_instance->GetRelatedActiveContentsCount()),
-        51);
     if (base::FeatureList::IsEnabled(
             features::kPrefetchStateContaminationMitigation) &&
         features::kPrefetchStateContaminationSwapsBrowsingContextGroup.Get()) {

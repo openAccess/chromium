@@ -1604,6 +1604,36 @@ suite('SiteList', function() {
     assertEquals(
         'listbox block', testElement.$.list.getAttribute('focusgroup'));
   });
+
+  test('Clear on exit the last allowed entry moves focus', async function() {
+    setUpCategory(
+        ContentSettingsTypes.COOKIES, ContentSetting.ALLOW,
+        createPrefsSessionOnly());
+    await browserProxy.whenCalled('getExceptionList');
+
+    await microtasksFinished();
+    await openActionMenu(0);
+
+    // Baseline: header should not be focused before selecting 'Clear on exit'.
+    assertNotEquals(
+        testElement.$.listHeader, testElement.shadowRoot.activeElement);
+
+    // Select 'Clear on exit' from menu.
+    const sessionOnly =
+        testElement.shadowRoot.querySelector<HTMLElement>('#sessionOnly');
+    assertTrue(sessionOnly !== null);
+    assertTrue(isVisible(sessionOnly));
+    sessionOnly.click();
+    const args =
+        await browserProxy.whenCalled('setCategoryPermissionForPattern');
+    assertEquals(ContentSetting.SESSION_ONLY, args[3]);
+    await microtasksFinished();
+
+    // Moving the last element to session-only should move focus to the list's
+    // header.
+    assertEquals(
+        testElement.$.listHeader, testElement.shadowRoot.activeElement);
+  });
 });
 
 suite('SiteListSearchTests', function() {
@@ -1702,8 +1732,7 @@ suite('EditExceptionDialog', function() {
   });
 
   test('invalid input', async function() {
-    const input = dialog.shadowRoot!.querySelector('cr-input');
-    assertTrue(!!input);
+    const input = dialog.$.input;
     assertFalse(input.invalid);
 
     const actionButton = dialog.$.actionButton;
@@ -1712,7 +1741,6 @@ suite('EditExceptionDialog', function() {
 
     // Simulate user input of whitespace only text.
     input.value = '  ';
-    await input.updateComplete;
     input.fire('input');
     await microtasksFinished();
     assertTrue(actionButton.disabled);
@@ -1722,23 +1750,24 @@ suite('EditExceptionDialog', function() {
     browserProxy.setIsPatternValidForType(false);
     const expectedPattern = '*';
     input.value = expectedPattern;
-    await input.updateComplete;
     input.fire('input');
 
     const [pattern, _category] =
         await browserProxy.whenCalled('isPatternValidForType');
+    await microtasksFinished();
     assertEquals(expectedPattern, pattern);
     assertTrue(actionButton.disabled);
     assertTrue(input.invalid);
   });
 
   test('action button calls proxy', async function() {
-    const input = dialog.shadowRoot!.querySelector('cr-input');
-    assertTrue(!!input);
+    const input = dialog.$.input;
     // Simulate user edit.
     const newValue = input.value + ':1234';
     input.value = newValue;
-    await input.updateComplete;
+    input.fire('input');
+    await browserProxy.whenCalled('isPatternValidForType');
+    await microtasksFinished();
 
     const actionButton = dialog.$.actionButton;
     assertTrue(!!actionButton);

@@ -812,10 +812,13 @@ class PdfInkModuleTextTest : public testing::Test {
                        .alignment = TextAlignment::kCenter,
                        .orientation = 1,
                        .viewport_orientation = PageOrientation::kOriginal,
-                       .is_bold = true,
-                       .is_italic = true,
-                       .is_strikethrough = true,
-                       .is_underline = true,
+                       .styles =
+                           {
+                               .is_bold = true,
+                               .is_italic = true,
+                               .is_strikethrough = true,
+                               .is_underline = true,
+                           },
                        .text = kOriginalText,
                    });
     test_box.ink_loaded_text_id = kLoadedTextId;
@@ -2783,14 +2786,12 @@ class PdfInkModuleStrokeTest : public PdfInkModuleTest {
         if (only_visible && !stroke.should_draw) {
           continue;
         }
-        const ink::StrokeInputBatch& input_batch = stroke.stroke.GetInputs();
-        StrokeInputPoints stroke_points;
-        stroke_points.reserve(input_batch.Size());
-        for (ink::StrokeInput stroke_input : input_batch) {
-          stroke_points.emplace_back(stroke_input.position.x,
-                                     stroke_input.position.y);
-        }
-        all_strokes_points[page_index].push_back(std::move(stroke_points));
+        all_strokes_points[page_index].push_back(
+            base::ToVector(stroke.stroke.GetInputs(),
+                           [](const ink::StrokeInput& stroke_input) {
+                             return gfx::PointF(stroke_input.position.x,
+                                                stroke_input.position.y);
+                           }));
       }
     }
     return all_strokes_points;
@@ -5205,12 +5206,10 @@ class PdfInkModuleTextHighlightTest : public PdfInkModuleUndoRedoTest {
       const gfx::Transform transform = GetEventToCanonicalTransform(
           client().GetOrientation(), client().GetPageContentsRect(page_index),
           client().GetZoom());
-      std::vector<PdfRect>& pdf_rects = pdf_selection_map[page_index];
-      pdf_rects.reserve(selection_rects.size());
-      for (const gfx::Rect& selection_rect : selection_rects) {
-        gfx::RectF mapped_rect = transform.MapRect(gfx::RectF(selection_rect));
-        pdf_rects.push_back(PdfRect(mapped_rect));
-      }
+      pdf_selection_map[page_index] = base::ToVector(
+          selection_rects, [&transform](const gfx::Rect& selection_rect) {
+            return PdfRect(transform.MapRect(gfx::RectF(selection_rect)));
+          });
     }
 
     ON_CALL(client(), GetSelectionRectMap())

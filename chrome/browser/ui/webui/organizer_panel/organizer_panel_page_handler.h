@@ -7,7 +7,6 @@
 
 #include <memory>
 #include <optional>
-#include <string>
 
 #include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
@@ -27,10 +26,6 @@ namespace content {
 class WebContents;
 }  // namespace content
 
-namespace tabs {
-class VerticalTabStripStateController;
-}  // namespace tabs
-
 class OrganizerPanelPageHandler : public organizer_panel::mojom::PageHandler {
  public:
   OrganizerPanelPageHandler(
@@ -46,16 +41,17 @@ class OrganizerPanelPageHandler : public organizer_panel::mojom::PageHandler {
   // organizer_panel::mojom::PageHandler:
   void ShowUI() override;
   void ClosePanel() override;
-  void GetSectionState(const std::string& section_id,
+  void GetSectionState(organizer_panel::mojom::SectionId section_id,
                        GetSectionStateCallback callback) override;
-  void SetSectionExpanded(const std::string& section_id,
+  void SetSectionExpanded(organizer_panel::mojom::SectionId section_id,
                           bool expanded) override;
-  void SetSectionShowAll(const std::string& section_id, bool show_all) override;
+  void SetSectionShowAll(organizer_panel::mojom::SectionId section_id,
+                         bool show_all) override;
+  void RecordTimeToAction(organizer_panel::mojom::Action action,
+                          bool is_filtered) override;
 
  private:
   void OnBrowserWindowInterfaceChanged();
-  void OnVerticalTabStripModeChanged(
-      tabs::VerticalTabStripStateController* controller);
   void OnSectionsStateChanged();
 
   void UpdateInTrayView(OrganizerPanelController* controller);
@@ -69,7 +65,6 @@ class OrganizerPanelPageHandler : public organizer_panel::mojom::PageHandler {
   PrefChangeRegistrar pref_change_registrar_;
   std::optional<bool> in_tray_view_;
   base::CallbackListSubscription browser_window_changed_subscription_;
-  base::CallbackListSubscription vertical_tab_strip_mode_subscription_;
   base::CallbackListSubscription organizer_panel_subscription_;
 };
 

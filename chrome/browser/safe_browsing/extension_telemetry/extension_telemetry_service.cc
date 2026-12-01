@@ -165,6 +165,24 @@ base::TimeDelta kOffstoreFileDataCollectionDurationLimitSeconds =
 // Interval for generating and send extension telemetry for enterprise
 base::TimeDelta kExtensionTelemetryEnterpriseReportingIntervalSeconds =
     base::Seconds(300);
+
+// Shorter interval for enterprise extension telemetry. See
+// `GetEnterpriseReportingInterval()`.
+base::TimeDelta kExtensionTelemetryEnterpriseShortReportingIntervalSeconds =
+    base::Seconds(30);
+
+// Returns how often enterprise extension telemetry reports are sent for
+// `profile`. Enterprise Isolated Mode sessions are often short, and enterprise
+// signals aren't persisted, so use the short interval to send them before the
+// profile is destroyed.
+base::TimeDelta GetEnterpriseReportingInterval(const Profile& profile) {
+  if (profile.IsEnterpriseIsolatedModeProfile() ||
+      base::FeatureList::IsEnabled(
+          kExtensionTelemetryEnterpriseShortReportingInterval)) {
+    return kExtensionTelemetryEnterpriseShortReportingIntervalSeconds;
+  }
+  return kExtensionTelemetryEnterpriseReportingIntervalSeconds;
+}
 #endif
 
 void RecordWhenFileWasPersisted(bool persisted_at_write_interval) {
@@ -686,13 +704,8 @@ void ExtensionTelemetryService::SetEnabledForEnterprise(bool enable) {
       SetUpOffstoreFileDataCollection();
 
 #if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
-      base::TimeDelta interval =
-          base::FeatureList::IsEnabled(
-              kExtensionTelemetryEnterpriseShortReportingInterval)
-              ? base::Seconds(30)
-              : kExtensionTelemetryEnterpriseReportingIntervalSeconds;
       enterprise_timer_.Start(
-          FROM_HERE, interval, this,
+          FROM_HERE, GetEnterpriseReportingInterval(*profile_), this,
           &ExtensionTelemetryService::CreateAndSendEnterpriseReport);
 #endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
     } else {
@@ -1592,34 +1605,32 @@ void ExtensionTelemetryService::SetUpSignalProcessorsAndSubscribersForESB() {
 
   // Create subscriber lists for each telemetry signal type.
   // Map the signal processors to the signals that they consume.
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
-      subscribers_for_cookies_get = {
-          signal_processors_[ExtensionSignalType::kCookiesGet].get()};
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>> subscribers_for_cookies_get = {
+      signal_processors_[ExtensionSignalType::kCookiesGet].get()};
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       subscribers_for_cookies_get_all = {
           signal_processors_[ExtensionSignalType::kCookiesGetAll].get()};
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       subscribers_for_declarative_net_request_action = {
           signal_processors_[ExtensionSignalType::kDeclarativeNetRequestAction]
               .get()};
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       subscribers_for_declarative_net_request = {
           signal_processors_[ExtensionSignalType::kDeclarativeNetRequest]
               .get()};
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       subscribers_for_password_reuse = {
           signal_processors_[ExtensionSignalType::kPotentialPasswordTheft]
               .get()};
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       subscribers_for_remote_host_contacted = {
           signal_processors_[ExtensionSignalType::kRemoteHostContacted].get(),
           signal_processors_[ExtensionSignalType::kPotentialPasswordTheft]
               .get()};
 
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
-      subscribers_for_tabs_api = {
-          signal_processors_[ExtensionSignalType::kTabsApi].get()};
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>> subscribers_for_tabs_api = {
+      signal_processors_[ExtensionSignalType::kTabsApi].get()};
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       subscribers_for_tabs_execute_script = {
           signal_processors_[ExtensionSignalType::kTabsExecuteScript].get()};
 
@@ -1668,26 +1679,26 @@ void ExtensionTelemetryService::
 
   // Create subscriber lists for each telemetry signal type.
   // Map the signal processors to the signals that they consume.
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       enterprise_subscribers_for_cookies_get = {
           enterprise_signal_processors_[ExtensionSignalType::kCookiesGet]
               .get()};
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       enterprise_subscribers_for_cookies_get_all = {
           enterprise_signal_processors_[ExtensionSignalType::kCookiesGetAll]
               .get()};
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       enterprise_subscribers_for_remote_host_contacted = {
           enterprise_signal_processors_
               [ExtensionSignalType::kRemoteHostContacted]
                   .get()};
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       enterprise_subscribers_for_tabs_api = {
           enterprise_signal_processors_[ExtensionSignalType::kTabsApi].get()};
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       enterprise_subscribers_for_dom_access = {
           enterprise_signal_processors_[ExtensionSignalType::kDOMAccess].get()};
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       enterprise_subscribers_for_script_injection = {
           enterprise_signal_processors_[ExtensionSignalType::kScriptInjection]
               .get()};
@@ -1916,6 +1927,12 @@ void ExtensionTelemetryService::UpdateDOMActivityLoggingState() {
         std::make_unique<ActivityLogIngester>(profile_, this);
   } else if (!dom_telemetry_enabled && activity_log_ingester_) {
     activity_log_ingester_.reset();
+  }
+
+  // Only the regular profile's service registers the synthetic trial, so an
+  // Off-The-Record service can't overwrite its group.
+  if (profile_->IsOffTheRecord()) {
+    return;
   }
 
   auto* management_service =

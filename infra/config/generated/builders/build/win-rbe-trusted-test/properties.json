@@ -48,7 +48,9 @@
     "enable_cloud_monitoring": true,
     "enable_cloud_trace": true,
     "experiments": [
-      "no-fallback"
+      "no-fallback",
+      "auto-restat-content",
+      "exit-observer"
     ],
     "profile_mode": "cloud",
     "project": "rbe-chromium-trusted-test",

@@ -29,10 +29,10 @@ BASE_DECLARE_FEATURE(kX11WmMoveLoop);
 // area, but moves performed by the window manager itself count as user actions
 // and may place the window partially offscreen.
 //
-// The loop ends when the left mouse button is released or when End() is
-// called. Button releases are detected with XInput2 raw events on the root
-// window since those are delivered even while the window manager holds the
-// pointer grab.
+// The loop ends when the left mouse button is released, when Escape is pressed
+// or when End() is called. Button releases and key presses are detected with
+// XInput2 raw events on the root window since those are delivered even while
+// the window manager holds the pointer and keyboard grabs.
 class X11WmMoveLoop : public x11::EventObserver {
  public:
   X11WmMoveLoop(x11::Connection& connection,
@@ -49,21 +49,24 @@ class X11WmMoveLoop : public x11::EventObserver {
   // Asks the window manager to move the window, keeping the point at
   // `drag_offset` (in pixels, relative to the window's origin) under the
   // pointer, and runs until the move ends. If `window_mapped` is false, the
-  // move starts once the window is mapped. Returns false if `this` was
-  // destroyed during the loop.
+  // move starts once the window is mapped. Returns false if the move was
+  // canceled with Escape or `this` was destroyed during the loop.
   bool Run(const gfx::Vector2d& drag_offset, bool window_mapped);
 
   // Ends the move loop, cancelling the window manager's move if it is still
   // in progress.
   void End();
 
+ protected:
+  // Returns whether the left mouse button is held. Virtual for tests.
+  virtual bool IsLeftButtonDown();
+
  private:
   // x11::EventObserver:
   void OnEvent(const x11::Event& event) override;
 
   void StartWmMove();
-  void SelectRawButtonReleaseEvents(bool select);
-  bool IsLeftButtonDown();
+  void SelectRawEvents(bool select);
 
   const raw_ref<x11::Connection> connection_;
   const x11::Window root_window_;
@@ -72,6 +75,7 @@ class X11WmMoveLoop : public x11::EventObserver {
   gfx::Vector2d drag_offset_;
   bool in_move_loop_ = false;
   bool wm_move_started_ = false;
+  bool canceled_ = false;
   base::OnceClosure quit_closure_;
 
   base::WeakPtrFactory<X11WmMoveLoop> weak_factory_{this};

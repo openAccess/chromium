@@ -51,6 +51,8 @@ class HitTestRequest;
 class HitTestResult;
 class IdTargetObserverRegistry;
 class Node;
+class PatchMarkerMap;
+class ProcessingInstruction;
 class SVGTreeScopeResources;
 class ScopedStyleResolver;
 class ScriptState;
@@ -110,6 +112,10 @@ class CORE_EXPORT TreeScope : public GarbageCollectedMixin {
   void AddElementById(const AtomicString& element_id, Element&);
   void RemoveElementById(const AtomicString& element_id, Element&);
 
+  void AddPatchMarker(ProcessingInstruction&);
+  ProcessingInstruction* FindPatchMarker(const AtomicString& name,
+                                         const ContainerNode& scope) const;
+
   Document& GetDocument() const {
     DCHECK(document_);
     return *document_;
@@ -143,6 +149,10 @@ class CORE_EXPORT TreeScope : public GarbageCollectedMixin {
   // First searches for the raw fragment if not an SVG document, then searches
   // with the URL decoded fragment.
   Node* FindAnchor(const String& fragment);
+  bool CanLookupUsingFindAnchor(const Element& el) const;
+  bool AnchorNameMatches(const AtomicString& anchor_name,
+                         const String& name) const;
+  bool ElementMatchesAnchorName(const Element& el, const String& name) const;
 
   // Used by the basic DOM mutation methods (e.g., appendChild()).
   void AdoptIfNeeded(Node&);
@@ -252,6 +262,7 @@ class CORE_EXPORT TreeScope : public GarbageCollectedMixin {
 
   Member<TreeOrderedMap> elements_by_id_;
   Member<TreeOrderedMap> image_maps_by_name_;
+  Member<PatchMarkerMap> patch_markers_by_name_;
 
   Member<IdTargetObserverRegistry> id_target_observer_registry_;
 

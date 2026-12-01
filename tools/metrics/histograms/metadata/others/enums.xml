@@ -159,23 +159,6 @@ chromium-metrics-reviews@google.com.
 
 <!-- LINT.ThenChange(//chrome/browser/finds/core/finds_service.h:Status) -->
 
-<enum name="FreedesktopSecretKeyProviderInitStatus">
-  <summary>
-    High-level error categories for FreedesktopSecretKeyProvider.
-  </summary>
-  <int value="0" label="Success"/>
-  <int value="1" label="CreateCollectionFailed"/>
-  <int value="2" label="CreateItemFailed"/>
-  <int value="3" label="EmptySecret"/>
-  <int value="4" label="GetSecretFailed"/>
-  <int value="5" label="GnomeKeyringDeadlock"/>
-  <int value="6" label="NoService"/>
-  <int value="7" label="ReadAliasFailed"/>
-  <int value="8" label="SearchItemsFailed"/>
-  <int value="9" label="SessionFailure"/>
-  <int value="10" label="UnlockFailed"/>
-</enum>
-
 <!-- LINT.IfChange(GameControllerMacOutcome) -->
 
 <enum name="GameControllerMacOutcome">
@@ -316,17 +299,6 @@ chromium-metrics-reviews@google.com.
   <int value="1" label="Succeeded after retries"/>
   <int value="2" label="Failed after retry limit"/>
 </enum>
-
-<!-- LINT.IfChange(InitialDateLastActiveState) -->
-
-<enum name="InitialDateLastActiveState">
-  <int value="0" label="Unknown (-2)"/>
-  <int value="1" label="First time, unpersisted (-1)"/>
-  <int value="2" label="Persisted (&gt;= 0)"/>
-  <int value="3" label="Invalid (&lt; -2)"/>
-</enum>
-
-<!-- LINT.ThenChange(//components/activity_reporter/activity_reporter.h:InitialDateLastActiveState) -->
 
 <!-- LINT.IfChange(IpczBlockAllocationSize) -->
 

@@ -4,6 +4,7 @@
 
 import("//build/config/chrome_build.gni")
 import("//chrome/common/features.gni")
+import("//services/on_device_model/on_device_model.gni")
 
 source_set("internal") {
   sources = [
@@ -79,9 +80,12 @@ source_set("internal") {
       "//chrome/browser/glic",
       "//chrome/browser/glic/browser_ui",
       "//chrome/browser/glic/browser_ui/activity_list_bubble:controller",
+      "//chrome/browser/glic/selection",
       "//chrome/browser/lens/region_search",
       "//chrome/browser/media/router:media_router_feature",
+      "//chrome/browser/metrics/critical_user_journeys",
       "//chrome/browser/prefs",
+      "//chrome/browser/profiles",
       "//chrome/browser/signin",
       "//chrome/browser/skills:public",
       "//chrome/browser/tab_group_sync:factories",
@@ -106,6 +110,7 @@ source_set("internal") {
       "//chrome/browser/ui/contextual_search",
       "//chrome/browser/ui/desktop_to_mobile_promos:controller",
       "//chrome/browser/ui/exclusive_access",
+      "//chrome/browser/ui/exclusive_access:browser_view_exclusive_access_context",
       "//chrome/browser/ui/extensions",
       "//chrome/browser/ui/find_bar",
       "//chrome/browser/ui/focus",
@@ -227,6 +232,10 @@ source_set("internal") {
     if (enable_extensions_core) {
       deps += [ "//chrome/browser/extensions" ]
     }
+
+    if (is_chrome_branded && use_on_device_model_service) {
+      deps += [ "//chrome/browser/ai" ]
+    }
   }
 
   if (!is_android) {
@@ -318,6 +327,7 @@ if (is_android) {
       "//chrome/browser/tabmodel:java",
       "//chrome/browser/ui/android/desktop_windowing:java",
       "//chrome/browser/ui/android/multiwindow:java",
+      "//chrome/browser/ui/browser_window/public/android:browser_window_interface_java",
       "//chrome/browser/ui/browser_window/public/android:java",
       "//chrome/browser/util:java",
       "//components/browser_ui/desktop_windowing/android:java",
@@ -372,6 +382,7 @@ if (is_android) {
       "//chrome/browser/tabmodel:java",
       "//chrome/browser/ui/android/desktop_windowing:java",
       "//chrome/browser/ui/android/multiwindow:java",
+      "//chrome/browser/ui/browser_window/public/android:browser_window_interface_java",
       "//chrome/browser/ui/browser_window/public/android:java",
       "//chrome/browser/ui/browser_window/test:junit_test_support",
       "//chrome/browser/util:java",
@@ -408,6 +419,7 @@ if (is_android) {
       "//chrome/test/android:chrome_java_integration_test_support",
       "//chrome/test/android:chrome_java_test_support_common",
       "//chrome/test/android:chrome_java_transit",
+      "//components/tab_groups:tab_groups_java",
       "//third_party/androidx:androidx_annotation_annotation_java",
       "//third_party/androidx:androidx_test_runner_java",
       "//third_party/hamcrest:hamcrest_core_java",

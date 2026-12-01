@@ -10,9 +10,6 @@
 
 namespace actor {
 
-BASE_FEATURE(kActorBypassTOUValidationForGuestView,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
 BASE_FEATURE(kUseTabHandleAsSurfaceHandle, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kGlicExternalProtocolActionResultCode,
@@ -56,7 +53,7 @@ BASE_FEATURE_PARAM(bool,
                    kGlicAllowImplicitToolOriginGrants,
                    &kGlicCrossOriginNavigationGating,
                    "allow_implicit_tool_origin_grants",
-                   true);
+                   false);
 
 BASE_FEATURE(kGlicAttachNavigationThrottleToPausedTasks,
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -136,7 +133,8 @@ BASE_FEATURE(kActorTypeToolObservationStartDelay,
              base::FEATURE_ENABLED_BY_DEFAULT);
 const base::FeatureParam<base::TimeDelta>
     kActorTypeToolObservationStartDelayDuration{
-        &kActorTypeToolObservationStartDelay, "start_delay", base::Seconds(1)};
+        &kActorTypeToolObservationStartDelay, "start_delay",
+        base::Milliseconds(500)};
 
 BASE_FEATURE(kActorSendBrowserSignalForAction,
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -190,6 +188,11 @@ BASE_FEATURE(kActorScriptToolTransientUserActivation,
 BASE_FEATURE(kActorScriptToolIdValidation, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kActorExecuteJsTool, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kActorInterceptJavaScriptDialogs,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kActorExecuteJsIsolatedWorldCsp,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kActorRecordInvocationSourceCompletionMetrics,
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -204,21 +207,22 @@ const base::FeatureParam<base::TimeDelta> kActorPageStabilityTimeout{
 // The minimum amount of time to wait for page stability before invoking the
 // callback.
 const base::FeatureParam<base::TimeDelta> kActorPageStabilityMinWait{
-    &kActorPageStability, "actor-page-stability-min-wait", base::Seconds(1)};
+    &kActorPageStability, "actor-page-stability-min-wait",
+    base::Milliseconds(500)};
 
 // Timeout controlling how long the paint stability monitor waits after the
 // initial contentful paint before considering the UI to have stabilized.
 const base::FeatureParam<base::TimeDelta>
     kActorPaintStabilityInitialPaintTimeout{
         &kActorPageStability, "actor-paint-stability-initial-paint-timeout",
-        base::Seconds(1)};
+        base::Milliseconds(500)};
 
 // Timeout controlling how long the paint stability monitor waits for subsequent
 // contenful paints before considering the UI to have stabilized.
 const base::FeatureParam<base::TimeDelta>
     kActorPaintStabilitySubsequentPaintTimeout{
         &kActorPageStability, "actor-paint-stability-subsequent-paint-timeout",
-        base::Seconds(1)};
+        base::Milliseconds(500)};
 
 // Experiment with different observation delays and timeouts for Actor.
 BASE_FEATURE(kActorObservationDelay, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -246,6 +250,12 @@ const base::FeatureParam<base::TimeDelta>
         base::Seconds(1)};
 // LINT.ThenChange(//ios/chrome/browser/intelligence/features/features.mm:kActorPageStabilityAutofillPredictionsTimeout)
 
+BASE_FEATURE(kActorStabilizeOncePerBundle, base::FEATURE_DISABLED_BY_DEFAULT);
+
+const base::FeatureParam<bool> kActorBundleSameDocumentNavigationIsBoundary{
+    &kActorStabilizeOncePerBundle, "same_document_navigation_is_boundary",
+    true};
+
 // Experiment with different tool execution delays and timeouts for Actor.
 BASE_FEATURE(kActorPageToolTimeout, base::FEATURE_ENABLED_BY_DEFAULT);
 
@@ -264,5 +274,13 @@ BASE_FEATURE(kActorTypeToolEnterDelay, base::FEATURE_ENABLED_BY_DEFAULT);
 const base::FeatureParam<base::TimeDelta> kActorTypeToolEnterDelayParam{
     &kActorTypeToolEnterDelay, "actor-type-tool-enter-delay",
     base::Milliseconds(600)};
+
+BASE_FEATURE(kActorThrottleOffscreenFrameRate,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE_PARAM(base::TimeDelta,
+                   kActorOffscreenFrameInterval,
+                   &kActorThrottleOffscreenFrameRate,
+                   base::Milliseconds(60));
 
 }  // namespace actor

@@ -18,7 +18,6 @@
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_controller.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_ui_updater.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_browser_agent.h"
-#import "ios/chrome/browser/intelligence/bwg/model/gemini_service.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_service_factory.h"
 #import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/location_bar/ui_bundled/location_bar_coordinator.h"
@@ -27,6 +26,7 @@
 #import "ios/chrome/browser/orchestrator/ui_bundled/omnibox_focus_orchestrator.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_presentation_context.h"
 #import "ios/chrome/browser/prerender/model/prerender_browser_agent.h"
+#import "ios/chrome/browser/search_engines/model/template_url_service_factory.h"
 #import "ios/chrome/browser/shared/coordinator/layout_guide/layout_guide_util.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
 #import "ios/chrome/browser/shared/coordinator/scene/state/browser_layout_state.h"
@@ -38,6 +38,7 @@
 #import "ios/chrome/browser/shared/model/url/url_util.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/public/commands/activity_service_commands.h"
+#import "ios/chrome/browser/shared/public/commands/actor_overlay_commands.h"
 #import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/contextual_panel_entrypoint_commands.h"
@@ -58,11 +59,15 @@
 #import "ios/chrome/browser/shared/public/commands/text_zoom_commands.h"
 #import "ios/chrome/browser/shared/public/commands/toolbar_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
+#import "ios/chrome/browser/shared/ui/elements/vertical_sidebar_view.h"
 #import "ios/chrome/browser/shared/ui/util/layout_guide_names.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
 #import "ios/chrome/browser/shared/ui/util/util_swift.h"
+#import "ios/chrome/browser/shared/ui/util/vertical_bar_util.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
+#import "ios/chrome/browser/signin/model/identity_manager_factory.h"
+#import "ios/chrome/browser/toolbar/coordinator/buttons/toolbar_buttons_mediator.h"
 #import "ios/chrome/browser/toolbar/coordinator/main_toolbar_mediator.h"
 #import "ios/chrome/browser/toolbar/coordinator/toolbar_mediator.h"
 #import "ios/chrome/browser/toolbar/legacy/ui_bundled/adaptive_toolbar_view_controller.h"
@@ -77,10 +82,12 @@
 #import "ios/chrome/browser/toolbar/legacy/ui_bundled/toolbar_coordinatee.h"
 #import "ios/chrome/browser/toolbar/tab_group/coordinator/tab_group_indicator_coordinator.h"
 #import "ios/chrome/browser/toolbar/tab_group/ui/tab_group_indicator_constants.h"
+#import "ios/chrome/browser/toolbar/ui/buttons/toolbar_button_actions.h"
 #import "ios/chrome/browser/toolbar/ui/buttons/toolbar_button_factory.h"
 #import "ios/chrome/browser/toolbar/ui/toolbar_constants.h"
 #import "ios/chrome/browser/toolbar/ui/toolbar_utils.h"
 #import "ios/chrome/browser/toolbar/ui/toolbar_view_controller.h"
+#import "ios/chrome/browser/toolbar/ui/vertical_sidebar_view_controller.h"
 #import "ios/chrome/browser/web/model/web_navigation_browser_agent.h"
 #import "ios/chrome/common/ui/util/constraints_ui_util.h"
 #import "ios/chrome/common/ui/util/ui_util.h"
@@ -184,6 +191,7 @@ inline LayoutStateToolbarPassKey PassKey() {
                                       PrimaryToolbarViewControllerDelegate,
                                       ReaderModeChipCommands,
                                       LegacyToolbarMediatorDelegate,
+                                      ToolbarButtonsMediatorDelegate,
                                       ToolbarCommands,
                                       ToolbarMediatorDelegate>
 
@@ -227,6 +235,16 @@ inline LayoutStateToolbarPassKey PassKey() {
   BOOL _fakeboxPinned;
   /// Command handler for showing the IPH.
   id<HelpCommands> _helpHandler;
+  /// Mediator for the state of the toolbars' control buttons, shared by the
+  /// surfaces showing them. Only used by the vertical sidebar in the Legacy
+  /// IA, so only created on iPhone Duo there.
+  ToolbarButtonsMediator* _toolbarButtonsMediator;
+  /// Actions of the toolbars' control buttons, shared by the surfaces showing
+  /// them.
+  ToolbarButtonActions* _toolbarButtonActions;
+  /// Vertical sidebar showing the toolbars' control buttons in the system
+  /// vertical bar column (iPhone Duo folded), or nil elsewhere.
+  VerticalSidebarViewController* _verticalSidebarViewController;
   /// Top toolbar mediator.
   ToolbarMediator* _topToolbarMediator;
   /// Top toolbar view controller.
@@ -279,6 +297,7 @@ inline LayoutStateToolbarPassKey PassKey() {
   }
   // Set a default position, overridden by `setInitialOmniboxPosition` below.
   _omniboxPosition = ToolbarType::kPrimary;
+  const bool nextIAEnabled = IsChromeNextIaEnabled();
 
   Browser* browser = self.browser;
   _browserLayoutState = browser->GetBrowserLayoutState();
@@ -287,7 +306,7 @@ inline LayoutStateToolbarPassKey PassKey() {
       startDispatchingToTarget:self
                    forProtocol:@protocol(FakeboxFocuser)];
 
-  if (IsBestOfAppGuidedTourEnabled() && !IsChromeNextIaEnabled()) {
+  if (IsBestOfAppGuidedTourEnabled() && !nextIAEnabled) {
     [self.browser->GetCommandDispatcher()
         startDispatchingToTarget:self
                      forProtocol:@protocol(GuidedTourCommands)];
@@ -306,7 +325,8 @@ inline LayoutStateToolbarPassKey PassKey() {
                    forProtocol:@protocol(ReaderModeChipCommands)];
   BOOL isToolbarAtBottom = [self isToolbarPositionBottom];
 
-  if (IsChromeNextIaEnabled()) {
+  if (nextIAEnabled) {
+    [self createToolbarButtonsMediatorAndActions];
     _topLocationBarCoordinator =
         [self createLocationBarCoordinatorActive:!isToolbarAtBottom
                                      topPosition:YES
@@ -396,6 +416,17 @@ inline LayoutStateToolbarPassKey PassKey() {
     return;
   }
 
+  // On iPhone Duo, the vertical sidebar shows the control buttons whenever the
+  // device is folded, so it's part of the app for its whole lifetime. The
+  // Legacy toolbars have their own pipeline for their buttons, so only the
+  // sidebar needs this one in the Legacy IA.
+  // TODO(crbug.com/585168435): Also create the sidebar in the Next IA, once its
+  // toolbars hide their control buttons for it.
+  if (IsDuoVerticalBarSupported()) {
+    [self createToolbarButtonsMediatorAndActions];
+    _verticalSidebarViewController = [self createVerticalSidebarViewController];
+  }
+
   self.locationBarCoordinator =
       [[LocationBarCoordinator alloc] initWithBrowser:browser];
   self.locationBarCoordinator.delegate = self.omniboxFocusDelegate;
@@ -411,10 +442,8 @@ inline LayoutStateToolbarPassKey PassKey() {
       self.toolbarHeightDelegate;
   [self.secondaryToolbarCoordinator start];
 
-  if (!IsChromeNextIaEnabled()) {
-    self.orchestrator = [[OmniboxFocusOrchestrator alloc] init];
-    [self updateOrchestratorAnimatee];
-  }
+  self.orchestrator = [[OmniboxFocusOrchestrator alloc] init];
+  [self updateOrchestratorAnimatee];
 
   if (IsBottomOmniboxAvailable()) {
     [self.legacyToolbarMediator setInitialOmniboxPosition];
@@ -442,6 +471,11 @@ inline LayoutStateToolbarPassKey PassKey() {
   if (!self.started) {
     return;
   }
+
+  [_toolbarButtonsMediator disconnect];
+  _toolbarButtonsMediator = nil;
+  _toolbarButtonActions = nil;
+  _verticalSidebarViewController = nil;
 
   if (IsChromeNextIaEnabled()) {
     [_topToolbarMediator disconnect];
@@ -506,6 +540,10 @@ inline LayoutStateToolbarPassKey PassKey() {
   self.secondaryToolbarCoordinator.baseViewController = baseViewController;
 }
 
+- (UIViewController*)verticalSidebarViewController {
+  return _verticalSidebarViewController;
+}
+
 - (UIViewController*)primaryToolbarViewController {
   if (IsChromeNextIaEnabled()) {
     return _topToolbarViewController;
@@ -522,6 +560,38 @@ inline LayoutStateToolbarPassKey PassKey() {
 
 - (UIView*)shareButton {
   return self.primaryToolbarCoordinator.shareButton;
+}
+
+- (void)setVerticalSidebarActive:(BOOL)active {
+  // TODO(crbug.com/585168435): Hide the Next IA toolbars' control buttons.
+  CHECK(!IsChromeNextIaEnabled());
+  VerticalSidebarViewController* sidebar = _verticalSidebarViewController;
+  CHECK(sidebar);
+  if (sidebar.active == active) {
+    return;
+  }
+  // Only one button owns each named layout guide: the toolbars release them by
+  // hiding their buttons before the sidebar takes them, and the sidebar
+  // releases them before the toolbars show their buttons again.
+  if (active) {
+    [self setToolbarControlButtonsHiddenForVerticalSidebar:YES];
+    // The toolbar's hidden share button may have released the share guide,
+    // which the omnibox's share button, shown while folded, takes back.
+    [self.locationBarCoordinator updateShareButtonGuide];
+    // Activating the sidebar loads its view, so it must happen before the
+    // sidebar is synced as a consumer.
+    sidebar.active = YES;
+    [_toolbarButtonsMediator addConsumer:sidebar];
+  } else {
+    sidebar.active = NO;
+    [self setToolbarControlButtonsHiddenForVerticalSidebar:NO];
+    [_toolbarButtonsMediator removeConsumer:sidebar];
+  }
+}
+
+- (void)setVerticalSidebarOuterEdge:(UIRectEdge)outerEdge {
+  CHECK(_verticalSidebarViewController);
+  _verticalSidebarViewController.view.outerEdge = outerEdge;
 }
 
 // Public and in `ToolbarMediatorDelegate`.
@@ -823,7 +893,6 @@ inline LayoutStateToolbarPassKey PassKey() {
   return self.locationBarCoordinator.omniboxScribbleForwardingTarget;
 }
 
-
 #pragma mark - OmniboxStateProvider
 
 - (BOOL)isOmniboxFocused {
@@ -841,6 +910,7 @@ inline LayoutStateToolbarPassKey PassKey() {
   for (id<ToolbarCoordinatee> coordinator in self.coordinators) {
     [coordinator.popupMenuUIUpdater updateUIForOverflowMenuIPHDisplayed];
   }
+  [_verticalSidebarViewController updateUIForOverflowMenuIPHDisplayed];
 }
 
 - (void)updateUIForIPHDismissed {
@@ -851,6 +921,7 @@ inline LayoutStateToolbarPassKey PassKey() {
   for (id<ToolbarCoordinatee> coordinator in self.coordinators) {
     [coordinator.popupMenuUIUpdater updateUIForIPHDismissed];
   }
+  [_verticalSidebarViewController updateUIForIPHDismissed];
 }
 
 - (void)setOverflowMenuBlueDot:(BOOL)hasBlueDot {
@@ -863,6 +934,7 @@ inline LayoutStateToolbarPassKey PassKey() {
   for (id<ToolbarCoordinatee> coordinator in self.coordinators) {
     [coordinator.popupMenuUIUpdater setOverflowMenuBlueDot:hasBlueDot];
   }
+  [_verticalSidebarViewController setOverflowMenuBlueDot:hasBlueDot];
 }
 
 #pragma mark - PrimaryToolbarViewControllerDelegate
@@ -937,7 +1009,12 @@ inline LayoutStateToolbarPassKey PassKey() {
         break;
     }
 
-    [mediator updateConsumerWithWebState:webState animated:NO];
+    [mediator updateConsumerWithWebState:webState];
+    // Does nothing if `toolbar` doesn't show the button state (i.e. doesn't
+    // have the omnibox).
+    [_toolbarButtonsMediator updateConsumer:toolbar
+                               withWebState:webState
+                                   animated:NO];
 
     UIView* toolbarView = toolbar.view;
     // The toolbar must be in the view hierarchy to be snapshotted.
@@ -960,9 +1037,12 @@ inline LayoutStateToolbarPassKey PassKey() {
           toolbarSnapshot, imageRect.origin.x, windowWidth);
     }
 
-    [mediator updateConsumerWithWebState:self.browser->GetWebStateList()
-                                             ->GetActiveWebState()
-                                animated:NO];
+    web::WebState* activeWebState =
+        self.browser->GetWebStateList()->GetActiveWebState();
+    [mediator updateConsumerWithWebState:activeWebState];
+    [_toolbarButtonsMediator updateConsumer:toolbar
+                               withWebState:activeWebState
+                                   animated:NO];
 
     return toolbarSnapshot;
   }
@@ -1235,21 +1315,23 @@ inline LayoutStateToolbarPassKey PassKey() {
   _steadyStateOmniboxPosition = toolbarType;
 }
 
-- (CGFloat)keyboardAttachedBottomOmniboxHeight {
-  if (IsChromeNextIaEnabled()) {
-    if (self.browser->GetSceneState().layoutState.appBarPosition ==
-        AppBarPosition::kBottom) {
-      return kKeyboardAttachedOmniboxBottomPadding;
-    } else {
-      return kKeyboardAttachedOmniboxBottomPaddingLandscape;
-    }
-  }
-  return 0;
-}
-
 #pragma mark - ToolbarMediatorDelegate
 
-- (void)toolbarMediatorDidTapAssistantInIncognito:(ToolbarMediator*)mediator {
+- (void)toolbarMediator:(ToolbarMediator*)mediator
+    didUpdateHasOmnibox:(BOOL)hasOmnibox {
+  // Only the toolbar with the omnibox shows its control buttons, so only it
+  // gets their state.
+  if (hasOmnibox) {
+    [_toolbarButtonsMediator addConsumer:mediator.consumer];
+  } else {
+    [_toolbarButtonsMediator removeConsumer:mediator.consumer];
+  }
+}
+
+#pragma mark - ToolbarButtonsMediatorDelegate
+
+- (void)toolbarButtonsMediatorDidTapAssistantInIncognito:
+    (ToolbarButtonsMediator*)mediator {
   base::RecordAction(
       base::UserMetricsAction("MobileToolbarAssistantIncognitoTapped"));
   id<SnackbarCommands> snackbarHandler = HandlerForProtocol(
@@ -1430,22 +1512,11 @@ inline LayoutStateToolbarPassKey PassKey() {
                                          topPosition:topPosition];
   toolbarViewController.layoutGuideCenter =
       LayoutGuideCenterForBrowser(browser);
-  ToolbarButtonFactory* toolbarButtonFactory =
-      [[ToolbarButtonFactory alloc] initWithIncognito:incognito];
-  if (!incognito) {
-    toolbarButtonFactory.geminiHandler =
-        HandlerForProtocol(browser->GetCommandDispatcher(), GeminiCommands);
-  }
-  toolbarViewController.buttonFactory = toolbarButtonFactory;
+  toolbarViewController.buttonFactory = [self createToolbarButtonFactory];
+  toolbarViewController.buttonActions = _toolbarButtonActions;
   toolbarViewController.mutator = mediator;
   toolbarViewController.browserCoordinatorHandler =
       HandlerForProtocol(dispatcher, BrowserCoordinatorCommands);
-  toolbarViewController.popupMenuHandler =
-      HandlerForProtocol(dispatcher, PopupMenuCommands);
-  toolbarViewController.activityServiceHandler =
-      HandlerForProtocol(dispatcher, ActivityServiceCommands);
-  toolbarViewController.sceneHandler =
-      HandlerForProtocol(dispatcher, SceneCommands);
   toolbarViewController.toolbarHeightDelegate = self.toolbarHeightDelegate;
   [toolbarViewController
       setLocationBarViewController:locationBar.locationBarViewController
@@ -1486,58 +1557,120 @@ inline LayoutStateToolbarPassKey PassKey() {
   return coordinator;
 }
 
+// Creates the mediator and the actions of the control buttons, shared by the
+// surfaces showing them.
+- (void)createToolbarButtonsMediatorAndActions {
+  Browser* browser = self.browser;
+  CommandDispatcher* dispatcher = browser->GetCommandDispatcher();
+  BrowserActionFactory* actionFactory = [[BrowserActionFactory alloc]
+      initWithBrowser:browser
+             scenario:kMenuScenarioHistogramToolbarMenu];
+  ProfileIOS* profile = self.profile;
+  BOOL incognito = profile->IsOffTheRecord();
+  ProfileIOS* regularProfile = profile->GetOriginalProfile();
+
+  _toolbarButtonsMediator = [[ToolbarButtonsMediator alloc]
+          initWithIncognito:incognito
+               webStateList:browser->GetWebStateList()
+              actionFactory:actionFactory
+                    profile:regularProfile
+                prefService:regularProfile->GetPrefs()
+      authenticationService:AuthenticationServiceFactory::GetForProfile(
+                                regularProfile)
+         templateURLService:ios::TemplateURLServiceFactory::GetForProfile(
+                                regularProfile)
+            identityManager:IdentityManagerFactory::GetForProfile(
+                                regularProfile)
+              geminiService:GeminiServiceFactory::GetForProfile(regularProfile)
+         geminiBrowserAgent:GeminiBrowserAgent::FromBrowser(browser)];
+  _toolbarButtonsMediator.navigationBrowserAgent =
+      WebNavigationBrowserAgent::FromBrowser(browser);
+  _toolbarButtonsMediator.tabBasedIPHAgent =
+      TabBasedIPHBrowserAgent::FromBrowser(browser);
+  _toolbarButtonsMediator.geminiHandler =
+      HandlerForProtocol(dispatcher, GeminiCommands);
+  _toolbarButtonsMediator.sceneHandler =
+      HandlerForProtocol(dispatcher, SceneCommands);
+  _toolbarButtonsMediator.baseViewController = self.baseViewController;
+  _toolbarButtonsMediator.delegate = self;
+
+  _toolbarButtonActions = [[ToolbarButtonActions alloc] init];
+  _toolbarButtonActions.mutator = _toolbarButtonsMediator;
+  _toolbarButtonActions.popupMenuHandler =
+      HandlerForProtocol(dispatcher, PopupMenuCommands);
+  _toolbarButtonActions.activityServiceHandler =
+      HandlerForProtocol(dispatcher, ActivityServiceCommands);
+  _toolbarButtonActions.sceneHandler =
+      HandlerForProtocol(dispatcher, SceneCommands);
+  if (!incognito && IsActorEnabled()) {
+    _toolbarButtonActions.actorOverlayHandler =
+        HandlerForProtocol(dispatcher, ActorOverlayCommands);
+  }
+  _toolbarButtonsMediator.tabGridMenuConsumer = _toolbarButtonActions;
+}
+
+// Creates a factory for the buttons of the Next IA toolbars and of the vertical
+// sidebar. Outside incognito, the buttons hide the Gemini floaty while their
+// context menu shows.
+- (ToolbarButtonFactory*)createToolbarButtonFactory {
+  BOOL incognito = self.profile->IsOffTheRecord();
+  ToolbarButtonFactory* factory =
+      [[ToolbarButtonFactory alloc] initWithIncognito:incognito];
+  if (!incognito) {
+    factory.geminiHandler = HandlerForProtocol(
+        self.browser->GetCommandDispatcher(), GeminiCommands);
+  }
+  return factory;
+}
+
+// Creates the vertical sidebar, with the shared buttons' actions.
+- (VerticalSidebarViewController*)createVerticalSidebarViewController {
+  BOOL incognito = self.profile->IsOffTheRecord();
+  VerticalSidebarViewController* sidebar =
+      [[VerticalSidebarViewController alloc]
+          initWithButtonFactory:[self createToolbarButtonFactory]
+                        actions:_toolbarButtonActions
+              layoutGuideCenter:LayoutGuideCenterForBrowser(self.browser)];
+  if (incognito) {
+    sidebar.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+  }
+  return sidebar;
+}
+
+// Hides the toolbars' control buttons while the vertical sidebar shows them, or
+// shows them again.
+- (void)setToolbarControlButtonsHiddenForVerticalSidebar:(BOOL)hidden {
+  // The sidebar shows the secondary toolbar's buttons, which the primary
+  // toolbar also has when the toolbar isn't split (e.g. folded landscape).
+  [self.primaryToolbarCoordinator
+      setControlButtonsHiddenForVerticalSidebar:hidden];
+  [self.secondaryToolbarCoordinator
+      setControlButtonsHiddenForVerticalSidebar:hidden];
+}
+
 // Creates a new toolbar mediator.
 - (ToolbarMediator*)createToolbarMediatorTopPosition:(BOOL)topPosition {
   CHECK(IsChromeNextIaEnabled());
 
   Browser* browser = self.browser;
-  BrowserActionFactory* actionFactory = [[BrowserActionFactory alloc]
-      initWithBrowser:browser
-             scenario:kMenuScenarioHistogramToolbarMenu];
-
-  BOOL isIncognito = self.profile->IsOffTheRecord();
   DefaultBrowserBannerPromoAppAgent* agent = nil;
-  if (topPosition && !isIncognito) {
+  if (topPosition && !self.profile->IsOffTheRecord()) {
     agent = [DefaultBrowserBannerPromoAppAgent
         agentFromApp:browser->GetSceneState().profileState.appState];
   }
 
-  ProfileIOS* regularProfile = self.profile->GetOriginalProfile();
-  AuthenticationService* authService =
-      AuthenticationServiceFactory::GetForProfile(regularProfile);
-  GeminiService* geminiService =
-      GeminiServiceFactory::GetForProfile(regularProfile);
-  GeminiBrowserAgent* geminiBrowserAgent =
-      GeminiBrowserAgent::FromBrowser(browser);
-
   ToolbarMediator* toolbarMediator = [[ToolbarMediator alloc]
-                 initWithIncognito:isIncognito
-                      webStateList:browser->GetWebStateList()
-                     actionFactory:actionFactory
-                           profile:regularProfile
-                       prefService:regularProfile->GetPrefs()
+              initWithWebStateList:browser->GetWebStateList()
               fullscreenController:FullscreenController::FromBrowser(browser)
             fullscreenBrowserAgent:FullscreenBrowserAgent::FromBrowser(browser)
                        topPosition:topPosition
-      defaultBrowserBannerAppAgent:agent
-             authenticationService:authService
-                     geminiService:geminiService
-                geminiBrowserAgent:geminiBrowserAgent];
-  toolbarMediator.navigationBrowserAgent =
-      WebNavigationBrowserAgent::FromBrowser(browser);
-  toolbarMediator.tabBasedIPHAgent =
-      TabBasedIPHBrowserAgent::FromBrowser(browser);
+      defaultBrowserBannerAppAgent:agent];
   if (IsFullscreenRefactoringEnabled()) {
     toolbarMediator.fullscreenCommands =
         HandlerForProtocol(browser->GetCommandDispatcher(), FullscreenCommands);
   }
   toolbarMediator.settingsHandler =
       HandlerForProtocol(browser->GetCommandDispatcher(), SettingsCommands);
-  toolbarMediator.geminiHandler =
-      HandlerForProtocol(browser->GetCommandDispatcher(), GeminiCommands);
-  toolbarMediator.baseViewController = self.baseViewController;
-  toolbarMediator.sceneHandler =
-      HandlerForProtocol(browser->GetCommandDispatcher(), SceneCommands);
   toolbarMediator.delegate = self;
   toolbarMediator.browserLayoutState = _browserLayoutState;
 
@@ -1603,11 +1736,11 @@ inline LayoutStateToolbarPassKey PassKey() {
   [self.toolbarHeightDelegate toolbarsHeightChanged];
 }
 
-// Helper for public methods returning the toolbar height. Returns whether the
-// toolbar is hidden. The toolbar is only hidden on the NTP when idle. During
-// transitions or navigations, the toolbar view may still have `isHidden == YES`
-// before the layout pass finishes, but the full toolbar height is returned
-// immediately so the webpage lays out with correct content insets.
+// Helper for public methods returning the toolbar height. Returns whether
+// `toolbarView` is hidden. The toolbar is only legitimately hidden on the NTP.
+// During transitions or navigations to a webpage, `toolbarView` may still have
+// `isHidden == YES` before the layout pass finishes, so `NO` is returned
+// immediately to lay out the webpage with full toolbar content insets.
 - (BOOL)isToolbarHidden:(UIView*)toolbarView {
   CHECK(IsChromeNextIaEnabled());
   if (!toolbarView) {
@@ -1625,8 +1758,10 @@ inline LayoutStateToolbarPassKey PassKey() {
     return YES;
   }
 
-  // The toolbar is only legitimately hidden on the NTP when not loading.
-  if (IsVisibleURLNewTabPage(webState) && !webState->IsLoading()) {
+  // The toolbar is only legitimately hidden on the NTP (including while the
+  // NTP is still loading, as `-toolbarsHeightChanged` is not re-triggered when
+  // loading completes).
+  if (IsVisibleURLNewTabPage(webState)) {
     return YES;
   }
 

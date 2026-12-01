@@ -21,6 +21,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/frame/browser_widget.h"
 #include "chrome/browser/ui/views/frame/tab_strip_region_view.h"
 #include "chrome/browser/ui/views/tabs/groups/color_picker_view.h"
 #include "chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.h"
@@ -33,6 +34,8 @@
 #include "components/tabs/public/tab_group.h"
 #include "content/public/test/browser_test.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/accessibility/ax_enums.mojom.h"
+#include "ui/accessibility/ax_node_data.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
 #include "ui/base/page_transition_types.h"
@@ -41,6 +44,7 @@
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/events/types/event_type.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/bubble/bubble_border.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/bubble/bubble_frame_view.h"
@@ -228,6 +232,17 @@ IN_PROC_BROWSER_TEST_F(EphemeralTabGroupPromotionBubbleViewBrowserTest,
             contents->GetViewByID(
                 TabGroupEditorBubbleView::TAB_GROUP_HEADER_CXMENU_CLOSE_GROUP));
 
+  EXPECT_EQ(
+      delegate->GetAccessibleWindowTitle(),
+      l10n_util::GetStringUTF16(IDS_TAB_GROUP_HEADER_CXMENU_CONVERT_TO_GROUP));
+  ui::AXNodeData heading_data;
+  heading->GetViewAccessibility().GetAccessibleNodeData(&heading_data);
+  EXPECT_EQ(heading_data.role, ax::mojom::Role::kHeading);
+  EXPECT_EQ(
+      heading_data.GetIntAttribute(ax::mojom::IntAttribute::kHierarchicalLevel),
+      1);
+  EXPECT_TRUE(create->GetIsDefault());
+
   EXPECT_EQ(delegate->GetInitiallyFocusedView(), title_field);
   EXPECT_EQ(widget->GetFocusManager()->GetStoredFocusView(), title_field);
   if (widget->IsActive()) {
@@ -304,6 +319,30 @@ IN_PROC_BROWSER_TEST_F(EphemeralTabGroupPromotionBubbleViewBrowserTest,
             u"Promoted Title");
   EXPECT_EQ(group_model()->GetTabGroup(group)->visual_data()->color(),
             chosen_color);
+}
+
+// Ephemeral groups do not theme the browser, regular focused groups do.
+// Promotion keeps the group focused, so the browser must take on the group's
+// focus theme as soon as the group is promoted.
+IN_PROC_BROWSER_TEST_F(EphemeralTabGroupPromotionBubbleViewBrowserTest,
+                       CreateAppliesFocusThemeToBrowser) {
+  BrowserWidget* const browser_widget =
+      BrowserView::GetBrowserViewForBrowser(browser())->browser_widget();
+  const tab_groups::TabGroupId group = EnterFocusAndOpenBubble();
+  views::Widget* const widget = WaitForBubbleWidget();
+  ASSERT_NE(nullptr, widget);
+  base::WeakPtr<views::Widget> weak_widget = widget->GetWeakPtr();
+  EXPECT_EQ(browser_widget->user_color_override(), std::nullopt);
+
+  PickDifferentColor(widget,
+                     group_model()->GetTabGroup(group)->visual_data()->color());
+  Click(GetViewInBubble(widget,
+                        EphemeralTabGroupPromotionBubbleView::kCreateButtonId));
+  WaitForClose(weak_widget);
+
+  ASSERT_FALSE(tab_strip_model()->IsEphemeralTabGroup(group));
+  ASSERT_EQ(group, tab_strip_model()->GetFocusedGroup());
+  EXPECT_NE(browser_widget->user_color_override(), std::nullopt);
 }
 
 IN_PROC_BROWSER_TEST_F(EphemeralTabGroupPromotionBubbleViewBrowserTest,

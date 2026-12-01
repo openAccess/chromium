@@ -41,7 +41,6 @@
 #include "services/network/public/mojom/early_hints.mojom.h"
 #include "services/network/public/mojom/service_worker_router_info.mojom.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
-#include "third_party/blink/public/common/blob/blob_utils.h"
 #include "third_party/blink/public/common/loader/resource_type_util.h"
 #include "third_party/blink/public/common/service_worker/service_worker_loader_helpers.h"
 #include "third_party/blink/public/common/service_worker/service_worker_type_converters.h"
@@ -318,7 +317,10 @@ bool ServiceWorkerSubresourceLoader::StartRaceNetworkRequest() {
   // from the network.
   race_network_request_loader_client_.emplace(
       resource_request_.url, weak_factory_.GetWeakPtr(),
-      std::move(forwarding_client), base::DoNothing());
+      std::move(forwarding_client),
+      base::BindOnce(&ServiceWorkerSubresourceLoader::
+                         OnRaceNetworkRequestForwardingCompleted,
+                     weak_factory_.GetWeakPtr()));
 
   // If the initial state is not kWaitForBody, that means creating data pipes
   // failed. Do not start RaceNetworkRequest this case.
@@ -380,7 +382,6 @@ ServiceWorkerSubresourceLoader::ServiceWorkerSubresourceLoader(
       redirect_limit_(net::URLRequest::kMaxRedirects),
       url_loader_client_(std::move(client)),
       url_loader_receiver_(this, std::move(receiver)),
-      body_as_blob_size_(blink::BlobUtils::kUnknownSize),
       controller_connector_(std::move(controller_connector)),
       fetch_request_restarted_(false),
       body_reading_complete_(false),
@@ -699,6 +700,12 @@ void ServiceWorkerSubresourceLoader::OnConnectionClosed() {
                      weak_factory_.GetWeakPtr()));
 }
 
+void ServiceWorkerSubresourceLoader::OnRaceNetworkRequestForwardingCompleted() {
+  if (!url_loader_receiver_.is_bound()) {
+    MaybeDeleteThis();
+  }
+}
+
 void ServiceWorkerSubresourceLoader::SettleFetchEventDispatch(
     std::optional<blink::ServiceWorkerStatusCode> status) {
   if (!controller_connector_observation_.IsObserving()) {
@@ -826,6 +833,12 @@ void ServiceWorkerSubresourceLoader::OnFallback(
       NOTREACHED();
   }
 
+  FallbackToNetwork(std::move(request_body), /*delete_this=*/true);
+}
+
+void ServiceWorkerSubresourceLoader::FallbackToNetwork(
+    std::optional<network::DataElementChunkedDataPipe> request_body,
+    bool delete_this) {
   // Hand over to the network loader.
   mojo::PendingRemote<network::mojom::URLLoaderClient> client;
   std::optional<network::mojom::ServiceWorkerRouterInfo> router_info;
@@ -865,7 +878,9 @@ void ServiceWorkerSubresourceLoader::OnFallback(
   // the request is dead so the request is moot.
   TransitionToStatus(Status::kCompleted);
   RecordTimingMetricsForNetworkFallbackCase();
-  delete this;
+  if (delete_this) {
+    MaybeDeleteThis();
+  }
 }
 
 bool ServiceWorkerSubresourceLoader::
@@ -1017,11 +1032,10 @@ void ServiceWorkerSubresourceLoader::StartResponse(
     DCHECK(response->blob->blob.is_valid());
 
     body_as_blob_.Bind(std::move(response->blob->blob));
-    body_as_blob_size_ = response->blob->size;
 
     // Start reading the body blob immediately. This will allow the body to
     // start buffering in the pipe while the side data is read.
-    int error = StartBlobReading(&data_pipe);
+    int error = StartBlobReading(response->blob->size, &data_pipe);
     if (error != net::OK) {
       CommitCompleted(error, "Failed to read blob body");
       return;
@@ -1161,6 +1175,35 @@ void ServiceWorkerSubresourceLoader::HandleRedirect(
   response_head->encoded_data_length = 0;
   url_loader_client_->OnReceiveRedirect(*redirect_info_, response_head.Clone());
   TransitionToStatus(Status::kSentRedirect);
+}
+
+bool ServiceWorkerSubresourceLoader::
+    PrepareSubresourceRedirectWithoutServiceWorker() {
+  // Chained redirects after Hop 1 already reclaimed the raced network loader.
+  if (redirected_race_network_url_loader_.is_bound()) {
+    return true;
+  }
+  // Chained redirects on the service worker's fetch() pipe after Hop 1 already
+  // handed the page's request to `fallback_factory_`.
+  if (!url_loader_receiver_.is_bound()) {
+    return false;
+  }
+  if (forwarded_race_network_request_url_loader_factory_) {
+    if (mojo::PendingRemote<network::mojom::URLLoader> url_loader =
+            forwarded_race_network_request_url_loader_factory_
+                ->TakeURLLoader()) {
+      redirected_race_network_url_loader_.Bind(std::move(url_loader));
+      return true;
+    }
+  }
+  // The raced URLLoader was already fused to the service worker's fetch() call.
+  // Hand the page's request to a fresh fallback network loader while keeping
+  // `this` alive until forwarding to the service worker completes.
+  const bool delete_this =
+      race_network_request_loader_client_
+          ->clone_response_for_fetch_handler_completed_or_connection_closed();
+  FallbackToNetwork(/*request_body=*/std::nullopt, delete_this);
+  return false;
 }
 
 void ServiceWorkerSubresourceLoader::
@@ -1335,6 +1378,19 @@ void ServiceWorkerSubresourceLoader::FollowRedirect(
 
   DCHECK_EQ(status_, Status::kSentRedirect);
 
+  if (commit_responsibility() == FetchResponseFrom::kWithoutServiceWorker) {
+    // Per Fetch spec (HTTP fetch, Step 4.2), redirects coming from the network
+    // after fallback must not be exposed to the service worker. Continue the
+    // redirect directly on the in-flight raced network loader.
+    CHECK(redirected_race_network_url_loader_.is_bound());
+    TransitionToStatus(Status::kNotStarted);
+    redirect_info_.reset();
+    TransitionToStatus(Status::kStarted);
+    redirected_race_network_url_loader_->FollowRedirect(
+        std::move(headers_update_params), new_url);
+    return;
+  }
+
   // TODO(arthursonzogni, juncai): This seems to be correctly implemented, but
   // not used so far. Add tests and remove this DCHECK to support this feature
   // if needed. See https://crbug.com/845683.
@@ -1383,6 +1439,7 @@ void ServiceWorkerSubresourceLoader::SetPriority(net::RequestPriority priority,
 }
 
 int ServiceWorkerSubresourceLoader::StartBlobReading(
+    uint64_t blob_size,
     mojo::ScopedDataPipeConsumerHandle* body_pipe) {
   TRACE_EVENT("ServiceWorker",
               "ServiceWorkerSubresourceLoader::StartBlobReading",
@@ -1392,7 +1449,7 @@ int ServiceWorkerSubresourceLoader::StartBlobReading(
   DCHECK(!body_reading_complete_);
 
   return blink::ServiceWorkerLoaderHelpers::ReadBlobResponseBody(
-      &body_as_blob_, body_as_blob_size_,
+      &body_as_blob_, blob_size,
       base::BindOnce(&ServiceWorkerSubresourceLoader::OnBodyReadingComplete,
                      weak_factory_.GetWeakPtr()),
       body_pipe);

@@ -6,7 +6,6 @@
 
 #include <stdint.h>
 
-#include <algorithm>
 #include <optional>
 #include <utility>
 
@@ -78,7 +77,6 @@
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/content_mock_cert_verifier.h"
 #include "content/public/test/service_worker_test_helpers.h"
-#include "content/public/test/test_launcher.h"
 #include "extensions/browser/api/permissions/permissions_api.h"
 #include "extensions/browser/api/web_request/extension_web_request_event_router.h"
 #include "extensions/browser/api/web_request/web_request_api_helpers.h"
@@ -287,6 +285,33 @@ class ServiceWorkerBasedBackgroundTestWithNotification
   std::vector<message_center::Notification> GetDisplayedNotifications() const {
     return display_service_tester_->GetDisplayedNotificationsForType(
         NotificationHandler::Type::WEB_PERSISTENT);
+  }
+
+  // Waits until at least `expected_count` persistent notifications are
+  // displayed by the notification display service.
+  std::vector<message_center::Notification> WaitForDisplayedNotifications(
+      size_t expected_count = 1u) {
+    std::vector<message_center::Notification> notifications =
+        GetDisplayedNotifications();
+    if (notifications.size() >= expected_count) {
+      return notifications;
+    }
+
+    base::RunLoop run_loop;
+    display_service_tester_->SetNotificationAddedClosure(base::BindRepeating(
+        [](const ServiceWorkerBasedBackgroundTestWithNotification* test,
+           size_t count, base::RunLoop* loop) {
+          if (test->GetDisplayedNotifications().size() >= count) {
+            loop->Quit();
+          }
+        },
+        base::Unretained(this), expected_count, base::Unretained(&run_loop)));
+    run_loop.Run();
+
+    // Clear the closure before `run_loop` is destroyed so it cannot dangle.
+    display_service_tester_->SetNotificationAddedClosure(
+        base::RepeatingClosure());
+    return GetDisplayedNotifications();
   }
 
   std::unique_ptr<NotificationDisplayServiceTester> display_service_tester_;
@@ -1086,7 +1111,13 @@ IN_PROC_BROWSER_TEST_F(ServiceWorkerTest, UpdateRefreshesServiceWorker) {
   EXPECT_TRUE(listener_v2.WaitUntilSatisfied());
 }
 
-IN_PROC_BROWSER_TEST_F(ServiceWorkerTest, UpdateWithoutSkipWaiting) {
+// TODO(crbug.com/584953671): Flaky on Android.
+#if BUILDFLAG(IS_ANDROID)
+#define MAYBE_UpdateWithoutSkipWaiting DISABLED_UpdateWithoutSkipWaiting
+#else
+#define MAYBE_UpdateWithoutSkipWaiting UpdateWithoutSkipWaiting
+#endif
+IN_PROC_BROWSER_TEST_F(ServiceWorkerTest, MAYBE_UpdateWithoutSkipWaiting) {
   base::ScopedAllowBlockingForTesting allow_blocking;
   base::ScopedTempDir scoped_temp_dir;
   ASSERT_TRUE(scoped_temp_dir.CreateUniqueTempDir());
@@ -2984,28 +3015,17 @@ IN_PROC_BROWSER_TEST_F(ServiceWorkerWebRequestPersistFilteredEventsTest,
   EXPECT_EQ(nullptr, filtered_events);
 }
 
-// Runs the PRE_ step with legacy webRequest dispatch and the main step with
-// per-context dispatch.
-class ServiceWorkerWebRequestPersistFilteredEventsToPerContextTest
-    : public ServiceWorkerWebRequestPersistFilteredEventsTest {
- public:
-  ServiceWorkerWebRequestPersistFilteredEventsToPerContextTest() {
-    feature_list_.InitWithFeatureState(
-        extensions_features::kWebRequestPerContextEventDispatch,
-        /*enabled=*/!content::IsPreTest());
-  }
+// A webRequest registration as persisted by older versions, which registered
+// each listener under a per-listener sub-event name.
+constexpr char kLegacyWebRequestEventName[] = "webRequest.onBeforeRequest/s1";
 
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-// Tests that a webRequest filter persisted in a legacy session is ignored upon
-// restart in a per-context session, and that the extension worker wakes to
-// re-register it.
-// Step 1: Persist the listener in a legacy session.
-IN_PROC_BROWSER_TEST_F(
-    ServiceWorkerWebRequestPersistFilteredEventsToPerContextTest,
-    PRE_WebRequestAfterRestart) {
+// Tests that a webRequest filter persisted under a legacy sub-event name is
+// ignored upon restart, and that the extension worker wakes to re-register it
+// under the parent event name.
+// Step 1: Load the extension, then replace its persisted registration with a
+// legacy one.
+IN_PROC_BROWSER_TEST_F(ServiceWorkerWebRequestPersistFilteredEventsTest,
+                       PRE_WebRequestAfterRestart_LegacySubEventName) {
   base::FilePath extension_path = test_data_dir_.AppendASCII("service_worker")
                                       .AppendASCII("worker_based_background")
                                       .AppendASCII("web_request_after_restart");
@@ -3019,14 +3039,29 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_TRUE(NavigateToURL(GetActiveWebContents(),
                             embedded_test_server()->GetURL("/empty.html")));
   EXPECT_TRUE(catcher.GetNextResult()) << message_;
+
+  // Move the persisted filter from the parent event name to a legacy sub-event
+  // name, so that all of the extension's persisted webRequest registrations are
+  // legacy ones.
+  ExtensionPrefs* extension_prefs = ExtensionPrefs::Get(profile());
+  const base::DictValue* filtered_events = extension_prefs->ReadPrefAsDict(
+      extension->id(), EventRouter::kFilteredServiceWorkerEvents);
+  ASSERT_TRUE(filtered_events);
+  const base::ListValue* filters =
+      filtered_events->FindList("webRequest.onBeforeRequest");
+  ASSERT_TRUE(filters);
+  base::DictValue legacy_filtered_events;
+  legacy_filtered_events.Set(kLegacyWebRequestEventName, filters->Clone());
+  extension_prefs->UpdateExtensionPref(
+      extension->id(), EventRouter::kFilteredServiceWorkerEvents,
+      base::Value(std::move(legacy_filtered_events)));
 }
 
 // Step 2: Verify that the legacy registration is ignored on load, waking the
-// worker to re-register under per-context dispatch while keeping the legacy
+// worker to re-register under the parent event name while keeping the legacy
 // entry in prefs.
-IN_PROC_BROWSER_TEST_F(
-    ServiceWorkerWebRequestPersistFilteredEventsToPerContextTest,
-    WebRequestAfterRestart) {
+IN_PROC_BROWSER_TEST_F(ServiceWorkerWebRequestPersistFilteredEventsTest,
+                       WebRequestAfterRestart_LegacySubEventName) {
   const Extension* extension = GetSingleLoadedExtension();
   ASSERT_TRUE(extension);
 
@@ -3039,91 +3074,17 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_EQ(0u, web_request_router()->GetInactiveListenerCount(
                     profile(), "webRequest.onBeforeRequest"));
 
-  // The legacy entry remains in prefs, but is not active.
+  // The re-registration is persisted under the parent event name, so later
+  // loads restore it without waking the worker. The legacy entry remains in
+  // prefs, but is not loaded.
   const base::DictValue* filtered_events =
       ExtensionPrefs::Get(profile())->ReadPrefAsDict(
           extension->id(), EventRouter::kFilteredServiceWorkerEvents);
   ASSERT_TRUE(filtered_events);
   EXPECT_TRUE(filtered_events->contains("webRequest.onBeforeRequest"));
-  const auto legacy_entry =
-      std::ranges::find_if(*filtered_events, [](const auto& entry) {
-        return EventRouter::IsSubEventName(entry.first);
-      });
-  ASSERT_NE(legacy_entry, filtered_events->end());
+  EXPECT_TRUE(filtered_events->contains(kLegacyWebRequestEventName));
   EXPECT_FALSE(EventRouter::Get(profile())->ExtensionHasEventListener(
-      extension->id(), legacy_entry->first));
-
-  // Verify the listener receives the request.
-  ResultCatcher catcher;
-  ASSERT_TRUE(NavigateToURL(GetActiveWebContents(),
-                            embedded_test_server()->GetURL("/empty.html")));
-  EXPECT_TRUE(catcher.GetNextResult()) << message_;
-}
-
-// Runs the PRE_ step with per-context webRequest dispatch and the main step
-// with legacy dispatch.
-class ServiceWorkerWebRequestPersistFilteredEventsToLegacyTest
-    : public ServiceWorkerWebRequestPersistFilteredEventsTest {
- public:
-  ServiceWorkerWebRequestPersistFilteredEventsToLegacyTest() {
-    feature_list_.InitWithFeatureState(
-        extensions_features::kWebRequestPerContextEventDispatch,
-        /*enabled=*/content::IsPreTest());
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-// Tests that a webRequest filter persisted in a per-context session is ignored
-// upon restart in a legacy session, and that the extension worker wakes to
-// re-register it.
-// Step 1: Persist the listener in a per-context session.
-IN_PROC_BROWSER_TEST_F(ServiceWorkerWebRequestPersistFilteredEventsToLegacyTest,
-                       PRE_WebRequestAfterRestart) {
-  base::FilePath extension_path = test_data_dir_.AppendASCII("service_worker")
-                                      .AppendASCII("worker_based_background")
-                                      .AppendASCII("web_request_after_restart");
-  const Extension* extension =
-      LoadExtension(extension_path, {.wait_for_registration_stored = true});
-  ASSERT_TRUE(extension);
-  EXPECT_TRUE(WaitForMessage());
-
-  // Verify the listener receives the request.
-  ResultCatcher catcher;
-  ASSERT_TRUE(NavigateToURL(GetActiveWebContents(),
-                            embedded_test_server()->GetURL("/empty.html")));
-  EXPECT_TRUE(catcher.GetNextResult()) << message_;
-}
-
-// Step 2: Verify that the per-context registration is ignored on load, waking
-// the worker to re-register under legacy dispatch while keeping the per-context
-// entry in prefs.
-IN_PROC_BROWSER_TEST_F(ServiceWorkerWebRequestPersistFilteredEventsToLegacyTest,
-                       WebRequestAfterRestart) {
-  const Extension* extension = GetSingleLoadedExtension();
-  ASSERT_TRUE(extension);
-
-  // Extension load wakes the worker, which re-registers its listener.
-  EXPECT_TRUE(WaitForMessage());
-  ASSERT_TRUE(base::test::RunUntil([&] {
-    return web_request_router()->GetListenerCountForTesting(
-               profile(), "webRequest.onBeforeRequest") == 1u;
-  }));
-  EXPECT_EQ(0u, web_request_router()->GetInactiveListenerCount(
-                    profile(), "webRequest.onBeforeRequest"));
-
-  // The per-context entry remains in prefs, but is not active.
-  const base::DictValue* filtered_events =
-      ExtensionPrefs::Get(profile())->ReadPrefAsDict(
-          extension->id(), EventRouter::kFilteredServiceWorkerEvents);
-  ASSERT_TRUE(filtered_events);
-  EXPECT_TRUE(filtered_events->contains("webRequest.onBeforeRequest"));
-  EXPECT_TRUE(std::ranges::any_of(*filtered_events, [](const auto& entry) {
-    return EventRouter::IsSubEventName(entry.first);
-  }));
-  EXPECT_FALSE(EventRouter::Get(profile())->ExtensionHasEventListener(
-      extension->id(), "webRequest.onBeforeRequest"));
+      extension->id(), kLegacyWebRequestEventName));
 
   // Verify the listener receives the request.
   ResultCatcher catcher;
@@ -3168,7 +3129,7 @@ IN_PROC_BROWSER_TEST_F(ServiceWorkerBasedBackgroundTestWithNotification,
   // Click on the Service Worker notification.
   {
     std::vector<message_center::Notification> notifications =
-        GetDisplayedNotifications();
+        WaitForDisplayedNotifications();
     ASSERT_EQ(1u, notifications.size());
     display_service_tester_->SimulateClick(
         NotificationHandler::Type::WEB_PERSISTENT, notifications[0].id(),

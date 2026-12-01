@@ -6,6 +6,7 @@
 #define CHROME_BROWSER_SYNC_TEST_INTEGRATION_HISTORY_HELPER_H_
 
 #include <map>
+#include <string_view>
 #include <vector>
 
 #include "chrome/browser/sync/test/integration/fake_server_match_status_checker.h"
@@ -14,6 +15,10 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "url/gurl.h"
+
+namespace fake_server {
+class FakeServer;
+}  // namespace fake_server
 
 namespace history {
 void PrintTo(const VisitRow& row, std::ostream* os);
@@ -188,14 +193,17 @@ class ServerHistoryMatchChecker
  public:
   using Matcher = testing::Matcher<std::vector<sync_pb::HistorySpecifics>>;
 
-  explicit ServerHistoryMatchChecker(const Matcher& matcher);
+  // `fake_server` must not be null and must outlive `this`.
+  ServerHistoryMatchChecker(fake_server::FakeServer* fake_server,
+                            const Matcher& matcher);
   ~ServerHistoryMatchChecker() override;
   ServerHistoryMatchChecker(const ServerHistoryMatchChecker&) = delete;
   ServerHistoryMatchChecker& operator=(const ServerHistoryMatchChecker&) =
       delete;
 
   // FakeServer::Observer overrides.
-  void OnCommit(syncer::DataTypeSet committed_data_types) override;
+  void OnCommit(std::string_view committer_cache_guid,
+                syncer::DataTypeSet committed_data_types) override;
 
   // StatusChangeChecker overrides.
   bool IsExitConditionSatisfied(std::ostream* os) override;

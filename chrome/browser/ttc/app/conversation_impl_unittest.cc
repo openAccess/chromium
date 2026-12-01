@@ -13,6 +13,7 @@
 #include "base/containers/span.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
+#include "base/notreached.h"
 #include "base/run_loop.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/test/bind.h"
@@ -23,7 +24,9 @@
 #include "chrome/browser/ttc/core/states.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/ttc/app/public/error_codes.h"
+#include "components/ttc/app/public/page_context_types.h"
 #include "components/ttc/app/public/session_journal.h"
+#include "components/ttc/app/public/test_utils.h"
 #include "components/ttc/app/test_utils.h"
 #include "components/ttc/app/ttc_backend.h"
 #include "content/public/test/browser_task_environment.h"
@@ -50,6 +53,11 @@ class FakeSessionJournal : public SessionJournal {
   void HandleServerJournalEvent(const ServerJournalEvent& event) override {}
   void LogAudio(std::string_view mime_type,
                 base::span<const uint8_t> data) override {}
+  std::unique_ptr<PendingAsyncEvent> BeginAsyncEvent(
+      std::string_view event_name,
+      std::vector<actor::mojom::JournalDetailsPtr> details) override {
+    NOTREACHED();
+  }
 };
 
 class FakeSessionController : public SessionController {
@@ -73,15 +81,10 @@ class FakeSessionController : public SessionController {
   void SetSessionId(const std::string& session_id) override {
     session_id_ = session_id;
   }
-  void ProcessToolCall(const ToolRequest& tool_request,
-                       ToolResponseCallback tool_response) override {
-    last_request_.name = tool_request.name;
-    last_request_.arguments = tool_request.arguments.Clone();
-    std::move(tool_response).Run(ToolResponse::Success());
-  }
   void ProcessToolCallBatch(std::vector<PendingToolCall> tool_calls) override {
     for (PendingToolCall& tool_call : tool_calls) {
-      ProcessToolCall(tool_call.request, std::move(tool_call.callback));
+      last_request_ = tool_call.request.Clone();
+      std::move(tool_call.callback).Run(ToolResponse::Success());
     }
   }
   std::vector<ToolDefinition> GetToolDefinitions() override {
@@ -117,8 +120,14 @@ class FakeSessionController : public SessionController {
   void OnError(ErrorCode error) override {
     last_error_ = error;
     ++error_count_;
+    if (IsFatal(error)) {
+      SetSessionLifecycle(SessionLifecycle::kFinished);
+    }
   }
-  void EndSessionAsync() override { ++end_session_count_; }
+  void EndSessionAsync() override {
+    ++end_session_count_;
+    SetSessionLifecycle(SessionLifecycle::kFinished);
+  }
 
   struct SystemMicMute {
     bool muted;
@@ -305,6 +314,29 @@ TEST_F(ConversationImplTest, BackendClosedEndsSession) {
   EXPECT_EQ(session_controller_.error_count(), 0);
 }
 
+TEST_F(ConversationImplTest,
+       BackendClosedDuringInitializingReportsInternalBackendError) {
+  ConversationImpl& conversation = CreateConversation();
+  EXPECT_EQ(session_controller_.GetSessionLifecycle(),
+            SessionLifecycle::kInitializing);
+
+  conversation.OnBackendClosed();
+  EXPECT_EQ(session_controller_.error_count(), 1);
+  EXPECT_EQ(session_controller_.last_error(), ErrorCode::kInternalBackendError);
+  EXPECT_EQ(session_controller_.end_session_count(), 0);
+}
+
+TEST_F(ConversationImplTest,
+       BackendClosedAfterPermissionDeniedDoesNotOverwriteError) {
+  ConversationImpl& conversation = CreateConversation();
+
+  conversation.OnBackendError(ErrorCode::kPermissionDenied);
+  conversation.OnBackendClosed();
+  EXPECT_EQ(session_controller_.error_count(), 1);
+  EXPECT_EQ(session_controller_.last_error(), ErrorCode::kPermissionDenied);
+  EXPECT_EQ(session_controller_.end_session_count(), 0);
+}
+
 TEST_F(ConversationImplTest, ToolCallForwardedToSessionController) {
   ConversationImpl& conversation = CreateConversation();
 
@@ -313,10 +345,12 @@ TEST_F(ConversationImplTest, ToolCallForwardedToSessionController) {
   tool_request.arguments.Set("url", "abc");
 
   std::optional<ToolResponse> response;
-  conversation.OnToolCall(std::move(tool_request),
-                          base::BindLambdaForTesting([&](ToolResponse result) {
-                            response = std::move(result);
-                          }));
+  std::vector<PendingToolCall> batch;
+  batch.emplace_back(std::move(tool_request),
+                     base::BindLambdaForTesting([&](ToolResponse result) {
+                       response = std::move(result);
+                     }));
+  conversation.OnToolCallBatch(std::move(batch));
 
   // The request should have reached the SessionController (unchanged).
   EXPECT_EQ(session_controller_.last_request().name, "navigate");
@@ -462,6 +496,37 @@ TEST_F(ConversationImplTest, SendTextInputForwardsToBackend) {
 
   EXPECT_CALL(backend(), SendTextInput("hello world")).Times(1);
   conversation.SendTextInput("hello world");
+}
+
+TEST_F(ConversationImplTest, SendContextUpdateForwardsToBackend) {
+  ConversationImpl& conversation = CreateConversation();
+
+  EXPECT_CALL(backend(), SendContextUpdate(RestrictedContextIs(
+                             PageRestrictionReason::kEnterprisePolicy)))
+      .Times(1);
+  conversation.SendContextUpdate(
+      RestrictedPageContext{PageRestrictionReason::kEnterprisePolicy});
+}
+
+TEST_F(ConversationImplTest,
+       OnPageContextInvalidatedSendsClearedContextToBackend) {
+  ConversationImpl& conversation = CreateConversation();
+
+  EXPECT_CALL(backend(), SendContextUpdate(ClearedContextIs())).Times(1);
+  conversation.OnPageContextInvalidated();
+}
+
+TEST_F(ConversationImplTest, ContextUpdatesIgnoredAfterSessionFinished) {
+  ConversationImpl& conversation = CreateConversation();
+  conversation.Start();
+  conversation.OnBackendInitialized();
+  conversation.OnBackendClosed();
+  ASSERT_EQ(session_controller_.GetSessionLifecycle(),
+            SessionLifecycle::kFinished);
+
+  EXPECT_CALL(backend(), SendContextUpdate(testing::_)).Times(0);
+  conversation.OnPageContextInvalidated();
+  conversation.SendContextUpdate(SharedPageContext{});
 }
 
 TEST_F(ConversationImplTest, BackendInitializedSendsToolSetUpdate) {
@@ -646,7 +711,6 @@ TEST_F(ConversationImplTest,
   EXPECT_NE(session_controller_.GetSessionLifecycle(), SessionLifecycle::kLive);
 }
 
-
 TEST_F(ConversationImplTest, BackendInitializedIgnoredWhenSessionFinished) {
   ConversationImpl& conversation = CreateConversation();
 
@@ -789,6 +853,87 @@ TEST_F(ConversationImplHotlTest, SinkSilencesModelAudio) {
   conversation.SetHotlAudioSink(base::NullCallback());
   conversation.OnAudioOutput(std::vector<int16_t>(100, 1000),
                              /*sequence_number=*/2);
+  EXPECT_TRUE(audio_controller().is_playing());
+}
+
+TEST_F(ConversationImplHotlTest,
+       DropsAudioAndCompletesPlaybackWhenHotlSinkActive) {
+  ConversationImpl& conversation = CreateConversation();
+  conversation.Start();
+
+  // Activate the HOTL sink before the model turn begins so the active sink
+  // completes playback reporting immediately upon turn start.
+  conversation.SetHotlAudioSink(base::DoNothing());
+
+  EXPECT_CALL(backend(), ReportPlaybackStatus(base::TimeDelta(),
+                                              /*playback_complete=*/true,
+                                              /*generation_id=*/101))
+      .Times(1);
+
+  conversation.OnModelTurnStateUpdate(ModelTurnStateUpdate::kTurnStarted,
+                                      /*generation_id=*/101);
+
+  conversation.OnAudioOutput(samples_, /*sequence_number=*/1);
+  EXPECT_FALSE(audio_controller().is_playing());
+
+  // Subsequent dropped chunks and turn-end transitions do not emit duplicate
+  // completion reports.
+  conversation.OnAudioOutput(samples_, /*sequence_number=*/2);
+  conversation.OnModelTurnStateUpdate(
+      ModelTurnStateUpdate::kGenerationCompleted, /*generation_id=*/101);
+  conversation.OnModelTurnStateUpdate(ModelTurnStateUpdate::kTurnCompleted,
+                                      /*generation_id=*/101);
+}
+
+TEST_F(ConversationImplHotlTest,
+       ActivatingSinkClearsQueueAndCompletesPlayback) {
+  ConversationImpl& conversation = CreateConversation();
+  conversation.Start();
+  conversation.OnModelTurnStateUpdate(ModelTurnStateUpdate::kTurnStarted,
+                                      /*generation_id=*/102);
+
+  const std::vector<int16_t> chunk(100, 1000);
+  conversation.OnAudioOutput(chunk, /*sequence_number=*/1);
+  conversation.OnAudioOutput(chunk, /*sequence_number=*/2);
+  EXPECT_TRUE(audio_controller().is_playing());
+
+  // Clearing a null sink leaves active playback untouched.
+  conversation.SetHotlAudioSink(base::NullCallback());
+  EXPECT_TRUE(audio_controller().is_playing());
+
+  // Render only the first 100-frame chunk at 24kHz (ceil(100e6 / 24000) = 4167
+  // us) so the second chunk remains queued and unrendered when HOTL activates.
+  auto bus = media::AudioBus::Create(1, 100);
+  audio_controller().Render(base::TimeDelta(), base::TimeTicks::Now(), {},
+                            bus.get());
+  base::RunLoop run_loop;
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, run_loop.QuitClosure());
+  run_loop.Run();
+
+  EXPECT_CALL(backend(), ReportPlaybackStatus(base::Microseconds(4167),
+                                              /*playback_complete=*/true,
+                                              /*generation_id=*/102))
+      .Times(1);
+
+  conversation.SetHotlAudioSink(base::DoNothing());
+  EXPECT_FALSE(audio_controller().is_playing());
+
+  // Clearing the sink before the silenced turn ends still drops trailing
+  // chunks from that generation so playback does not resume mid-sentence.
+  conversation.SetHotlAudioSink(base::NullCallback());
+  conversation.OnAudioOutput(chunk, /*sequence_number=*/3);
+  EXPECT_FALSE(audio_controller().is_playing());
+
+  conversation.OnModelTurnStateUpdate(
+      ModelTurnStateUpdate::kGenerationCompleted, /*generation_id=*/102);
+  conversation.OnModelTurnStateUpdate(ModelTurnStateUpdate::kTurnCompleted,
+                                      /*generation_id=*/102);
+
+  // Subsequent turns play normally again.
+  conversation.OnModelTurnStateUpdate(ModelTurnStateUpdate::kTurnStarted,
+                                      /*generation_id=*/103);
+  conversation.OnAudioOutput(chunk, /*sequence_number=*/1);
   EXPECT_TRUE(audio_controller().is_playing());
 }
 

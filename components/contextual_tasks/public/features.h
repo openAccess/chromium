@@ -222,6 +222,8 @@ extern const base::FeatureParam<bool> kContextualTasksEntryPointsAppMenu;
 extern const base::FeatureParam<bool>
     kContextualTasksEntryPointsImageContextMenu;
 extern const base::FeatureParam<bool> kContextualTasksEntryPointsToolbarButton;
+extern const base::FeatureParam<bool>
+    kContextualTasksEntryPointsForceToolbarButton;
 extern const base::FeatureParam<bool> kContextualTasksEntryPointsOmnibox;
 // Whether contextual zero-prefix suggestions are requested without Lens and
 // fulfilled in the Contextual Tasks side panel. Separate from `omnibox`, which
@@ -745,14 +747,24 @@ extern bool IsContextualTasksTabBasedSuggestionsEnabled();
 extern bool IsContextualTasksUnboundedMenuEnabled();
 extern bool IsContextualTasksSingleTabMenuItemEnabled();
 
+// Returns whether the Contextual Tasks side panel toolbar and the tab picker
+// show a button that opens a form to file dogfood feedback. Controlled by the
+// `ContextualTasks_DogfoodFeedback` param of `kContextualTasks`.
+extern bool IsContextualTasksDogfoodFeedbackEnabled();
+
 inline constexpr char kContextualTasksSearchCapabilitiesHeaderName[] =
     "Chrome-Search-Capabilities-Version";
 // The default version for the `Chrome-Search-Capabilities-Version` HTTP header.
 // Version 1: Initial version/implementation.
 // Version 1.1: Adds `TAB_PICKER` `InjectChromeInput` support to show and hide
 //              the tab picker based on eligible open tabs.
+// Version 1.2: Adds `has_explicit_context` on `OnContextStateChanged` to
+//              distinguish explicit user context from auto-attached context.
+// Version 1.3: `lens_button.html` omits the host hover layer so the AIM host
+//              can expand the iframe to 46px to unclip the native keyboard
+//              focus ring.
 inline constexpr char kContextualTasksSearchCapabilitiesDefaultVersion[] =
-    "1.1";
+    "1.3";
 
 extern const base::FeatureParam<std::string>
     kContextualTasksSearchCapabilitiesVersion;

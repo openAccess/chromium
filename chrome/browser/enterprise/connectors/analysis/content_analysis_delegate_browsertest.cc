@@ -49,6 +49,7 @@
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
 #include "content/public/test/browser_test.h"
+#include "ui/base/clipboard/clipboard_format_type.h"
 
 #if BUILDFLAG(ENTERPRISE_LOCAL_CONTENT_ANALYSIS)
 #include "chrome/browser/enterprise/connectors/test/fake_content_analysis_sdk_manager.h"  // nogncheck
@@ -476,7 +477,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest, Unauthorized) {
   base::RepeatingClosure quit_closure = run_loop.QuitClosure();
 
   ContentAnalysisDelegate::Data data;
-  data.text.emplace_back(text());
+  data.text.emplace_back(ui::ClipboardFormatType::PlainTextType(), text());
   data.paths.emplace_back(FILE_PATH_LITERAL("/tmp/foo.doc"));
   ASSERT_TRUE(ContentAnalysisDelegate::IsEnabled(
       browser()->GetProfile(), GURL(kTestUrl), &data, FILE_ATTACHED));
@@ -597,8 +598,8 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest, Texts) {
   validator.SetDoneClosure(run_loop.QuitClosure());
 
   ContentAnalysisDelegate::Data data;
-  data.text.emplace_back(text());
-  data.text.emplace_back(text());
+  data.text.emplace_back(ui::ClipboardFormatType::PlainTextType(), text());
+  data.text.emplace_back(ui::ClipboardFormatType::PlainTextType(), text());
   data.reason = ContentAnalysisRequest::CLIPBOARD_PASTE;
   data.clipboard_source = MakeClipboardSource("https://source.com/");
   ASSERT_TRUE(ContentAnalysisDelegate::IsEnabled(
@@ -719,8 +720,8 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest,
   validator.SetDoneClosure(run_loop.QuitClosure());
 
   ContentAnalysisDelegate::Data data;
-  data.text.emplace_back(text());
-  data.text.emplace_back(text());
+  data.text.emplace_back(ui::ClipboardFormatType::PlainTextType(), text());
+  data.text.emplace_back(ui::ClipboardFormatType::PlainTextType(), text());
   data.reason = ContentAnalysisRequest::CLIPBOARD_PASTE;
   ASSERT_TRUE(ContentAnalysisDelegate::IsEnabled(
       browser()->GetProfile(), GURL(kTestUrl), &data, BULK_DATA_ENTRY));
@@ -793,8 +794,8 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest, AllowTextAndImage) {
   SetQuitClosure(run_loop.QuitClosure());
 
   ContentAnalysisDelegate::Data data;
-  data.image = image();
-  data.text.emplace_back(text());
+  data.image.emplace(ui::ClipboardFormatType::PngType(), image());
+  data.text.emplace_back(ui::ClipboardFormatType::PlainTextType(), text());
   data.reason = ContentAnalysisRequest::CLIPBOARD_PASTE;
   data.clipboard_source = MakeClipboardSource("https://source.com/");
   ASSERT_TRUE(ContentAnalysisDelegate::IsEnabled(
@@ -910,8 +911,8 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest,
   validator.SetDoneClosure(run_loop.QuitClosure());
 
   ContentAnalysisDelegate::Data data;
-  data.image = image();
-  data.text.emplace_back(text());
+  data.image.emplace(ui::ClipboardFormatType::PngType(), image());
+  data.text.emplace_back(ui::ClipboardFormatType::PlainTextType(), text());
   data.reason = ContentAnalysisRequest::CLIPBOARD_PASTE;
   data.clipboard_source = MakeClipboardSource("https://source.com/");
   ASSERT_TRUE(ContentAnalysisDelegate::IsEnabled(
@@ -1030,8 +1031,8 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest,
   validator.SetDoneClosure(run_loop.QuitClosure());
 
   ContentAnalysisDelegate::Data data;
-  data.image = image();
-  data.text.emplace_back(text());
+  data.image.emplace(ui::ClipboardFormatType::PngType(), image());
+  data.text.emplace_back(ui::ClipboardFormatType::PlainTextType(), text());
   data.reason = ContentAnalysisRequest::CLIPBOARD_PASTE;
   ASSERT_TRUE(ContentAnalysisDelegate::IsEnabled(
       browser()->GetProfile(), GURL(kTestUrl), &data, BULK_DATA_ENTRY));
@@ -1840,7 +1841,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBlockingSettingBrowserTest,
 
   // Create text.
   ContentAnalysisDelegate::Data data;
-  data.text.emplace_back(text());
+  data.text.emplace_back(ui::ClipboardFormatType::PlainTextType(), text());
   data.reason = ContentAnalysisRequest::CLIPBOARD_PASTE;
   data.clipboard_source = MakeClipboardSource("about:blank");
   ASSERT_TRUE(ContentAnalysisDelegate::IsEnabled(
@@ -2006,7 +2007,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateDefaultActionSettingBrowserTest,
 
   // Create test data.
   ContentAnalysisDelegate::Data data;
-  data.text.emplace_back(text());
+  data.text.emplace_back(ui::ClipboardFormatType::PlainTextType(), text());
   ASSERT_TRUE(ContentAnalysisDelegate::IsEnabled(
       browser()->GetProfile(), GURL(kTestUrl), &data, BULK_DATA_ENTRY));
   ContentAnalysisResponse text_response;
@@ -2136,7 +2137,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateUnauthorizedBrowserTest, Paste) {
   base::RepeatingClosure quit_closure = run_loop.QuitClosure();
 
   ContentAnalysisDelegate::Data data;
-  data.text.emplace_back(text());
+  data.text.emplace_back(ui::ClipboardFormatType::PlainTextType(), text());
   data.reason = ContentAnalysisRequest::CLIPBOARD_PASTE;
   ASSERT_TRUE(ContentAnalysisDelegate::IsEnabled(
       browser()->GetProfile(), GURL(kTestUrl), &data, BULK_DATA_ENTRY));
@@ -2351,15 +2352,16 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateFilesBrowserTest, FilesUpload) {
 
   run_loop.Run();
 
+  // Ensure `ContentAnalysisDelegate` is destroyed before checking final
+  // upload and acknowledgement counts.
+  content_analysis_run_loop.Run();
+
   EXPECT_TRUE(called);
 
   // There should have been 1 request per file (2 files) and 1 for
   // authentication.
   ASSERT_EQ(FakeBinaryUploadServiceStorage()->requests_count(), 3);
   ASSERT_EQ(FakeBinaryUploadServiceStorage()->ack_count(), 2);
-
-  // Ensure the ContentAnalysisDelegate is destroyed before the end of the test.
-  content_analysis_run_loop.Run();
 }
 
 IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateFilesBrowserTest,
@@ -2499,15 +2501,17 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateFilesBrowserTest,
       DeepScanAccessPoint::UPLOAD);
 
   run_loop.Run();
+
+  // Ensure `ContentAnalysisDelegate` is destroyed before checking final
+  // upload and acknowledgement counts.
+  content_analysis_run_loop.Run();
+
   EXPECT_TRUE(called);
 
   // There should have been 1 request per file (3 files) and 1 for
   // authentication.
   ASSERT_EQ(FakeBinaryUploadServiceStorage()->requests_count(), 4);
   ASSERT_EQ(FakeBinaryUploadServiceStorage()->ack_count(), 3);
-
-  // Ensure the ContentAnalysisDelegate is destroyed before the end of the test.
-  content_analysis_run_loop.Run();
 }
 
 // This class tests how ContentAnalysisDelegate handles files that can't be
@@ -2681,7 +2685,8 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest,
   FakeBinaryUploadServiceStorage()->SetResponseForFile(
       created_file_paths()[0].AsUTF8Unsafe(), ScanRequestUploadResult::kSuccess, response);
   FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
-      "upload_token_0", ContentAnalysisAcknowledgement::ALLOW); // Dummy action expectation
+      "upload_token_0",
+      ContentAnalysisAcknowledgement::ALLOW);  // Dummy action expectation
 
   bool called = false;
   base::RunLoop run_loop;

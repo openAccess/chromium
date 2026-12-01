@@ -76,11 +76,11 @@ include_rules = [
   "+third_party/re2",
   "+third_party/skia",
   "+third_party/tflite",
-  "+third_party/tflite_support",
   "+ui/android/java",
   "+ui/base",
   "+ui/base/mojom",
   "+ui/gfx",
+  "+ui/webui/buildflags.h",
   "+url",
 ]
 

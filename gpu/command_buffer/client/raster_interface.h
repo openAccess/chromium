@@ -109,7 +109,6 @@ class RasterInterface : public InterfaceBase {
   virtual void WritePixels(const gpu::Mailbox& dest_mailbox,
                            int dst_x_offset,
                            int dst_y_offset,
-                           GLenum texture_target,
                            const SkPixmap& src_sk_pixmap) = 0;
 
   // Asynchronously writes YUV pixels from caller-owned memory inside
@@ -161,8 +160,8 @@ class RasterInterface : public InterfaceBase {
   // memory referenced by `dst_pixmap`.
   // |source_origin| specifies texture coordinate directions, but
   // pixels in `dst_pixmap` are laid out with top-left origin.
-  // Currently supports the kRGBA_8888_SkColorType and
-  // kBGRA_8888_SkColorType color types.
+  // Currently supports the kRGBA_8888_SkColorType, kBGRA_8888_SkColorType,
+  // kRGB_888x_SkColorType, and kBGR_888x_SkColorType color types.
   // The memory backing `dst_pixmap` must remain valid until `readback_done` is
   // called with a bool indicating if the readback was successful.
   // `source_size` describes dimensions of the `source_mailbox` texture.
@@ -173,7 +172,6 @@ class RasterInterface : public InterfaceBase {
   // GPU process.
   virtual void ReadbackARGBPixelsAsync(
       const gpu::Mailbox& source_mailbox,
-      GLenum source_target,
       GrSurfaceOrigin source_origin,
       const gfx::Size& source_size,
       const gfx::Point& source_starting_point,
@@ -190,7 +188,6 @@ class RasterInterface : public InterfaceBase {
   // The color spaces are currently ignored.
   virtual void ReadbackYUVPixelsAsync(
       const gpu::Mailbox& source_mailbox,
-      GLenum source_target,
       const gfx::Rect& source_rect,
       bool vertically_flip_texture,
       const SkYUVAPixmaps& dst_pixmaps,

@@ -136,6 +136,10 @@ BASE_DECLARE_FEATURE(kApiDesktopAndroidNativeMessaging);
 // messaging extension IDs.
 BASE_DECLARE_FEATURE(kApiDesktopAndroidNativeMessagingBypassExtensionAllowlist);
 
+// Controls the availability of the `sidebar` manifest key and the
+// `chrome.sidebar` API.
+BASE_DECLARE_FEATURE(kApiSidebar);
+
 ///////////////////////////////////////////////////////////////////////////////
 // Other Features
 ///////////////////////////////////////////////////////////////////////////////
@@ -225,6 +229,11 @@ BASE_DECLARE_FEATURE(kExtensionDebuggerStrictPolicyRestrictions);
 // implications.
 BASE_DECLARE_FEATURE(kExtensionDownloaderPublisherProofByUpdateUrl);
 
+// If enabled, declarativeNetRequest.getDynamicRules() filters and serializes
+// rules to JSON on the extension file task runner, instead of building and
+// serializing a base::Value response on the UI thread.
+BASE_DECLARE_FEATURE(kExtensionGetDynamicRulesOffThread);
+
 // Allow e.g. .css files to use default_locale messages in WAR files via GUID.
 // TODO(crbug.com/435609878): Remove after m142. It's for safe m141 back merge.
 BASE_DECLARE_FEATURE(kExtensionLocalizationGuid);
@@ -274,6 +283,11 @@ BASE_DECLARE_FEATURE(kExtensionsServiceWorkerStartRetry);
 
 // Forces requests to go through WebRequestProxyingURLLoaderFactory.
 BASE_DECLARE_FEATURE(kForceWebRequestProxyForTest);
+
+// If enabled, the initial WebUI will not interact with extensions. This feature
+// intends to optimize performance by reducing extension related tasks.
+// See crbug.com/450192387.
+BASE_DECLARE_FEATURE(kInitialWebUIWithoutExtensions);
 
 // Launches Native Host executables directly on Windows rather than using a
 // cmd.exe process as a proxy.
@@ -384,11 +398,6 @@ BASE_DECLARE_FEATURE(kEnableShouldShowPromotion);
 // returning to the previous provider.
 BASE_DECLARE_FEATURE(kSearchEngineExplicitChoiceDialog);
 BASE_DECLARE_FEATURE_PARAM(bool, kSearchEngineExplicitChoiceDialogEscapable);
-
-// If true, the dialog is re-shown until a choice is made. If false, the
-// dialog is limited to once per session, as the original dialog works.
-BASE_DECLARE_FEATURE_PARAM(bool,
-                           kSearchEngineExplicitChoiceDialogUnlimitedShows);
 
 // When enabled, all search extensions will unconditionally get the search
 // engine override dialog.

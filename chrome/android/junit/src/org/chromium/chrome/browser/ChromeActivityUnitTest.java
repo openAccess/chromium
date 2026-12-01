@@ -10,6 +10,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
@@ -22,7 +23,9 @@ import android.app.Activity;
 import android.app.PictureInPictureUiState;
 import android.app.assist.AssistContent;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.util.Pair;
 import android.view.View;
@@ -58,6 +61,7 @@ import org.chromium.base.ResettersForTesting;
 import org.chromium.base.UserDataHost;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.OneshotSupplier;
+import org.chromium.base.supplier.OneshotSupplierImpl;
 import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.DisableFeatures;
@@ -90,6 +94,7 @@ import org.chromium.chrome.browser.tabmodel.TabCreator;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.ui.BottomContainer;
+import org.chromium.chrome.browser.ui.ExclusiveAccessManager;
 import org.chromium.chrome.browser.ui.RootUiCoordinator;
 import org.chromium.chrome.browser.ui.appmenu.AppMenuPropertiesDelegate;
 import org.chromium.chrome.browser.ui.messages.snackbar.Snackbar;
@@ -123,6 +128,7 @@ public class ChromeActivityUnitTest {
     @Mock ReaderModeManager mReaderModeManager;
     @Mock FullscreenVideoPictureInPictureController mFullscreenVideoPictureInPictureController;
     @Mock PictureInPictureUiState mPictureInPictureUiState;
+    @Mock ExclusiveAccessManager mExclusiveAccessManager;
     @Mock EnterpriseInfo mEnterpriseInfo;
     @Mock UkmRecorder.Natives mUkmRecorderJniMock;
     @Mock WebDistillerUrlUtilsJni mWebDistillerUrlUtilsJni;
@@ -364,6 +370,60 @@ public class ChromeActivityUnitTest {
     }
 
     @Test
+    @Config(sdk = Build.VERSION_CODES.VANILLA_ICE_CREAM)
+    public void testPictureInPictureTransition_hidesExclusiveAccessBubble() {
+        // Verify that the fullscreen notice is hidden before the window animates into PiP.
+        TestChromeActivity chromeActivity = new TestChromeActivity();
+        when(mRootUiCoordinatorMock.getExclusiveAccessManager())
+                .thenReturn(mExclusiveAccessManager);
+
+        when(mPictureInPictureUiState.isTransitioningToPip()).thenReturn(false);
+        chromeActivity.onPictureInPictureUiStateChanged(mPictureInPictureUiState);
+        verify(mExclusiveAccessManager, never()).hideExclusiveAccessBubble();
+
+        when(mPictureInPictureUiState.isTransitioningToPip()).thenReturn(true);
+        chromeActivity.onPictureInPictureUiStateChanged(mPictureInPictureUiState);
+        verify(mExclusiveAccessManager).hideExclusiveAccessBubble();
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.FULLSCREEN_VIDEO_PICTURE_IN_PICTURE)
+    public void testEnterPictureInPicture_hidesExclusiveAccessBubble() {
+        // Verify that the fullscreen notice is hidden once in PiP, also when no transition was
+        // reported beforehand.
+        TestChromeActivity chromeActivity =
+                new TestChromeActivity() {
+                    // The actor PiP controller requires a profile, which is not needed here.
+                    @Override
+                    public void maybeCreateActorPipController() {}
+                };
+        when(mRootUiCoordinatorMock.getExclusiveAccessManager())
+                .thenReturn(mExclusiveAccessManager);
+
+        chromeActivity.onPictureInPictureModeChanged(/* inPicture= */ true, new Configuration());
+        verify(mExclusiveAccessManager).hideExclusiveAccessBubble();
+    }
+
+    @Test
+    public void testInPictureInPictureModeSupplierUpdated() {
+        TestChromeActivity chromeActivity =
+                new TestChromeActivity() {
+                    @Override
+                    public OneshotSupplier<ProfileProvider> getProfileProviderSupplier() {
+                        return new OneshotSupplierImpl<>();
+                    }
+                };
+        Configuration config = new Configuration();
+        assertFalse(chromeActivity.getInPictureInPictureModeSupplier().get());
+
+        chromeActivity.onPictureInPictureModeChanged(true, config);
+        assertTrue(chromeActivity.getInPictureInPictureModeSupplier().get());
+
+        chromeActivity.onPictureInPictureModeChanged(false, config);
+        assertFalse(chromeActivity.getInPictureInPictureModeSupplier().get());
+    }
+
+    @Test
     @EnableFeatures({ChromeFeatureList.PAGE_CONTENT_PROVIDER})
     public void testPageContentStructuredData() throws JSONException {
         TestChromeActivity chromeActivity = new TestChromeActivity();
@@ -574,8 +634,7 @@ public class ChromeActivityUnitTest {
     }
 
     @Test
-    @DisableFeatures({ChromeFeatureList.SETTINGS_IN_TAB, ChromeFeatureList.SETTINGS_IN_TAB_DESKTOP})
-    public void testPreferencesMenuItem_SettingsInTabDisabled() {
+    public void testPreferencesMenuItem_Phone() {
         TestChromeActivity chromeActivity = new TestChromeActivity();
 
         when(mTabModel.getProfile()).thenReturn(mProfile);
@@ -750,6 +809,6 @@ public class ChromeActivityUnitTest {
 
         assertFalse(chromeActivity.doRecreateActivity());
         verify(mRootUiCoordinatorMock, never()).prepareUiState();
-        verify(reparentingController, never()).prepareTabsForReparenting();
+        verify(reparentingController, never()).prepareTabsForReparenting(anyLong());
     }
 }

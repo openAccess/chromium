@@ -80,6 +80,12 @@ void UserTriggeredManualGenerationFromContextMenu(
 // Checks if password saving is possible at a storage level.
 bool IsAbleToSavePasswords(password_manager::PasswordManagerClient* client);
 
+// Returns true if saving `form_manager`'s pending credentials only updates an
+// existing credential in the local profile store and does not write to the
+// account store. Returns false if `form_manager` is null.
+bool IsLocalPasswordUpdate(
+    const password_manager::PasswordFormManagerForUI* form_manager);
+
 // Returns the recoverable password store error that currently blocks saving, or
 // `std::nullopt` if saving is not blocked by a recoverable error (including
 // when saving is blocked by an unrecoverable error). `client` must be non-null;
@@ -105,9 +111,10 @@ bool IsSavingBlockedByRecoverableError(
     const password_manager::PasswordFormManagerForUI* form_manager);
 
 // Returns whether the trusted vault error suggestion should be shown in
-// autofill dropdowns.
+// autofill dropdowns for `driver` (if non-null) on `client`.
 bool ShouldShowTrustedVaultErrorInAutofill(
-    const password_manager::PasswordManagerClient* client);
+    const password_manager::PasswordManagerClient* client,
+    const password_manager::PasswordManagerDriver* driver = nullptr);
 
 // Excluding protocol from a signon_realm means to remove from the signon_realm
 // what is before the web origin (with the protocol excluded as well). For
@@ -150,8 +157,7 @@ const password_manager::StoredCredential* FindCredentialByUsername(
     base::span<const password_manager::StoredCredential> forms,
     const std::u16string& username_value);
 const password_manager::StoredCredential* FindCredentialByUsername(
-    const std::vector<raw_ptr<const password_manager::StoredCredential,
-                              VectorExperimental>>& forms,
+    const std::vector<raw_ptr<const password_manager::StoredCredential>>& forms,
     const std::u16string& username_value);
 
 // Returns a form from |submitted_manager|'s best matches with
@@ -173,8 +179,8 @@ const password_manager::StoredCredential* FindChangedPasswordLoginWithBackup(
 // updated during the save prompt bubble.
 const password_manager::StoredCredential* GetMatchForUpdating(
     const password_manager::PasswordForm& submitted_form,
-    const std::vector<raw_ptr<const password_manager::StoredCredential,
-                              VectorExperimental>>& credentials,
+    const std::vector<raw_ptr<const password_manager::StoredCredential>>&
+        credentials,
     bool username_updated_in_bubble = false);
 
 // This method creates a blocklisted form with |digests|'s scheme, signon_realm

@@ -1329,18 +1329,6 @@ targets.mixin(
     ),
 )
 
-# Restricts Linux GPU High Tier Gemma 4 AI WPT tasks to NVIDIA and AMD discrete
-# GPUs to prevent VK_ERROR_DEVICE_LOST failures on Intel integrated graphics
-# (see https://crbug.com/547936735).
-targets.mixin(
-    name = "linux_gpu_high_tier_gemma4_ai_wpt_dimensions",
-    swarming = targets.swarming(
-        dimensions = {
-            "gpu": "10de|1002",
-        },
-    ),
-)
-
 # Expands Windows CPU AI WPT tasks across all x86-64 Windows 10 and Windows 11
 # hosts (both GCE VMs and physical machines) so CPU WPT shards do not saturate
 # the 11 Windows GCE VMs in chrome.tests.intelligence.
@@ -2006,17 +1994,6 @@ targets.mixin(
     ),
 )
 
-# Pixel 8
-targets.mixin(
-    name = "shiba",
-    swarming = targets.swarming(
-        dimensions = {
-            "device_type": "shiba",
-            "os": "Android",
-        },
-    ),
-)
-
 targets.mixin(
     name = "out_dir_arg",
     args = [
@@ -2119,6 +2096,18 @@ targets.mixin(
     ),
 )
 
+# Pixel 9 on Android 15
+targets.mixin(
+    name = "tokay_on_15",
+    swarming = targets.swarming(
+        dimensions = {
+            "device_type": "tokay",
+            "device_os": "AP4A.241205.013",  # Android 15
+            "os": "Android",
+        },
+    ),
+)
+
 targets.mixin(
     name = "updater-default-pool",
     swarming = targets.swarming(
@@ -2218,7 +2207,6 @@ targets.mixin(
         "--initialize-webgpu-adapter-at-startup-timeout-ms=60000",
     ],
     linux_args = [
-        "--no-xvfb",
         "--additional-driver-flag=--enable-features=Vulkan",
     ],
     merge = targets.merge(
@@ -2250,6 +2238,15 @@ targets.mixin(
                 revision = "oW6-jyOPGwPJeLlaldYwrxZoYqzXpjO1OZUdyF3Qq7sC",
             ),
         ],
+    ),
+)
+
+targets.mixin(
+    name = "win-any",
+    swarming = targets.swarming(
+        dimensions = {
+            "os": "Windows",
+        },
     ),
 )
 
@@ -2518,12 +2515,12 @@ targets.mixin(
     name = "xcode_27_beta",
     args = [
         "--xcode-build-version",
-        "27c5020n",
+        "27c5035i",
     ],
     swarming = targets.swarming(
         named_caches = [
             swarming.cache(
-                name = "xcode_ios_27c5020n",
+                name = "xcode_ios_27c5035i",
                 path = "Xcode.app",
             ),
         ],

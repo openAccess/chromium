@@ -5,6 +5,9 @@
 #ifndef CHROME_RENDERER_PASSWORD_MANAGER_REMOTE_ACTOR_CREDENTIAL_SHARING_EXTENSION_H_
 #define CHROME_RENDERER_PASSWORD_MANAGER_REMOTE_ACTOR_CREDENTIAL_SHARING_EXTENSION_H_
 
+#include <optional>
+
+#include "base/auto_reset.h"
 #include "base/memory/weak_ptr.h"
 #include "chrome/common/password_manager/remote_actor_credential_sharing.mojom.h"
 #include "content/public/renderer/render_frame_observer.h"
@@ -15,12 +18,21 @@ namespace content {
 class RenderFrame;
 }  // namespace content
 
+namespace gin {
+class Arguments;
+}  // namespace gin
+
 // Exposes the `chrome.requestAgentAuthentication` JavaScript API to
 // authorized main frame origins.
 class RemoteActorCredentialSharingExtension
     : public content::RenderFrameObserver {
  public:
   static void Create(content::RenderFrame* render_frame);
+
+  // Overrides `blink::Platform::IsLockedToSite()` for renderer tests that run
+  // without a full site-isolated browser process.
+  static base::AutoReset<std::optional<bool>> SetIsLockedToSiteForTesting(
+      bool is_locked_to_site);
 
   explicit RemoteActorCredentialSharingExtension(
       content::RenderFrame* render_frame);
@@ -41,10 +53,7 @@ class RemoteActorCredentialSharingExtension
   void Install(v8::Local<v8::Context> context);
 
   // Handles the Javascript call to requestAgentAuthentication.
-  void RequestAgentAuthentication(const std::string& gaia_id,
-                                  const std::string& domain,
-                                  const std::string& task_id,
-                                  v8::Local<v8::Function> callback_function);
+  void RequestAgentAuthentication(gin::Arguments* args);
 
   // Runs the Javascript callback on completion.
   void RunCompletionCallback(std::unique_ptr<v8::Global<v8::Function>> callback,

@@ -4,7 +4,6 @@
 
 #import "ios/chrome/browser/intelligence/actor/model/actor_service.h"
 
-#import <algorithm>
 #import <optional>
 #import <set>
 #import <utility>
@@ -28,7 +27,6 @@
 #import "ios/chrome/browser/intelligence/actor/model/posted_observer_list.h"
 #import "ios/chrome/browser/intelligence/actor/public/actor_task_intervention_delegate.h"
 #import "ios/chrome/browser/intelligence/actor/public/actor_task_lifecycle_observer.h"
-#import "ios/chrome/browser/intelligence/actor/public/actor_task_updates_observer.h"
 #import "ios/chrome/browser/intelligence/actor/public/actor_types.h"
 #import "ios/chrome/browser/intelligence/actor/tools/model/actor_tool_factory.h"
 #import "ios/chrome/browser/intelligence/actor/tools/model/actor_tool_request.h"
@@ -167,7 +165,6 @@ void ActorService::Shutdown() {
   [lifecycle_observers_ removeAllObservers];
   pending_observations_.clear();
   // TODO(crbug.com/568342921): Gracefully cleanup tasks.
-  task_observers_.clear();
   active_tasks_.clear();
   pending_delete_tasks_.clear();
   policy_checker_.reset();
@@ -198,12 +195,6 @@ ActorTaskId ActorService::CreateTask(const std::string& title,
       policy_checker_.get(),
       base::BindOnce(&ActorService::OnTaskStopped, weak_this_, task_id));
 
-  for (id<ActorTaskUpdatesObserver> observer : task_observers_) {
-    if (observer) {
-      task->AddObserver(observer);
-    }
-  }
-
   active_tasks_[task_id] = std::move(task);
   // Copied because blocks capture C++ references by reference, and
   // `source_info` may not outlive the posted notification.
@@ -230,10 +221,14 @@ void ActorService::PerformActions(
                  std::move(callback));
 }
 
-void ActorService::PauseTask(ActorTaskId task_id, bool from_actor) {
+void ActorService::PauseTask(ActorTaskId task_id) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  // TODO(crbug.com/567039302): Implement and test. Must be enqueued as a
-  // command.
+  EnqueueCommand(&ActorService::DoPauseTask, task_id);
+}
+
+void ActorService::ResumeTask(ActorTaskId task_id) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  EnqueueCommand(&ActorService::DoResumeTask, task_id);
 }
 
 void ActorService::SetTaskInterventionDelegate(
@@ -257,7 +252,7 @@ void ActorService::SetNavigationConfirmationCallback(
 void ActorService::InterruptTask(
     ActorTaskId task_id,
     InterruptRequest request,
-    ActorTaskResultCallback<InterruptTaskResult> callback) {
+    InterventionResultCallback<InterruptTaskResult> callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   EnqueueCommand(&ActorService::DoInterruptTask, task_id, std::move(request),
                  std::move(callback));
@@ -267,43 +262,6 @@ void ActorService::StopTask(ActorTaskId task_id,
                             ActorTaskStoppedReason reason) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   EnqueueCommand(&ActorService::DoStopTask, task_id, reason);
-}
-
-// TODO(crbug.com/517583120): Remove when the temporary actuation prototype is
-// cleaned up.
-void ActorService::StopAllTasks() {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  for (const auto& [task_id, task] : active_tasks_) {
-    StopTask(task_id, ActorTaskStoppedReason::kStoppedByUser);
-  }
-}
-
-// TODO(crbug.com/556295233): Remove once the granular observer is implemented.
-void ActorService::AddTaskUpdatesObserver(
-    id<ActorTaskUpdatesObserver> observer) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  CHECK(observer);
-  if (std::ranges::contains(task_observers_, observer)) {
-    return;
-  }
-  std::erase_if(task_observers_, [](id obs) { return obs == nil; });
-  task_observers_.push_back(observer);
-  for (const auto& [task_id, task] : active_tasks_) {
-    task->AddObserver(observer);
-  }
-}
-
-// TODO(crbug.com/556295233): Remove once the granular observer is implemented.
-void ActorService::RemoveTaskUpdatesObserver(
-    id<ActorTaskUpdatesObserver> observer) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  std::erase(task_observers_, observer);
-  // Also remove from stopped tasks to cancel any pending notifications.
-  for (const auto* tasks : {&active_tasks_, &pending_delete_tasks_}) {
-    for (const auto& [task_id, task] : *tasks) {
-      task->RemoveObserver(observer);
-    }
-  }
 }
 
 bool ActorService::AddTaskUpdatesObserver(
@@ -446,6 +404,8 @@ void ActorService::DoPerformActions(
   }
 
   // Resolve and register target WebStates from requests before execution.
+  // TODO(crbug.com/568338837): Skip both for requests held while paused or
+  // replied `kTaskPaused`, as their actions are not executed.
   AddControlledWebStates(task, tool_requests);
 
   task->engine().AddWritableMainframeOrigins(added_writable_mainframe_origins);
@@ -466,10 +426,17 @@ void ActorService::StartTabObservation(ActorTaskId task_id,
           last_committed_url, task_id, MakeBrowserTrackUUID(task_id),
           "RequestTabObservation", /*details=*/{});
 
+  // Includes Autofill annotations and paid content markers, like desktop.
+  // Cross-site frames stay excluded: they are redacted in the APC and
+  // recorded in `ScreenshotInfo.iframe_info` for server-side blackout.
+  // TODO(crbug.com/590593880): Include cross-site frames, like desktop, once
+  // `ScreenshotInfo.iframe_info` covers all grafted iframes, so the server can
+  // still black out cross-site frames in the screenshot.
   PageContextWrapperConfigBuilder builder;
-  builder.SetUseRichExtraction(true);
+  builder.SetDefaultRichExtraction(true);
   builder.SetUseRichExtractionWithActionable(true);
   builder.SetIncludeSameSiteOnly(true);
+  builder.SetExtractAutofill(true);
   builder.SetSnapshotCachePolicy(
       PageContextWrapperConfig::SnapshotCachePolicy::kBypassCache);
   PageContextWrapperConfig config = builder.Build();
@@ -495,14 +462,14 @@ void ActorService::StartTabObservation(ActorTaskId task_id,
 void ActorService::DoInterruptTask(
     ActorTaskId task_id,
     InterruptRequest request,
-    ActorTaskResultCallback<InterruptTaskResult> callback) {
+    InterventionResultCallback<InterruptTaskResult> callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   ActorTask* task = FindActiveTask(task_id);
   if (!task) {
-    PostReply(
-        base::BindOnce(std::move(callback),
-                       ActorTaskResult<InterruptTaskResult>(
-                           base::unexpected(ActorTaskError::kTaskWentAway))));
+    PostReply(base::BindOnce(
+        std::move(callback),
+        InterventionResult<InterruptTaskResult>(
+            base::unexpected(InterventionError::kTaskWentAway))));
     return;
   }
   task->Interrupt(
@@ -512,48 +479,62 @@ void ActorService::DoInterruptTask(
 
 void ActorService::OnInterruptCompleted(
     ActorTaskId task_id,
-    ActorTaskResultCallback<InterruptTaskResult> callback,
-    ActorTaskResult<InterruptResponse> result) {
+    InterventionResultCallback<InterruptTaskResult> callback,
+    InterventionResult<InterruptReply> result) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   // `ActorTask` already posted `result`, so reply without `PostReply()`.
+  // Check the task first so a stop beats a posted answer or delegate error.
+  ActorTask* task = FindActiveTask(task_id);
+  if (!task) {
+    std::move(callback).Run(base::unexpected(InterventionError::kTaskWentAway));
+    return;
+  }
   if (!result.has_value()) {
     std::move(callback).Run(base::unexpected(result.error()));
     return;
   }
-  // The task may have stopped since the user answered.
-  ActorTask* task = FindActiveTask(task_id);
-  if (!task) {
-    std::move(callback).Run(base::unexpected(ActorTaskError::kTaskWentAway));
-    return;
-  }
   web::WebState* web_state = GetFirstLiveControlledWebState(*task);
   if (!web_state) {
-    std::move(callback).Run(
-        InterruptTaskResult(result.value(), /*observation=*/nullptr));
+    std::move(callback).Run(InterruptTaskResult(std::move(result).value(),
+                                                /*observation=*/nullptr));
     return;
   }
   StartTabObservation(
       task_id, web_state,
       base::BindOnce(&ActorService::OnInterruptObservationComplete, weak_this_,
-                     task_id, web_state->GetUniqueIdentifier(), result.value(),
-                     std::move(callback)));
+                     task_id, web_state->GetUniqueIdentifier(),
+                     std::move(result).value(), std::move(callback)));
 }
 
 void ActorService::OnInterruptObservationComplete(
     ActorTaskId task_id,
     web::WebStateID web_state_id,
-    InterruptResponse response,
-    ActorTaskResultCallback<InterruptTaskResult> callback,
+    InterruptReply reply,
+    InterventionResultCallback<InterruptTaskResult> callback,
     PageContextWrapperCallbackResponse page_context_response) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!FindActiveTask(task_id)) {
-    std::move(callback).Run(base::unexpected(ActorTaskError::kTaskWentAway));
+    std::move(callback).Run(base::unexpected(InterventionError::kTaskWentAway));
     return;
   }
   std::move(callback).Run(InterruptTaskResult(
-      response, std::make_unique<TabObservationResponse>(
-                    web_state_id, std::move(page_context_response),
-                    /*web_state_exists=*/true)));
+      std::move(reply), std::make_unique<TabObservationResponse>(
+                            web_state_id, std::move(page_context_response),
+                            /*web_state_exists=*/true)));
+}
+
+void ActorService::DoPauseTask(ActorTaskId task_id) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (ActorTask* task = FindActiveTask(task_id)) {
+    task->Pause();
+  }
+}
+
+void ActorService::DoResumeTask(ActorTaskId task_id) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (ActorTask* task = FindActiveTask(task_id)) {
+    task->Resume();
+  }
 }
 
 void ActorService::DoStopTask(ActorTaskId task_id,

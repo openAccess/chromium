@@ -78,6 +78,7 @@
 #include "content/public/common/profiling.h"
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
+#include "extensions/browser/extension_registry_observer.h"
 #include "extensions/buildflags/buildflags.h"
 #include "printing/buildflags/buildflags.h"
 #include "ui/actions/actions.h"
@@ -88,6 +89,7 @@
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/ash/boca/on_task/on_task_locked_controller.h"
+#include "chrome/browser/glic/selection/selection_toolbar_controller.h"
 #include "chrome/browser/platform_util.h"
 #include "chrome/browser/ui/chromeos/locked_state/locked_state_controller.h"
 #include "components/session_manager/core/session_manager.h"
@@ -604,8 +606,7 @@ void BrowserCommandController::TabGroupedStateChanged(
   UpdateCommandsForTabStripStateChanged();
 }
 
-void BrowserCommandController::OnTabBlockedStateChanged(
-    tabs::TabInterface* tab) {
+void BrowserCommandController::OnTabBlockedStateChanged(tabs::TabHandle tab) {
   PrintingStateChanged();
   FullscreenStateChanged();
   UpdateCommandsForFind();
@@ -830,6 +831,7 @@ void BrowserCommandController::InitCommandState() {
                                          !guest_session);
   command_updater_->UpdateCommandEnabled(IDC_SHOW_SYNC_SETTINGS, true);
   command_updater_->UpdateCommandEnabled(IDC_SHOW_SYNC_PASSPHRASE_DIALOG, true);
+  command_updater_->UpdateCommandEnabled(IDC_SHOW_PASSKEY_UNLOCK, true);
   command_updater_->UpdateCommandEnabled(IDC_TURN_ON_SYNC, true);
   command_updater_->UpdateCommandEnabled(IDC_SHOW_SIGNIN_WHEN_PAUSED, true);
   command_updater_->UpdateCommandEnabled(IDC_SHOW_SIGNIN, true);
@@ -1520,17 +1522,21 @@ void BrowserCommandController::UpdateCommandsForLockedFullscreenMode() {
       UpdateTabSwitchingCommandState();
       UpdateCommandsForFind();
     }
-    if (auto* side_panel_ui = SidePanelUI::From(browser_)) {
-      if (side_panel_ui->GetCurrentEntryId() == SidePanelEntryId::kGlic) {
-        side_panel_ui->Close();
-      }
-    }
     if (auto* const action = FindAction(kActionSidePanelShowGlic, browser_)) {
       action->SetVisible(false);
     }
+    if (auto* const toolbar_controller =
+            glic::SelectionToolbarController::From(browser_)) {
+      toolbar_controller->UpdateState();
+    }
     if (auto* service =
             glic::GlicKeyedServiceFactory::GetGlicKeyedService(profile())) {
-      service->instance_coordinator().CloseFloatingPanel();
+      service->CloseAllForLockedFullscreen();
+    }
+    // Closing a Glic panel in another window can shift focus away from the
+    // locked window, so ensure the locked window remains active.
+    if (auto* browser_window = browser_->GetWindow()) {
+      browser_window->Activate();
     }
     if (auto* const action = FindAction(kActionTtcToolbar, browser_)) {
       action->SetVisible(false);
@@ -1545,6 +1551,10 @@ void BrowserCommandController::UpdateCommandsForLockedFullscreenMode() {
     // Do an init call to re-initialize command state after the
     // DisableAllCommands.
     InitCommandState();
+    if (auto* const toolbar_controller =
+            glic::SelectionToolbarController::From(browser_)) {
+      toolbar_controller->UpdateState();
+    }
   }
 }
 

@@ -8,27 +8,39 @@
 #include <cstdint>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "base/check_deref.h"
+#include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/to_string.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
+#include "base/test/bind.h"
 #include "base/test/power_monitor_test.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "build/build_config.h"
 #include "chrome/browser/actor/actor_keyed_service.h"
 #include "chrome/browser/actor/actor_task.h"
+#include "chrome/browser/actor/actor_test_util.h"
 #include "chrome/browser/critical_actions/critical_action_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ttc/app/public/audio_controller.h"
 #include "chrome/browser/ttc/core/buildflags.h"
 #include "chrome/browser/ttc/core/features.h"
+#include "chrome/browser/ttc/core/hotl/hotl_confirmation_args.h"
+#include "chrome/browser/ttc/core/hotl/hotl_manager.h"
+#include "chrome/browser/ttc/core/hotl/hotl_validator.h"
+#include "chrome/browser/ttc/core/output_volume_monitor.h"
 #include "chrome/browser/ttc/core/pointer_tracker.h"
 #include "chrome/browser/ttc/core/states.h"
 #if BUILDFLAG(ENABLE_TTC_WEBUI)
@@ -38,15 +50,22 @@
 #include "chrome/browser/ttc/core/test_utils.h"
 #include "chrome/browser/ttc/core/ttc_keyed_service.h"
 #include "chrome/browser/ttc/core/ttc_keyed_service_factory.h"
+#if BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
+#include "chrome/browser/ttc/debug/ttc_debug_session.h"
+#include "chrome/browser/ttc/debug/ttc_debug_tools_service.h"
+#endif  // BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
 #include "chrome/test/base/testing_profile.h"
 #include "components/critical_actions/core/browser/critical_action_service.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "components/ttc/app/public/conversation.h"
+#include "components/ttc/app/public/debug_sink.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/test/browser_task_environment.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/point_f.h"
+#include "ui/gfx/geometry/rect.h"
 
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/jni_android.h"
@@ -90,6 +109,16 @@ class MockSessionControllerObserver : public SessionController::Observer {
   MOCK_METHOD(void, OnSpeakerChanged, (Speaker), (override));
   MOCK_METHOD(void, OnMicCaptureChanged, (bool), (override));
   MOCK_METHOD(void, OnSystemMicMuteChanged, (bool, bool), (override));
+  MOCK_METHOD(void, OnSpeakerVolumeWarning, (SpeakerVolumeWarning), (override));
+  MOCK_METHOD(void,
+              OnPointerLocationsReported,
+              (base::span<const gfx::Point>),
+              (override));
+  MOCK_METHOD(void,
+              OnHotlConfirmationRequested,
+              (const HotlConfirmationArgs&),
+              (override));
+  MOCK_METHOD(void, OnHotlConfirmationEnded, (), (override));
 };
 
 class TtcSessionControllerImplTest : public testing::Test {
@@ -167,6 +196,12 @@ TEST_F(TtcSessionControllerImplTest,
   EXPECT_CALL(observer, OnModelInterrupted()).Times(1);
   controller.OnModelInterrupted();
 
+  const gfx::Point points[] = {gfx::Point(3, 4), gfx::Point(5, 6)};
+  EXPECT_CALL(observer, OnPointerLocationsReported(testing::ElementsAre(
+                            gfx::Point(3, 4), gfx::Point(5, 6))))
+      .Times(1);
+  controller.NotifyPointerLocationsReported(points);
+
   EXPECT_CALL(observer, OnInputTranscription("hello")).Times(1);
   EXPECT_CALL(observer, OnTranscriptionsUpdated("hello", "")).Times(1);
   controller.OnInputTranscription("hello");
@@ -184,20 +219,60 @@ TEST_F(TtcSessionControllerImplTest,
 
   ToolRequest req;
   req.name = "unknown_tool";
-  bool callback_called = false;
-  controller.ProcessToolCall(req, base::BindOnce(
-                                      [](bool* called, ToolResponse response) {
-                                        *called = true;
-                                        EXPECT_FALSE(response.Ok());
-                                      },
-                                      &callback_called));
-  EXPECT_TRUE(callback_called);
+  base::test::TestFuture<ToolResponse> future;
+  std::vector<PendingToolCall> batch;
+  batch.emplace_back(std::move(req), future.GetCallback());
+  controller.ProcessToolCallBatch(std::move(batch));
+  EXPECT_FALSE(future.Take().Ok());
 
   controller.OnError(ErrorCode::kInternalBackendError);
   EXPECT_EQ(controller.GetSessionLifecycle(), SessionLifecycle::kFinished);
 
   controller.RemoveObserver(&observer);
 }
+
+#if BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
+// With the debug tools off (the default), nothing is created for them and the
+// pipeline gets no sink to report into.
+TEST_F(TtcSessionControllerImplTest, NoDebugSinkWhenDebugToolsDisabled) {
+  ASSERT_FALSE(base::FeatureList::IsEnabled(kTtcDebugTools));
+  SessionControllerImpl controller(*service_);
+  EXPECT_EQ(controller.GetDebugSink(), nullptr);
+  EXPECT_EQ(TtcDebugToolsService::Get(&profile_), nullptr);
+
+  // Reports that would go to the debug tools are skipped.
+  controller.OnError(ErrorCode::kInternalBackendError);
+}
+
+TEST_F(TtcSessionControllerImplTest, DebugSinkWhenDebugToolsEnabled) {
+  base::test::ScopedFeatureList debug_tools_feature(kTtcDebugTools);
+  auto controller = std::make_unique<SessionControllerImpl>(*service_);
+  TtcDebugToolsService* debug_tools = TtcDebugToolsService::Get(&profile_);
+  ASSERT_NE(debug_tools, nullptr);
+  TtcDebugSession* session = debug_tools->current_session();
+  ASSERT_NE(session, nullptr);
+  // The pipeline reports straight into the record.
+  DebugSink* debug_sink = controller->GetDebugSink();
+  ASSERT_EQ(debug_sink, session);
+
+  // Session errors reach the record.
+  controller->OnError(ErrorCode::kInternalBackendError);
+  EXPECT_EQ(session->GetSnapshot().last_error,
+            base::ToString(ErrorCode::kInternalBackendError));
+
+  // A tool call opens a turn. When the session ends, the record closes the
+  // turn and logs it to the session journal, which still exists then.
+  actor::ActorJournalRecorder journal_recorder(
+      CHECK_DEREF(actor::ActorKeyedService::Get(&profile_)).GetJournal());
+  debug_sink->OnServerFrame(DebugSink::ToolCall{
+      .call_id = "call-1", .name = "navigate", .arguments_json = "{}"});
+  EXPECT_TRUE(journal_recorder.GetEntries("TtcDebugTurn").empty());
+  controller.reset();
+  ASSERT_EQ(debug_tools->current_session(), session);
+  EXPECT_TRUE(session->ended());
+  EXPECT_EQ(journal_recorder.GetEntries("TtcDebugTurn").size(), 1u);
+}
+#endif  // BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
 
 TEST_F(TtcSessionControllerImplTest, SendTextInputForwardsToConversation) {
   SessionControllerImpl controller(*service_);
@@ -644,6 +719,43 @@ TEST_F(TtcSessionControllerImplTest, UserTurnStartFollowsTheUsersTurns) {
   EXPECT_EQ(controller.user_turn_start(), base::TimeTicks::Now());
 }
 
+// The server ends the user's turn at a pause in their speech. Speech that
+// resumes after a pause, or that interrupts the model, belongs to the same
+// request, so the turn start stays put until the model has finished a turn.
+TEST_F(TtcSessionControllerImplTest, UserTurnStartSpansPausesAndInterruptions) {
+  SessionControllerImpl controller(*service_);
+  task_environment_.FastForwardBy(base::Seconds(5));
+  controller.OnSpeakerChanged(Speaker::kUser);
+  const base::TimeTicks request_start = base::TimeTicks::Now();
+
+  // The user pauses, then goes on.
+  task_environment_.FastForwardBy(base::Seconds(2));
+  controller.OnSpeakerChanged(Speaker::kIdle);
+  task_environment_.FastForwardBy(base::Seconds(1));
+  controller.OnSpeakerChanged(Speaker::kUser);
+  EXPECT_EQ(controller.user_turn_start(), request_start);
+
+  // The user pauses again, the model starts to reply, and the user goes on,
+  // which interrupts the model.
+  task_environment_.FastForwardBy(base::Seconds(2));
+  controller.OnSpeakerChanged(Speaker::kIdle);
+  controller.OnSpeakerChanged(Speaker::kModel);
+  task_environment_.FastForwardBy(base::Seconds(1));
+  controller.OnSpeakerChanged(Speaker::kUser);
+  EXPECT_EQ(controller.user_turn_start(), request_start);
+
+  // The model replies in full. What the user says next is a new request.
+  task_environment_.FastForwardBy(base::Seconds(2));
+  controller.OnSpeakerChanged(Speaker::kIdle);
+  controller.OnSpeakerChanged(Speaker::kModel);
+  task_environment_.FastForwardBy(base::Seconds(3));
+  controller.OnSpeakerChanged(Speaker::kIdle);
+  task_environment_.FastForwardBy(base::Seconds(1));
+  controller.OnSpeakerChanged(Speaker::kUser);
+  EXPECT_GT(controller.user_turn_start(), request_start);
+  EXPECT_EQ(controller.user_turn_start(), base::TimeTicks::Now());
+}
+
 // The tracker exists only with the feature, and takes its thresholds from the
 // feature's params.
 TEST_F(TtcSessionControllerImplTest, PointerTrackerFollowsFeatureAndParams) {
@@ -793,6 +905,183 @@ TEST_F(TtcSessionControllerImplTest,
             actor::TaskSourceInfo::Client::kTtc);
   EXPECT_EQ(second_task->source_info().id, "server-session-456");
 }
+
+namespace {
+
+HotlManager::ValidatorFactory ButtonOnlyValidatorFactory() {
+  return base::BindRepeating([](Conversation&, SessionJournal& journal,
+                                HotlValidator::ResultCallback callback) {
+    return std::make_unique<HotlValidator>(journal, std::move(callback));
+  });
+}
+
+}  // namespace
+
+TEST_F(TtcSessionControllerImplTest,
+       ConfirmationApproveDenyAndTimeoutNotifyObservers) {
+  SessionControllerImpl controller(*service_);
+  controller.hotl_manager().SetValidatorFactoryForTesting(
+      ButtonOnlyValidatorFactory());
+  testing::NiceMock<MockSessionControllerObserver> observer;
+  controller.AddObserver(&observer);
+  actor::ActorJournalRecorder recorder(
+      actor::ActorKeyedService::Get(&profile_)->GetJournal());
+
+  const HotlConfirmationArgs args{.target_bounds = gfx::Rect(10, 20, 30, 40)};
+  base::test::TestFuture<HotlValidator::Result> approved;
+  EXPECT_CALL(observer, OnHotlConfirmationRequested(args)).Times(3);
+  EXPECT_CALL(observer, OnHotlConfirmationEnded()).Times(3);
+  controller.hotl_manager().RequestConfirmation(args, approved.GetCallback());
+
+  controller.AnswerHotlConfirmationAsync(/*approved=*/true);
+  EXPECT_FALSE(approved.IsReady());
+  EXPECT_EQ(approved.Get(), HotlValidator::Result::kApproved);
+
+  base::test::TestFuture<HotlValidator::Result> timed_out;
+  std::optional<HotlValidator::Result> denied_result;
+  controller.hotl_manager().RequestConfirmation(
+      args, base::BindLambdaForTesting([&](HotlValidator::Result result) {
+        denied_result = result;
+        controller.hotl_manager().RequestConfirmation(args,
+                                                      timed_out.GetCallback());
+      }));
+  controller.AnswerHotlConfirmationAsync(/*approved=*/false);
+  task_environment_.RunUntilIdle();
+  EXPECT_EQ(denied_result, HotlValidator::Result::kDenied);
+
+  task_environment_.FastForwardBy(kHotlConfirmationTimeout.Get());
+  EXPECT_EQ(timed_out.Get(), HotlValidator::Result::kTimedOut);
+  EXPECT_THAT(recorder.GetEntries("TtcHotlConfirmationRequested"),
+              testing::SizeIs(3));
+  controller.RemoveObserver(&observer);
+}
+
+TEST_F(TtcSessionControllerImplTest,
+       CancelledConfirmationIgnoresStaleAsyncAnswer) {
+  SessionControllerImpl controller(*service_);
+  controller.hotl_manager().SetValidatorFactoryForTesting(
+      ButtonOnlyValidatorFactory());
+  testing::NiceMock<MockSessionControllerObserver> observer;
+  controller.AddObserver(&observer);
+
+  const HotlConfirmationArgs first_args{.target_bounds = gfx::Rect(1, 2, 3, 4)};
+  const HotlConfirmationArgs second_args{.target_bounds =
+                                             gfx::Rect(5, 6, 7, 8)};
+  base::test::TestFuture<HotlValidator::Result> first;
+  base::test::TestFuture<HotlValidator::Result> second;
+
+  // Queue a tool call so it completes before the posted async answer runs,
+  // cancelling the first confirmation before a second confirmation starts.
+  ToolRequest req;
+  req.name = "unknown_tool";
+  std::vector<PendingToolCall> batch;
+  batch.emplace_back(std::move(req),
+                     base::BindLambdaForTesting([&](ToolResponse) {
+                       controller.hotl_manager().RequestConfirmation(
+                           second_args, second.GetCallback());
+                     }));
+  controller.ProcessToolCallBatch(std::move(batch));
+
+  controller.hotl_manager().RequestConfirmation(first_args,
+                                                first.GetCallback());
+  controller.AnswerHotlConfirmationAsync(/*approved=*/true);
+
+  {
+    testing::InSequence seq;
+    EXPECT_CALL(observer, OnHotlConfirmationEnded()).Times(1);
+    EXPECT_CALL(observer, OnHotlConfirmationRequested(second_args)).Times(1);
+  }
+  task_environment_.RunUntilIdle();
+
+  EXPECT_FALSE(first.IsReady());
+  EXPECT_FALSE(second.IsReady());
+  EXPECT_TRUE(controller.hotl_manager().HasPendingConfirmation());
+  controller.RemoveObserver(&observer);
+}
+
+TEST_F(TtcSessionControllerImplTest,
+       ToolCompletionAndSessionLifecycleCancelPendingConfirmation) {
+  auto controller = std::make_unique<SessionControllerImpl>(*service_);
+  controller->hotl_manager().SetValidatorFactoryForTesting(
+      ButtonOnlyValidatorFactory());
+  testing::NiceMock<MockSessionControllerObserver> observer;
+  controller->AddObserver(&observer);
+  actor::ActorKeyedService* actor_service =
+      actor::ActorKeyedService::Get(&profile_);
+  actor::ActorJournalRecorder recorder(actor_service->GetJournal());
+  const HotlConfirmationArgs args{.target_bounds = gfx::Rect(1, 1, 10, 10)};
+
+  // Queue an active batch so ToolController is busy, then verify a rejected
+  // second batch still notifies observers of tool completion while leaving the
+  // active confirmation intact until the first finishes.
+  ToolRequest req;
+  req.name = "unknown_tool";
+  std::vector<PendingToolCall> active_batch;
+  active_batch.emplace_back(req.Clone(), base::DoNothing());
+  controller->ProcessToolCallBatch(std::move(active_batch));
+
+  base::test::TestFuture<HotlValidator::Result> on_tool_done;
+  controller->hotl_manager().RequestConfirmation(args,
+                                                 on_tool_done.GetCallback());
+
+  base::test::TestFuture<ToolResponse> rejected_batch;
+  std::vector<PendingToolCall> busy_batch;
+  busy_batch.emplace_back(std::move(req), rejected_batch.GetCallback());
+  EXPECT_CALL(observer,
+              OnToolExecutionCompleted("unknown_tool", testing::_, false))
+      .Times(1);
+  EXPECT_CALL(observer, OnHotlConfirmationEnded()).Times(0);
+  controller->ProcessToolCallBatch(std::move(busy_batch));
+  EXPECT_FALSE(rejected_batch.Take().Ok());
+  testing::Mock::VerifyAndClearExpectations(&observer);
+
+  EXPECT_CALL(observer,
+              OnToolExecutionCompleted("unknown_tool", testing::_, false))
+      .Times(1);
+  EXPECT_CALL(observer, OnHotlConfirmationEnded()).Times(1);
+  task_environment_.RunUntilIdle();
+  EXPECT_FALSE(on_tool_done.IsReady());
+  testing::Mock::VerifyAndClearExpectations(&observer);
+
+  // Destroying a session with a pending confirmation cleans up the validator
+  // implicitly via ~HotlManager without running its callback or notifying
+  // observers.
+  base::test::TestFuture<HotlValidator::Result> on_destroyed;
+  controller->hotl_manager().RequestConfirmation(args,
+                                                 on_destroyed.GetCallback());
+  EXPECT_CALL(observer, OnHotlConfirmationEnded()).Times(0);
+  controller.reset();
+  EXPECT_FALSE(on_destroyed.IsReady());
+  EXPECT_THAT(recorder.GetEntries("TtcHotlConfirmationCancelled"),
+              testing::SizeIs(1));
+  EXPECT_THAT(recorder.GetEntries("TtcHotlConfirmation"), testing::SizeIs(4));
+}
+
+TEST_F(TtcSessionControllerImplTest,
+       EndSessionCancelsAndRejectsNewConfirmations) {
+  SessionControllerImpl controller(*service_);
+  testing::NiceMock<MockSessionControllerObserver> observer;
+  controller.AddObserver(&observer);
+  actor::ActorJournalRecorder recorder(
+      actor::ActorKeyedService::Get(&profile_)->GetJournal());
+  const HotlConfirmationArgs args{.target_bounds = gfx::Rect(1, 1, 10, 10)};
+
+  controller.AnswerHotlConfirmationAsync(/*approved=*/true);
+  base::test::TestFuture<HotlValidator::Result> pending;
+  controller.hotl_manager().RequestConfirmation(args, pending.GetCallback());
+  EXPECT_CALL(observer, OnHotlConfirmationEnded()).Times(1);
+  controller.EndSessionAsync();
+  controller.AnswerHotlConfirmationAsync(/*approved=*/true);
+  EXPECT_FALSE(pending.IsReady());
+
+  base::test::TestFuture<HotlValidator::Result> after_end;
+  EXPECT_CALL(observer, OnHotlConfirmationRequested).Times(0);
+  controller.hotl_manager().RequestConfirmation(args, after_end.GetCallback());
+  EXPECT_EQ(after_end.Get(), HotlValidator::Result::kDenied);
+  EXPECT_THAT(recorder.GetEntries("TtcHotlConfirmationRejected"),
+              testing::SizeIs(1));
+  controller.RemoveObserver(&observer);
+}
 #if BUILDFLAG(IS_ANDROID)
 // Creates Android browser windows that register with GlobalBrowserCollection
 // the way ChromeAndroidTaskTracker does in production, and destroys them all on
@@ -846,5 +1135,163 @@ TEST_F(TtcSessionControllerImplTest,
   EXPECT_EQ(controller.GetBrowserWindowInterface(), window2);
 }
 #endif  // BUILDFLAG(IS_ANDROID)
+
+namespace {
+
+constexpr OutputVolumeState kAudible{.muted = false, .level = 0.5f};
+
+}  // namespace
+
+class TtcSessionControllerImplSpeakerVolumeTest
+    : public TtcSessionControllerImplTest {
+ public:
+  // Stands in for the platform's monitor. Registers itself with the test while
+  // it lives, so the test can change the volume.
+  class FakeOutputVolumeMonitor : public OutputVolumeMonitor {
+   public:
+    FakeOutputVolumeMonitor(TtcSessionControllerImplSpeakerVolumeTest& test,
+                            StateChangedCallback callback)
+        : test_(test),
+          state_(test.initial_state_),
+          callback_(std::move(callback)) {
+      test_->monitor_ = this;
+    }
+    ~FakeOutputVolumeMonitor() override { test_->monitor_ = nullptr; }
+
+    std::optional<OutputVolumeState> GetState() const override {
+      return state_;
+    }
+
+    void SetState(const OutputVolumeState& state) {
+      state_ = state;
+      callback_.Run(state);
+    }
+
+   private:
+    const raw_ref<TtcSessionControllerImplSpeakerVolumeTest> test_;
+    std::optional<OutputVolumeState> state_;
+    const StateChangedCallback callback_;
+  };
+
+  TtcSessionControllerImplSpeakerVolumeTest() {
+    feature_list_.InitAndEnableFeature(kTtcSpeakerVolumeWarning);
+  }
+
+ protected:
+  std::unique_ptr<OutputVolumeMonitor> CreateMonitor(
+      OutputVolumeMonitor::StateChangedCallback callback) {
+    ++monitors_created_;
+    if (!platform_supported_) {
+      return nullptr;
+    }
+    return std::make_unique<FakeOutputVolumeMonitor>(*this,
+                                                     std::move(callback));
+  }
+
+  void SetVolume(const OutputVolumeState& state) {
+    ASSERT_TRUE(monitor_);
+    monitor_->SetState(state);
+  }
+
+  base::test::ScopedFeatureList feature_list_;
+  // What the monitor reports when a session creates it.
+  std::optional<OutputVolumeState> initial_state_ = kAudible;
+  // Whether the platform can read the volume, i.e. `Create()` returns one.
+  bool platform_supported_ = true;
+  int monitors_created_ = 0;
+  // The live session's monitor, if any.
+  raw_ptr<FakeOutputVolumeMonitor> monitor_ = nullptr;
+  OutputVolumeMonitor::ScopedFactoryForTesting factory_{base::BindRepeating(
+      &TtcSessionControllerImplSpeakerVolumeTest::CreateMonitor,
+      base::Unretained(this))};
+};
+
+TEST_F(TtcSessionControllerImplSpeakerVolumeTest, NoMonitorWithoutFeature) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(kTtcSpeakerVolumeWarning);
+  SessionControllerImpl controller(*service_);
+  controller.SetSessionLifecycle(SessionLifecycle::kLive);
+  EXPECT_EQ(monitors_created_, 0);
+}
+
+// The session follows the volume once live and stops when destroyed.
+TEST_F(TtcSessionControllerImplSpeakerVolumeTest, SessionOwnsMonitorWhileLive) {
+  {
+    SessionControllerImpl controller(*service_);
+    EXPECT_EQ(monitors_created_, 0);
+    EXPECT_FALSE(monitor_);
+
+    controller.SetSessionLifecycle(SessionLifecycle::kLive);
+    EXPECT_EQ(monitors_created_, 1);
+    ASSERT_TRUE(monitor_);
+  }
+  EXPECT_FALSE(monitor_);
+}
+
+TEST_F(TtcSessionControllerImplSpeakerVolumeTest, FailedStartCreatesNoMonitor) {
+  SessionControllerImpl controller(*service_);
+  controller.SetSessionLifecycle(SessionLifecycle::kFinished);
+  EXPECT_EQ(monitors_created_, 0);
+  EXPECT_FALSE(monitor_);
+}
+
+TEST_F(TtcSessionControllerImplSpeakerVolumeTest, LogsVolumeToJournal) {
+  actor::ActorJournalRecorder recorder(
+      actor::ActorKeyedService::Get(&profile_)->GetJournal());
+  SessionControllerImpl controller(*service_);
+  controller.SetSessionLifecycle(SessionLifecycle::kLive);
+  SetVolume({.muted = true, .level = std::nullopt});
+
+  const std::vector<actor::ActorJournalRecorder::Entry> entries =
+      recorder.GetEntries("TtcSystemSpeakerVolume");
+  ASSERT_EQ(entries.size(), 2u);
+  // The state read when the session goes live.
+  EXPECT_THAT(entries[0].details,
+              testing::Contains(testing::Pair("muted", "false")));
+  EXPECT_THAT(entries[0].details,
+              testing::Contains(testing::Pair("level", "0.5")));
+  // A change on a device without a volume level.
+  EXPECT_THAT(entries[1].details,
+              testing::Contains(testing::Pair("muted", "true")));
+  EXPECT_THAT(entries[1].details,
+              testing::Not(testing::Contains(testing::Key("level"))));
+}
+
+TEST_F(TtcSessionControllerImplSpeakerVolumeTest,
+       UnsupportedPlatformHasNoMonitor) {
+  platform_supported_ = false;
+  SessionControllerImpl controller(*service_);
+  controller.SetSessionLifecycle(SessionLifecycle::kLive);
+  EXPECT_EQ(monitors_created_, 1);
+  EXPECT_FALSE(monitor_);
+}
+
+TEST_F(TtcSessionControllerImplSpeakerVolumeTest,
+       MutedAtStartWarnsObserverAndLogsToJournal) {
+  initial_state_ = OutputVolumeState{.muted = true, .level = 0.5f};
+  actor::ActorJournalRecorder recorder(
+      actor::ActorKeyedService::Get(&profile_)->GetJournal());
+  SessionControllerImpl controller(*service_);
+  testing::NiceMock<MockSessionControllerObserver> observer;
+  controller.AddObserver(&observer);
+
+  EXPECT_TRUE(recorder.GetEntries("TtcSpeakerVolumeWarning").empty());
+  EXPECT_CALL(observer, OnSpeakerVolumeWarning(SpeakerVolumeWarning::kMuted));
+  controller.SetSessionLifecycle(SessionLifecycle::kLive);
+
+  EXPECT_CALL(observer, OnSpeakerVolumeWarning(SpeakerVolumeWarning::kLow));
+  SetVolume({.muted = false, .level = 0.05f});
+  controller.OnModelAudioEnvelopeReady({});
+
+  const std::vector<actor::ActorJournalRecorder::Entry> entries =
+      recorder.GetEntries("TtcSpeakerVolumeWarning");
+  ASSERT_EQ(entries.size(), 2u);
+  EXPECT_THAT(entries[0].details,
+              testing::Contains(testing::Pair("warning", "muted")));
+  EXPECT_THAT(entries[1].details,
+              testing::Contains(testing::Pair("warning", "low")));
+
+  controller.RemoveObserver(&observer);
+}
 
 }  // namespace ttc

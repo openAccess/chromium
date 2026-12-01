@@ -18,6 +18,7 @@
 #include "base/values.h"
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
+#include "chrome/browser/after_startup_task_utils.h"
 #include "chrome/browser/autocomplete/aim_eligibility_service_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/new_tab_page/new_tab_page_util.h"
@@ -30,6 +31,7 @@
 #include "chrome/browser/ui/webui/cr_components/most_visited/most_visited_handler.h"
 #include "chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.h"
 #include "chrome/browser/ui/webui/favicon_source.h"
+#include "chrome/browser/ui/webui/new_tab_page/action_chips/action_chips_eligibility.h"
 #include "chrome/browser/ui/webui/new_tab_page/composebox/variations/composebox_fieldtrial.h"
 #include "chrome/browser/ui/webui/new_tab_page/untrusted_source.h"
 #include "chrome/browser/ui/webui/sanitized_image/sanitized_image_source.h"
@@ -71,7 +73,6 @@
 
 #if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/ui/views/side_panel/customize_chrome/customize_chrome_utils.h"
-#include "chrome/browser/ui/webui/new_tab_page/ntp_promo/ntp_promo_handler.h"
 #endif  // !BUILDFLAG(IS_ANDROID)
 
 namespace ntp {
@@ -102,28 +103,16 @@ bool UseGoogleLogo26() {
 
 // Returns whether the left-hand side (LHS) threads rail is shown on the NTP.
 // The rail embeds Google Search AI Mode content, so it is only available on
-// Google Chrome branded builds. In hybrid mode, the local rail renders items
-// from `LhsRailConfig`, so a non-null config is required.
+// Google Chrome branded builds. The folded rail renders items from
+// `LhsRailConfig`, so a non-null config is required.
 bool IsThreadsRailEnabled(bool aim_eligible, bool has_lhs_rail_config) {
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
-  if (!aim_eligible ||
-      !base::FeatureList::IsEnabled(ntp_features::kNtpThreadsRail)) {
-    return false;
-  }
-  return !ntp_features::kNtpThreadsRailHybridParam.Get() || has_lhs_rail_config;
+  return aim_eligible &&
+         base::FeatureList::IsEnabled(ntp_features::kNtpThreadsRail) &&
+         has_lhs_rail_config;
 #else
   return false;
 #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
-}
-
-std::string_view GetNtpPromoType(Profile* profile,
-                                 content::WebContents* web_contents) {
-// TODO(b/502297163): Implement for Android.
-#if BUILDFLAG(IS_ANDROID)
-  return "disabled";
-#else
-  return NtpPromoHandler::GetNtpPromoType(profile, web_contents);
-#endif  // BUILDFLAG(IS_ANDROID)
 }
 
 }  // namespace
@@ -158,35 +147,7 @@ void AddThirdPartyCookieGrants(Profile* profile) {
 }
 
 bool AreActionChipsEnabled(Profile* profile) {
-  const auto* aim_eligibility_service =
-      AimEligibilityServiceFactory::GetForProfile(profile);
-  int num_tools_eligible = 0;
-  if (aim_eligibility_service) {
-    if (aim_eligibility_service->IsDeepSearchEligible()) {
-      num_tools_eligible++;
-    }
-    if (aim_eligibility_service->IsCreateImagesEligible()) {
-      num_tools_eligible++;
-      if (base::FeatureList::IsEnabled(ntp_features::kNtpStarterChip)) {
-        num_tools_eligible++;
-      }
-    }
-    if (base::FeatureList::IsEnabled(ntp_features::kNtpNextCanvasChip) &&
-        aim_eligibility_service->IsCanvasEligible()) {
-      num_tools_eligible++;
-    }
-  }
-  bool ntp_next_features_enabled =
-      ntp_realbox::IsNtpRealboxNextEnabled(profile) &&
-      base::FeatureList::IsEnabled(ntp_features::kNtpNextFeatures);
-  bool action_chips_eligible =
-      ntp_next_features_enabled &&
-      ((base::FeatureList::IsEnabled(ntp_features::kNtpScaledActionChips) ||
-        base::FeatureList::IsEnabled(
-            ntp_features::kNtpScaledActionChipsSmall)) ||
-       (aim_eligibility_service && aim_eligibility_service->IsAimEligible() &&
-        num_tools_eligible >= 2));
-  return action_chips_eligible &&
+  return action_chips::AreActionChipsEligible(profile) &&
          (!ntp_features::kNtpNextDisablementParam.Get() ||
           profile->GetPrefs()->GetBoolean(prefs::kNtpToolChipsVisible));
 }
@@ -223,10 +184,8 @@ base::DictValue BuildLoadTimeData(Profile* profile,
   dict.Set("threadsUrl", threads_url.spec());
 
   GURL expanded_lhs_url = google_base_url.Resolve(kLhsRelativeUrl);
-  if (ntp_features::kNtpThreadsRailHybridParam.Get()) {
-    expanded_lhs_url = net::AppendQueryParameter(expanded_lhs_url, "atvm",
-                                                 kAIMThreadsVisibilityMode);
-  }
+  expanded_lhs_url = net::AppendQueryParameter(expanded_lhs_url, "atvm",
+                                               kAIMThreadsVisibilityMode);
   expanded_lhs_url = net::AppendQueryParameter(expanded_lhs_url, "csui",
                                                kAIMConversationalSearchUI);
   expanded_lhs_url = net::AppendQueryParameter(
@@ -571,15 +530,22 @@ base::DictValue BuildLoadTimeData(Profile* profile,
        IDS_NTP_MODULES_TAB_GROUPS_ZERO_STATE_TITLE},
       {"modulesTabGroupsZeroStateText",
        IDS_NTP_MODULES_TAB_GROUPS_ZERO_STATE_TEXT},
+      {"modulesLaunchpadTitle", IDS_NTP_MODULES_LAUNCHPAD_TITLE},
+      {"modulesLaunchpadZeroStateGreeting",
+       IDS_NTP_MODULES_LAUNCHPAD_ZERO_STATE_GREETING},
 
       {"mobilePromoDescription", IDS_NTP_MOBILE_PROMO_DESCRIPTION},
       {"mobilePromoHeader", IDS_NTP_MOBILE_PROMO_HEADER},
       {"mobilePromoQrCode", IDS_NTP_MOBILE_PROMO_QR_CODE_LABEL},
 
       // Threads rail.
+      {"aimThreadsCloseSidebarLabel", IDS_NTP_THREADS_CLOSE_SIDEBAR_LABEL},
       {"aimThreadsGoogleSearchLabel", IDS_NTP_THREADS_GOOGLE_SEARCH_LABEL},
       {"aimThreadsHistoryLabel", IDS_NTP_THREADS_HISTORY_LABEL},
       {"aimThreadsNewSearchLabel", IDS_NTP_THREADS_NEW_SEARCH_LABEL},
+      {"aimThreadsOfflineDescription", IDS_NTP_THREADS_OFFLINE_DESCRIPTION},
+      {"aimThreadsOfflineTitle", IDS_NTP_THREADS_OFFLINE_TITLE},
+      {"aimThreadsRetryLabel", IDS_NTP_THREADS_RETRY_LABEL},
 
       // Webstore toast.
       {"webstoreThemesToastMessage", IDS_NTP_WEBSTORE_TOAST_MESSAGE},
@@ -666,8 +632,6 @@ base::DictValue BuildLoadTimeData(Profile* profile,
   dict.Set("composeboxShowContextMenu", ntp_composebox::kShowContextMenu.Get());
   dict.Set("composeboxShowContextMenuTabPreviews",
            ntp_composebox::kShowContextMenuTabPreviews.Get());
-  dict.Set("composeboxContextMenuEnableMultiTabSelection",
-           ntp_composebox::kContextMenuEnableMultiTabSelection.Get());
   dict.Set("composeboxSkillsEnabled",
            base::FeatureList::IsEnabled(omnibox::kComposeboxSkillsNtp));
   dict.Set(
@@ -699,8 +663,6 @@ base::DictValue BuildLoadTimeData(Profile* profile,
   const bool enable_threads_rail =
       IsThreadsRailEnabled(aim_eligible, lhs_rail_config != nullptr);
   dict.Set("enableThreadsRail", enable_threads_rail);
-  dict.Set("enableThreadsRailHybrid",
-           ntp_features::kNtpThreadsRailHybridParam.Get());
   dict.Set("threadsRailPreloadDebounceMs",
            ntp_features::kNtpThreadsRailPreloadDebounceMsParam.Get());
   if (enable_threads_rail && lhs_rail_config) {
@@ -751,16 +713,23 @@ base::DictValue BuildLoadTimeData(Profile* profile,
           ntp_features::kNtpScaledActionChipsUncappedWidth));
 
   // User education browser promos.
+  bool browser_promos_enabled = false;
   int browser_promo_limit = 0;
   int browser_completed_promo_limit = 0;
   switch (user_education::features::GetNtpBrowserPromoType()) {
     case user_education::features::NtpBrowserPromoType::kSimple:
+      browser_promos_enabled = true;
       // Hard code the limit to 1 for now, as we removed the param accessor.
       browser_promo_limit = 1;
       break;
     case user_education::features::NtpBrowserPromoType::kNone:
       break;
   }
+#if BUILDFLAG(IS_ANDROID)
+  // TODO(b/502297163): Implement for Android.
+  browser_promos_enabled = false;
+#endif  // BUILDFLAG(IS_ANDROID)
+  dict.Set("browserPromosEnabled", browser_promos_enabled);
   dict.Set("browserPromoLimit", browser_promo_limit);
   dict.Set("browserPromoCompletedLimit", browser_completed_promo_limit);
 
@@ -819,13 +788,16 @@ base::DictValue BuildLoadTimeData(Profile* profile,
 
 base::DictValue BuildNavigationLoadTimeData(
     Profile* profile,
-    content::WebContents* web_contents,
     const std::vector<ModuleIdDetail>& module_id_details) {
   base::DictValue update;
   update.Set("modulesEnabled",
              HasModulesEnabled(module_id_details,
                                IdentityManagerFactory::GetForProfile(profile)));
-  update.Set("browserPromoType", GetNtpPromoType(profile, web_contents));
+
+  // Used to split NTP request timing metrics by startup and non-startup loads.
+  update.Set("ntpLoadDuringStartup",
+             !AfterStartupTaskUtils::IsBrowserStartupComplete());
+
   return update;
 }
 

@@ -23,6 +23,7 @@
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "mojo/public/cpp/bindings/message.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
 #include "third_party/blink/public/common/messaging/message_port_descriptor.h"
@@ -138,6 +139,12 @@ class JsToBrowserMessaging::ReplyProxyImpl : public WebMessageReplyProxy {
       return;
     }
     EnsureBrowserToJsMessaging();
+    if (wants_result) {
+      callback = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+          std::move(callback),
+          base::unexpected(
+              js_injection::mojom::JavaScriptExecutionError::kFrameDestroyed));
+    }
     java_to_js_messaging_->OnExecuteJavaScript(java_script, wants_result,
                                                std::move(callback));
   }
@@ -269,16 +276,18 @@ void JsToBrowserMessaging::PostMessage(
   if (!origin_matcher_.Matches(source_origin))
     return;
 
-  // SetBrowserToJsMessaging must be called before this.
-  DCHECK(reply_proxy_);
-  reply_proxy_->EnsureBrowserToJsMessaging();
-
   if (!connection_factory_) {
     // The listener was removed, but this frame outlived the removal, e.g. a
     // navigation that was in flight at the time. Dropping the message is safe:
     // the app removed the listener and does not expect further messages.
     return;
   }
+
+  if (!reply_proxy_) {
+    // Create the reply_proxy_ before using it.
+    SetBrowserToJsMessaging({});
+  }
+  reply_proxy_->EnsureBrowserToJsMessaging();
 
   if (!host_) {
     const std::string top_level_origin_string =

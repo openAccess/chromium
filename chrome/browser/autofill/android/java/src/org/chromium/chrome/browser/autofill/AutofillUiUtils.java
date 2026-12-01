@@ -1036,4 +1036,50 @@ public class AutofillUiUtils {
                 ? R.drawable.googlepay_with_gradient
                 : R.drawable.google_pay;
     }
+
+    /**
+     * Returns the Google Wallet icon drawable resource ID. This helper tries to be the single place
+     * where all Google Wallet icons are retrieved from on the Java side, but certain icons passed
+     * from the C++ side aren't handled by it.
+     *
+     * @return The drawable resource ID for the Google Wallet icon.
+     */
+    public static @DrawableRes int getGoogleWalletIconDrawableId() {
+        return ChromeFeatureList.isEnabled(AutofillFeatures.AUTOFILL_ENABLE_GRADIENT_GOOGLE_LOGOS)
+                ? R.drawable.googlewallet_icon_with_gradient
+                : R.drawable.google_wallet_24dp;
+    }
+
+    /**
+     * Applies clickable link spans to an Android-formatted Wallet source notice string containing a
+     * {@code <link>...</link>} tag and an optional {@code <privacy_link>...</privacy_link>} tag.
+     *
+     * @param context Context used to style the clickable spans.
+     * @param sourceNotice Formatted notice string from C++ {@code GetAndroidWalletSourceNotice}.
+     * @param onWalletLinkClicked Action run when the {@code <link>} span is clicked.
+     * @param onPrivacyPolicyLinkClicked Action run when the {@code <privacy_link>} span is clicked.
+     * @return Spannable notice text with clickable link spans applied.
+     */
+    public static SpannableString applyWalletSourceNoticeSpans(
+            Context context,
+            String sourceNotice,
+            Runnable onWalletLinkClicked,
+            Runnable onPrivacyPolicyLinkClicked) {
+        SpanApplier.SpanInfo walletLinkSpan =
+                new SpanApplier.SpanInfo(
+                        "<link>",
+                        "</link>",
+                        new ChromeClickableSpan(context, _ -> onWalletLinkClicked.run()));
+        if (sourceNotice.contains("<privacy_link>")) {
+            return SpanApplier.applySpans(
+                    sourceNotice,
+                    walletLinkSpan,
+                    new SpanApplier.SpanInfo(
+                            "<privacy_link>",
+                            "</privacy_link>",
+                            new ChromeClickableSpan(
+                                    context, _ -> onPrivacyPolicyLinkClicked.run())));
+        }
+        return SpanApplier.applySpans(sourceNotice, walletLinkSpan);
+    }
 }

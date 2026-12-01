@@ -18,30 +18,30 @@ load("//project.star", "settings")
 
 luci.bucket(
     name = "build",
-    acls = [
-        acl.entry(
-            roles = acl.BUILDBUCKET_READER,
+    bindings = [
+        luci.binding(
+            roles = "role/buildbucket.reader",
             groups = "all",
         ),
-        acl.entry(
-            roles = acl.BUILDBUCKET_TRIGGERER,
+        luci.binding(
+            roles = "role/buildbucket.triggerer",
             groups = [
                 "project-chromium-ci-schedulers",
             ],
         ),
-        acl.entry(
-            roles = acl.BUILDBUCKET_OWNER,
+        luci.binding(
+            roles = "role/buildbucket.owner",
             groups = [
                 "project-chromium-admins",
                 "mdb/chrome-ops-browser-build-team",
             ],
         ),
-        acl.entry(
-            roles = acl.SCHEDULER_TRIGGERER,
+        luci.binding(
+            roles = "role/scheduler.triggerer",
             groups = "project-chromium-scheduler-triggerers",
         ),
-        acl.entry(
-            roles = acl.SCHEDULER_OWNER,
+        luci.binding(
+            roles = "role/scheduler.operator",
             groups = [
                 "mdb/chrome-troopers",
             ],
@@ -82,6 +82,17 @@ luci.gitiles_poller(
     refs = [settings.ref],
 )
 
+_DEFAULT_SISO_EXPERIMENTS = [
+    "no-fallback",
+    # TODO(575621006): Remove once auto-restat-content is enabled by default in Siso.
+    "auto-restat-content",
+]
+
+_WIN_SISO_EXPERIMENTS = _DEFAULT_SISO_EXPERIMENTS + [
+    # Capture a Windows minidump if Siso hangs during teardown (crbug.com/360961799).
+    "exit-observer",
+]
+
 ci.defaults.set(
     bucket = "build",
     triggered_by = ["chrome-build-gitiles-trigger"],
@@ -97,7 +108,7 @@ ci.defaults.set(
     resultdb_enable = False,
     service_account = "chromium-build-perf-ci-builder@chops-service-accounts.iam.gserviceaccount.com",
     siso_configs = [],
-    siso_experiments = ["no-fallback"],
+    siso_experiments = _DEFAULT_SISO_EXPERIMENTS,
 )
 
 consoles.console_view(
@@ -238,6 +249,7 @@ cq_build_perf_builder(
         category = "build perf|windows",
         short_name = "siso",
     ),
+    siso_experiments = _WIN_SISO_EXPERIMENTS,
     # Enabling local profiler hangs windows builders (http://b/476821630). So set cloud explicitly here.
     siso_profile_mode = "cloud",
 )
@@ -335,6 +347,7 @@ cq_build_perf_builder(
     # runStrategy honors strict_remote on clang-cl/cxx_module
     # (https://crbug.com/477762548).
     siso_configs = ["builder"],
+    siso_experiments = _WIN_SISO_EXPERIMENTS,
     # Enabling local profiler hangs windows builders (http://b/476821630). So set cloud explicitly here.
     siso_profile_mode = "cloud",
 )
@@ -370,7 +383,12 @@ ci_build_perf_builder(
     ),
     siso_configs = ["builder"],
     # TODO(333491525): enable no-fallback once OOM fallback mitigated.
-    siso_experiments = [],
+    # TODO(575621006): Remove once auto-restat-content is enabled by default in Siso.
+    # Capture a Windows minidump if Siso hangs during teardown (crbug.com/360961799).
+    siso_experiments = [
+        "auto-restat-content",
+        "exit-observer",
+    ],
     siso_limits = "fastlocal=0",
     # Enabling local profiler hangs windows builders (http://b/476821630). So set cloud explicitly here.
     siso_profile_mode = "cloud",
@@ -605,6 +623,7 @@ This builder measures build performance for Windows developer builds, by simulat
         category = "build perf|windows",
         short_name = "dev",
     ),
+    siso_experiments = _WIN_SISO_EXPERIMENTS,
     # Enabling local profiler hangs windows builders (http://b/476821630). So set cloud explicitly here.
     siso_profile_mode = "cloud",
     # Setting -1 makes siso use the default remote concurrency.
@@ -825,6 +844,7 @@ cq_rbe_test_builder(
         category = "rbe test|cq",
         short_name = "win",
     ),
+    siso_experiments = _WIN_SISO_EXPERIMENTS,
     # Downloading with "minimum" strategy doesn't work
     # well for the win builder because some steps are missing inputs.
     # e.g. mini_installer.exe
@@ -896,4 +916,5 @@ ci_rbe_test_builder(
         category = "rbe test|ci",
         short_name = "win",
     ),
+    siso_experiments = _WIN_SISO_EXPERIMENTS,
 )

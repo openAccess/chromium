@@ -54,7 +54,6 @@ import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.blink.mojom.RpContext;
 import org.chromium.blink.mojom.RpMode;
-import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.customtabs.CustomTabActivity;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
@@ -186,17 +185,16 @@ public class AccountSelectionIntegrationTest extends AccountSelectionIntegration
 
         View contentView = mBottomSheetController.getCurrentSheetContent().getContentView();
         assertNotNull(contentView);
+        // Do not let test inputs, including the link click, be ignored.
+        runOnUiThreadBlocking(() -> mAccountSelection.getMediator().setComponentShowTime(-1000));
         if (mRpMode == RpMode.ACTIVE) {
             // Active mode only shows the disclosure text on the request permission dialog, which
             // the continue button opens.
             runOnUiThreadBlocking(
-                    () -> {
-                        // Do not let test inputs be ignored.
-                        mAccountSelection.getMediator().setComponentShowTime(-1000);
-                        contentView
-                                .findViewById(R.id.account_selection_continue_btn)
-                                .performClick();
-                    });
+                    () ->
+                            contentView
+                                    .findViewById(R.id.account_selection_continue_btn)
+                                    .performClick());
         }
         TextView consent = contentView.findViewById(R.id.user_data_sharing_consent);
         if (consent == null) {
@@ -376,10 +374,10 @@ public class AccountSelectionIntegrationTest extends AccountSelectionIntegration
                 () -> {
                     Criteria.checkThat(activity.getActivityTab(), Matchers.notNullValue());
                     Criteria.checkThat(activity.getActivityTab().getUrl(), is(TEST_URL));
-                    Criteria.checkThat(activity.getIntent(), Matchers.notNullValue());
+                    Criteria.checkThat(activity.getIntentDataProvider(), Matchers.notNullValue());
                     Criteria.checkThat(
-                            activity.getIntent().getIntExtra(IntentHandler.EXTRA_FEDCM_ID, -1),
-                            Matchers.not(-1));
+                            activity.getIntentDataProvider().getFedCmId(),
+                            Matchers.allOf(Matchers.notNullValue(), Matchers.not(-1)));
                 });
 
         ApplicationTestUtils.waitForActivityWithClass(

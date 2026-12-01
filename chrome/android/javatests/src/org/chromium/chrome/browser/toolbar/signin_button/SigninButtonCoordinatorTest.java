@@ -39,7 +39,6 @@ import org.chromium.base.DeviceInfo;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CriteriaHelper;
-import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.RequiresRestart;
@@ -77,7 +76,6 @@ import org.chromium.ui.util.ValueUtils;
 /** Integration tests for {@link SigninButtonCoordinator}. */
 @RunWith(ChromeJUnit4ClassRunner.class)
 @Batch(Batch.PER_CLASS)
-@EnableFeatures(SigninFeatures.SIGNIN_LEVEL_UP_BUTTON)
 public class SigninButtonCoordinatorTest {
 
     // Mock sign-in environment needs to be destroyed after ChromeTabbedActivity in case there are
@@ -313,16 +311,16 @@ public class SigninButtonCoordinatorTest {
         startActivityOnNtp();
 
         // Initially visible on NTP.
-        mPage.toolbar.signinButtonElement.checkPresent();
+        mPage.getToolbar().signinButtonElement.checkPresent();
 
         // Should be hidden on navigation away from NTP.
         WebPageStation aboutBlank = mPage.loadAboutBlank();
 
-        aboutBlank.toolbar.signinButtonElement.checkAbsent();
+        aboutBlank.getToolbar().signinButtonElement.checkAbsent();
 
         // Should be visible again when navigating back to NTP.
         RegularNewTabPageStation ntp = aboutBlank.loadNtp();
-        ntp.toolbar.signinButtonElement.checkPresent();
+        ntp.getToolbar().signinButtonElement.checkPresent();
     }
 
     @Test
@@ -332,17 +330,18 @@ public class SigninButtonCoordinatorTest {
         startActivityOnNtp();
 
         // Initially visible on NTP.
-        mPage.toolbar.signinButtonElement.checkPresent();
+        mPage.getToolbar().signinButtonElement.checkPresent();
 
         // Should still be visible on navigation away from NTP.
         WebPageStation aboutBlank = mPage.loadAboutBlank();
 
-        aboutBlank.toolbar.signinButtonElement.checkPresent();
+        aboutBlank.getToolbar().signinButtonElement.checkPresent();
     }
 
     @Test
     @MediumTest
     @Restriction(DeviceFormFactor.PHONE)
+    @RequiresRestart("Earlier tests in the batch inflate the signin button")
     public void testSigninButton_InflatesAndShowsWhenNavigatingToNtp() {
         // Start on a non-NTP page so button should not be inflated.
         WebPageStation blankPage = mActivityTestRule.startOnBlankPage();
@@ -351,7 +350,7 @@ public class SigninButtonCoordinatorTest {
         // Navigate to the NTP. This triggers updateButtonVisibility -> inflation.
         RegularNewTabPageStation ntp = blankPage.loadNtp();
 
-        ntp.toolbar.signinButtonElement.checkPresent();
+        ntp.getToolbar().signinButtonElement.checkPresent();
     }
 
     @Test
@@ -360,13 +359,13 @@ public class SigninButtonCoordinatorTest {
         startActivityOnNtp();
 
         // Initially visible on NTP.
-        mPage.toolbar.signinButtonElement.checkPresent();
+        mPage.getToolbar().signinButtonElement.checkPresent();
 
         IncognitoNewTabPageStation incognitoNtp = mPage.openNewIncognitoTabOrWindowFast();
 
         // Signin button should not be visible on incognito NTP. It may not be inflated yet in the
         // new incognito tab, which also counts as absent.
-        incognitoNtp.toolbar.signinButtonElement.checkAbsent();
+        incognitoNtp.getToolbar().signinButtonElement.checkAbsent();
     }
 
     @Test
@@ -377,7 +376,7 @@ public class SigninButtonCoordinatorTest {
     public void testClickSigninButton_SignedOut() {
         startActivityOnNtp();
 
-        mPage.toolbar.signinButtonElement.checkPresent();
+        mPage.getToolbar().signinButtonElement.checkPresent();
 
         // Clicking the sign-in button should lead to the sign-in bottom sheet.
         onView(withId(R.id.signin_button)).perform(click());
@@ -396,7 +395,7 @@ public class SigninButtonCoordinatorTest {
         startActivityOnNtp();
 
         setSigninAllowed(false);
-        mPage.toolbar.signinButtonElement.checkPresent();
+        mPage.getToolbar().signinButtonElement.checkPresent();
 
         // Clicking the avatar should lead to the settings screen when signin is disabled.
         Activity settingsHost =
@@ -438,14 +437,14 @@ public class SigninButtonCoordinatorTest {
         startActivityOnNtp();
 
         // Initially visible on NTP.
-        mPage.toolbar.signinButtonElement.checkPresent();
+        mPage.getToolbar().signinButtonElement.checkPresent();
 
         // Focus the URL bar.
         OmniboxTestUtils omniboxTestUtils = new OmniboxTestUtils(mActivityTestRule.getActivity());
         omniboxTestUtils.requestFocus();
 
         // Signin button should still be visible on tablet.
-        mPage.toolbar.signinButtonElement.checkPresent();
+        mPage.getToolbar().signinButtonElement.checkPresent();
 
         if (SigninButtonMediator.isAccountMenuEnabled()) {
             // Clicking the sign-in button opens the account menu.
@@ -472,20 +471,20 @@ public class SigninButtonCoordinatorTest {
         startActivityOnNtp();
 
         // Initially visible on NTP.
-        mPage.toolbar.signinButtonElement.checkPresent();
+        mPage.getToolbar().signinButtonElement.checkPresent();
 
         // Focus the URL bar.
         OmniboxTestUtils omniboxTestUtils = new OmniboxTestUtils(mActivityTestRule.getActivity());
         omniboxTestUtils.requestFocus();
 
         // Signin button should be hidden when URL bar is focused.
-        mPage.toolbar.signinButtonElement.checkAbsent();
+        mPage.getToolbar().signinButtonElement.checkAbsent();
 
         // Clear focus from the URL bar.
         omniboxTestUtils.clearFocus();
 
         // Signin button should be visible again.
-        mPage.toolbar.signinButtonElement.checkPresent();
+        mPage.getToolbar().signinButtonElement.checkPresent();
     }
 
     @Test
@@ -595,7 +594,7 @@ public class SigninButtonCoordinatorTest {
         startActivityOnNtp();
 
         AppHeaderUtils.setAppInDesktopWindowForTesting(true);
-        mPage.toolbar.signinButtonElement.checkPresent();
+        mPage.getToolbar().signinButtonElement.checkPresent();
 
         ListMenuButton avatarButton =
                 mActivityTestRule.getActivity().findViewById(R.id.avatar_button);
@@ -615,7 +614,6 @@ public class SigninButtonCoordinatorTest {
         SigninFeatures.SIGNIN_BUTTON_PROFILE_MENU,
         SigninFeatures.SIGNIN_BUTTON_PROFILE_MENU_REFINEMENTS
     })
-    @DisabledTest(message = "https://crbug.com/584456702")
     public void testClickSigninButton_managedAccount_opensManagementPage() {
         DeviceInfo.setIsDesktopForTesting(true);
         startActivityOnNtp();

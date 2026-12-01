@@ -2098,6 +2098,10 @@ String BuildProtocolDeviceBoundSessionFetchResult(
         kFederatedRegistrationRedirected:
       return protocol::Network::DeviceBoundSessionFetchResultEnum::
           FederatedRegistrationRedirected;
+    case net::device_bound_sessions::SessionError::ErrorType::
+        kCrossSiteRefreshSessionConfig:
+      return protocol::Network::DeviceBoundSessionFetchResultEnum::
+          CrossSiteRefreshSessionConfig;
   }
 }
 // LINT.ThenChange(//third_party/blink/public/devtools_protocol/domains/Network.pdl:DeviceBoundSessionFetchResult)
@@ -2724,6 +2728,16 @@ Response NetworkHandler::EmulateNetworkConditions(
     std::optional<double> packet_loss,
     std::optional<int> packet_queue_length,
     std::optional<bool> packet_reordering) {
+  // The renderer doesn't support this command for dedicated workers, as it
+  // overrides the network state of the whole process. Reject it before it
+  // applies the conditions to the requests of the worker, so that it has no
+  // effect when it fails. Network.emulateNetworkConditionsByRule is the
+  // command that dedicated workers support.
+  if (scoped_refptr<DevToolsAgentHostImpl> host =
+          DevToolsAgentHostImpl::GetForId(host_id_);
+      host && host->GetType() == DevToolsAgentHost::kTypeDedicatedWorker) {
+    return Response::ServerError("Not supported");
+  }
   std::vector<network::mojom::MatchedNetworkConditionsPtr> network_conditions;
   bool throttling_enabled = offline || latency > 0 || download_throughput > 0 ||
                             upload_throughput > 0;
@@ -3814,12 +3828,14 @@ void NetworkHandler::BodyDataReceived(const String& request_id,
   received_body_data_[request_id] = {body, is_base64_encoded};
 }
 
-void NetworkHandler::FedCmRequestWillBeSent(
+void NetworkHandler::WebIdRequestWillBeSent(
     const std::string& request_id,
     const std::string& loader_id,
     const network::ResourceRequest& request,
     const std::optional<std::string>& request_body,
     const GURL& initiator_url,
+    const char* initiator_type,
+    const char* resource_type,
     const std::optional<base::UnguessableToken>& frame_token,
     base::TimeTicks timestamp) {
   std::vector<base::expected<std::vector<uint8_t>, std::string>>
@@ -3831,11 +3847,11 @@ void NetworkHandler::FedCmRequestWillBeSent(
   std::optional<std::string> frame_token_str =
       frame_token.has_value() ? std::make_optional(frame_token->ToString())
                               : std::nullopt;
-  RequestWillBeSent(
-      request_id, loader_id, request, initiator_url,
-      Network::Initiator::TypeEnum::FedCM, Network::ResourceTypeEnum::FedCM,
-      std::move(frame_token_str), timestamp, /*redirect_info=*/std::nullopt,
-      /*initiator_devtools_request_id=*/"", std::move(request_body_bytes));
+  RequestWillBeSent(request_id, loader_id, request, initiator_url,
+                    initiator_type, resource_type, std::move(frame_token_str),
+                    timestamp, /*redirect_info=*/std::nullopt,
+                    /*initiator_devtools_request_id=*/"",
+                    std::move(request_body_bytes));
 }
 
 void NetworkHandler::ProcessDurableMessageOrGetLocalData(
@@ -4022,6 +4038,52 @@ void NetworkHandler::SetNetworkConditions(
   background_sync_restorer_.reset(
       offline ? new BackgroundSyncRestorer(host_id_, storage_partition_)
               : nullptr);
+}
+
+base::OnceClosure NetworkHandler::TakeNetworkConditionsCleanup() {
+  std::vector<base::OnceClosure> cleanups;
+  if (network_conditions_configured_ && storage_partition_ &&
+      !devtools_token_.is_empty()) {
+    network_conditions_configured_ = false;
+    cleanups.push_back(base::BindOnce(
+        [](base::WeakPtr<StoragePartitionImpl> storage_partition,
+           const base::UnguessableToken& token,
+           const base::UnguessableToken& client_id) {
+          if (storage_partition) {
+            storage_partition->GetNetworkContext()->SetNetworkConditions(
+                token, client_id, {});
+          }
+        },
+        storage_partition_, devtools_token_, throttling_client_id_));
+  }
+  if (socket_layer_storage_partition_) {
+    cleanups.push_back(base::BindOnce(
+        [](base::WeakPtr<StoragePartitionImpl> storage_partition,
+           const base::UnguessableToken& token,
+           const base::UnguessableToken& client_id) {
+          if (storage_partition) {
+            storage_partition->GetNetworkContext()
+                ->ClearSocketLayerNetworkConditions(token, client_id);
+          }
+        },
+        socket_layer_storage_partition_, socket_layer_throttling_token_,
+        throttling_client_id_));
+    // ClearSocketLayerNetworkConditions() then has nothing to clear.
+    socket_layer_storage_partition_ = nullptr;
+    socket_layer_throttling_token_ = base::UnguessableToken();
+    socket_layer_conditions_.reset();
+    network_conditions_order_.reset();
+  }
+  if (cleanups.empty()) {
+    return base::OnceClosure();
+  }
+  return base::BindOnce(
+      [](std::vector<base::OnceClosure> cleanups) {
+        for (base::OnceClosure& cleanup : cleanups) {
+          std::move(cleanup).Run();
+        }
+      },
+      std::move(cleanups));
 }
 
 // The sockets of the session's requests apply the conditions of its first rule

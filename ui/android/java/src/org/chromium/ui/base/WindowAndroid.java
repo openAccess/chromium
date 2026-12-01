@@ -171,8 +171,7 @@ public class WindowAndroid
     private final @Nullable LifetimeAssert mLifetimeAssert;
     private @Nullable IntentRequestTrackerImpl mIntentRequestTracker;
 
-    private KeyboardVisibilityDelegate mKeyboardVisibilityDelegate =
-            KeyboardVisibilityDelegate.getInstance();
+    private @Nullable KeyboardVisibilityDelegate mKeyboardVisibilityDelegate;
 
     private @Nullable InsetObserver mInsetObserver;
 
@@ -1203,6 +1202,9 @@ public class WindowAndroid
     @CalledByNative
     @Override
     public void destroy() {
+        if (mInsetObserver != null && mWindowInsetObserver != null) {
+            mInsetObserver.removeObserver(mWindowInsetObserver);
+        }
         long now = SystemClock.uptimeMillis();
         // This is safe to call even if the window was not occluded before destruction.
         updateMetricsOnUnoccluded();
@@ -1249,7 +1251,8 @@ public class WindowAndroid
         mUnownedUserDataHost.destroy();
         mApplicationBottomInsetSupplier.destroy();
 
-        if (KeyboardVisibilityDelegate.getInstance() == mKeyboardVisibilityDelegate) {
+        if (mKeyboardVisibilityDelegate != null
+                && KeyboardVisibilityDelegate.getInstance() == mKeyboardVisibilityDelegate) {
             KeyboardVisibilityDelegate.setInstance(new KeyboardVisibilityDelegate() {});
         }
 
@@ -1351,7 +1354,9 @@ public class WindowAndroid
      * @return a {@link KeyboardVisibilityDelegate} specific for this window.
      */
     public KeyboardVisibilityDelegate getKeyboardDelegate() {
-        return mKeyboardVisibilityDelegate;
+        return mKeyboardVisibilityDelegate != null
+                ? mKeyboardVisibilityDelegate
+                : KeyboardVisibilityDelegate.getInstance();
     }
 
     /**
@@ -1441,18 +1446,6 @@ public class WindowAndroid
     @CalledByNative
     private @Nullable Object getContextForNative() {
         return mContextRef.get();
-    }
-
-    /**
-     * Returns the System.identityHashCode of the Context. This is used by native code as a unique
-     * identifier for the Context, particularly for caching mechanisms like ColorProvider.
-     *
-     * @return The identity hash code of the Context, or 0 if the Context is null.
-     */
-    @CalledByNative
-    private long getContextHashId() {
-        Context context = mContextRef.get();
-        return context != null ? System.identityHashCode(context) : 0;
     }
 
     /** Return the decor view, or null. */

@@ -8,6 +8,7 @@ import 'chrome://resources/cr_elements/cr_checkbox/cr_checkbox.js';
 
 import type {CrCheckboxElement} from 'chrome://resources/cr_elements/cr_checkbox/cr_checkbox.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
 import {getCss} from './share_password_recipient.css.js';
 import {getHtml} from './share_password_recipient.html.js';
@@ -42,7 +43,6 @@ export class SharePasswordRecipientElement extends CrLitElement {
       selected: {
         type: Boolean,
         reflect: true,
-        notify: true,
       },
     };
   }
@@ -57,7 +57,8 @@ export class SharePasswordRecipientElement extends CrLitElement {
     isEligible: false,
   };
 
-  override firstUpdated() {
+  override firstUpdated(changedProperties: PropertyValues<this>) {
+    super.firstUpdated(changedProperties);
     this.addEventListener('click', this.onClick_.bind(this));
     this.addEventListener('mouseover', this.onMouseOver_.bind(this));
     this.addEventListener('mouseout', this.onMouseOut_.bind(this));

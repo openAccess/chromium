@@ -47,7 +47,10 @@
     ],
     "enable_cloud_monitoring": true,
     "enable_cloud_trace": true,
-    "experiments": [],
+    "experiments": [
+      "auto-restat-content",
+      "exit-observer"
+    ],
     "limits": "fastlocal=0",
     "profile_mode": "cloud",
     "project": "rbe-chromium-trusted",

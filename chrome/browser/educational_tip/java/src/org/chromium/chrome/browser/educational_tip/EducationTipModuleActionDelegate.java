@@ -48,6 +48,9 @@ public interface EducationTipModuleActionDelegate {
     /** Opens the NTP theme customization bottom sheet. */
     void openNtpThemeCustomizationBottomSheet();
 
+    /** Opts the user in to Tips notifications and confirms it with a snackbar. */
+    void optInToTipsNotifications();
+
     /**
      * Opens the the history sync opt in page.
      *
@@ -81,4 +84,10 @@ public interface EducationTipModuleActionDelegate {
      * tablets, while checks whether edge-to-edge is enabled on phones.
      */
     boolean supportCustomizedNtpTheme();
+
+    /** Returns whether the Fusebox guided tour is currently eligible on this device and profile. */
+    boolean isFuseboxGuidedTourEligible();
+
+    /** Starts the Fusebox guided tour in the Omnibox. */
+    void startFuseboxGuidedTour();
 }

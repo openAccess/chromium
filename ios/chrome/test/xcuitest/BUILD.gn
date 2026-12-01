@@ -32,6 +32,7 @@ source_set("device_check_xcuitests") {
   deps = [
     "//base/test:test_support",
     "//ios/chrome/browser/content_suggestions/public:ntp_home_constants",
+    "//ios/chrome/browser/ntp/ui_bundled:constants",
     "//ios/testing:system_alert_handler",
   ]
   frameworks = [ "UIKit.framework" ]
@@ -47,5 +48,6 @@ source_set("hooks") {
     "//components/signin/internal/identity_manager",
     "//ios/chrome/app:tests_hook",
     "//ios/chrome/browser/shared/public/snackbar:constants",
+    "//services/network/public/cpp",
   ]
 }

@@ -21,7 +21,6 @@
 #include "base/test/run_until.h"
 #include "base/test/values_test_util.h"
 #include "base/time/time.h"
-#include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/app/vector_icons/vector_icons.h"
@@ -64,7 +63,6 @@
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/bookmarks/bookmark_bar_view.h"
 #include "chrome/browser/ui/views/bookmarks/bookmark_bar_view_observer.h"
-#include "chrome/browser/ui/views/frame/base_tab_strip_region_view.h"
 #include "chrome/browser/ui/views/frame/browser_frame_view.h"
 #include "chrome/browser/ui/views/frame/contents_container_view.h"
 #include "chrome/browser/ui/views/frame/immersive_mode_tester.h"
@@ -79,15 +77,12 @@
 #include "chrome/browser/ui/views/infobars/infobar_container_view.h"
 #include "chrome/browser/ui/views/interaction/browser_elements_views.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
-#include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
 #include "chrome/browser/ui/views/side_panel/side_panel.h"
 #include "chrome/browser/ui/views/side_panel/side_panel_coordinator.h"
 #include "chrome/browser/ui/views/tab_modal_confirm_dialog_views.h"
-#include "chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.h"
 #include "chrome/browser/ui/views/tabs/common/tab_view.h"
 #include "chrome/browser/ui/views/tabs/tab.h"
 #include "chrome/browser/ui/views/tabs/tab/tab_accessibility.h"
-#include "chrome/browser/ui/views/tabs/tab/tab_close_button.h"
 #include "chrome/browser/ui/views/tabs/tab_strip.h"
 #include "chrome/browser/ui/views/toolbar/app_menu_control.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
@@ -107,11 +102,14 @@
 #include "components/enterprise/connectors/core/common.h"
 #include "components/enterprise/connectors/core/connectors_prefs.h"
 #include "components/enterprise/data_controls/core/browser/test_utils.h"
-#include "components/enterprise/isolated_mode/isolated_mode_features.h"
+#include "components/enterprise/isolated_mode/scoped_isolated_mode_override_for_testing.h"
+#include "components/javascript_dialogs/app_modal_dialog_controller.h"
+#include "components/javascript_dialogs/app_modal_dialog_view.h"
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
 #include "components/policy/core/common/policy_pref_names.h"
 #include "components/policy/core/common/policy_types.h"
 #include "components/prefs/pref_service.h"
+#include "components/prefs/scoped_user_pref_update.h"
 #include "components/safe_browsing/core/browser/realtime/fake_url_lookup_service.h"
 #include "components/search/ntp_features.h"
 #include "components/sessions/core/session_id.h"
@@ -143,13 +141,9 @@
 #include "ui/base/base_window.h"
 #include "ui/base/buildflags.h"
 #include "ui/base/clipboard/clipboard.h"
-#include "ui/base/clipboard/test/clipboard_test_util.h"
-#include "ui/base/clipboard/test/test_clipboard.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/interaction/element_tracker.h"
 #include "ui/base/l10n/l10n_util.h"
-#include "ui/base/metadata/metadata_header_macros.h"
-#include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/dialog_model.h"
 #include "ui/base/ozone_buildflags.h"
 #include "ui/base/page_transition_types.h"
@@ -157,13 +151,12 @@
 #include "ui/events/base_event_utils.h"
 #include "ui/events/event.h"
 #include "ui/gfx/geometry/point.h"
+#include "ui/gfx/scoped_animation_duration_scale_mode.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/bubble/bubble_dialog_model_host.h"
 #include "ui/views/controls/button/label_button.h"
 #include "ui/views/controls/button/md_text_button.h"
-#include "ui/views/controls/label.h"
-#include "ui/views/controls/textfield/textfield.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/test/views_test_utils.h"
@@ -192,10 +185,6 @@
 #include "chrome/browser/ui/ash/test_util.h"
 #include "chrome/browser/ui/chromeos/locked_state/locked_state_controller.h"
 #endif
-
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
-#include "chrome/test/base/scoped_channel_override.h"
-#endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(IS_WIN)
 
@@ -311,7 +300,7 @@ IN_PROC_BROWSER_TEST_F(BrowserViewPipTest, NewWindowInitializationIsolation) {
                                    browser()->GetProfile(),
                                    /*from_user_gesture=*/true);
   BrowserWindowInterface* new_normal_browser =
-      CreateBrowserWindow(std::move(params));
+      CreateBrowserWindowForTesting(std::move(params));
   new_normal_browser->GetWindow()->Show();
 
   BrowserView* new_normal_view =
@@ -501,7 +490,7 @@ class TestTabModalConfirmDialogDelegate : public TabModalConfirmDialogDelegate {
 // Additionally when one of the tabs is destroyed NotifyNavigationStateChanged()
 // is invoked on the other.
 IN_PROC_BROWSER_TEST_F(BrowserViewTest, CloseWithTabs) {
-  BrowserWindowInterface* browser2 = CreateBrowserWindow(
+  BrowserWindowInterface* browser2 = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(browser()->GetProfile(),
                                 /*from_user_gesture=*/true));
   chrome::AddTabAt(browser2, GURL(), -1, true);
@@ -515,7 +504,7 @@ IN_PROC_BROWSER_TEST_F(BrowserViewTest, CloseWithTabs) {
 // Same as CloseWithTabs, but activates the first tab, which is the first tab
 // BrowserView will destroy.
 IN_PROC_BROWSER_TEST_F(BrowserViewTest, CloseWithTabsStartWithActive) {
-  BrowserWindowInterface* browser2 = CreateBrowserWindow(
+  BrowserWindowInterface* browser2 = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(browser()->GetProfile(),
                                 /*from_user_gesture=*/true));
   chrome::AddTabAt(browser2, GURL(), -1, true);
@@ -925,6 +914,41 @@ IN_PROC_BROWSER_TEST_F(BrowserViewHostedAppTest, Layout) {
   CloseBrowserSynchronously(app_browser);
 }
 
+// Tests that while an app-modal dialog is showing, other browsers cannot be
+// activated. On Linux, the browser that hosts the dialog can still be
+// activated, so that it can be brought to the front with the dialog.
+IN_PROC_BROWSER_TEST_F(BrowserViewTest, AppModalDialogHostCanActivate) {
+  BrowserWindowInterface* other_browser = CreateBrowser(profile());
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), GURL("data:text/html,<script>window.onbeforeunload="
+                      "function(e){return 'foo'}</script>")));
+  content::WebContents* contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  content::PrepContentsForBeforeUnloadTest(contents);
+
+  // Reloading the page shows an app-modal "before reload" dialog.
+  chrome::Reload(browser(), ui::mojom::WindowOpenDisposition::kCurrentTab);
+  javascript_dialogs::AppModalDialogController* dialog =
+      ui_test_utils::WaitForAppModalDialog();
+  ASSERT_TRUE(dialog->view()->IsShowing());
+
+#if BUILDFLAG(IS_LINUX)
+  EXPECT_TRUE(browser_view()->CanActivate());
+#else
+  EXPECT_FALSE(browser_view()->CanActivate());
+#endif
+  EXPECT_FALSE(
+      BrowserView::GetBrowserViewForBrowser(other_browser)->CanActivate());
+
+  // Accepting the dialog reloads the page, which drops the user activation
+  // that the "before unload" dialog needs, so closing the browser at the end
+  // of the test does not show another dialog.
+  dialog->view()->AcceptAppModalDialog();
+  EXPECT_TRUE(content::WaitForLoadStop(contents));
+  EXPECT_TRUE(
+      BrowserView::GetBrowserViewForBrowser(other_browser)->CanActivate());
+}
+
 // Tests that a browser window is correctly associated to a WebContents that
 // belongs to that window's UI hierarchy.
 IN_PROC_BROWSER_TEST_F(BrowserViewTest, FindBrowserWindowWithWebContents) {
@@ -998,7 +1022,7 @@ IN_PROC_BROWSER_TEST_F(BrowserViewTest, UpdateActiveBrowser) {
 #endif
   // Create browser2 without showing it first, so browser() remains the active
   // window.
-  BrowserWindowInterface* browser2 = CreateBrowserWindow(
+  BrowserWindowInterface* browser2 = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(profile(), /*from_user_gesture=*/true));
   EXPECT_EQ(2u, GlobalBrowserCollection::GetInstance()->GetSize());
   EXPECT_EQ(browser(), GetLastActiveBrowserWindowInterfaceWithAnyProfile());
@@ -1086,19 +1110,9 @@ IN_PROC_BROWSER_TEST_F(BrowserViewTest, AccessibleWindowTitleIncognito) {
 }
 
 class BrowserViewIsolatedTest : public BrowserViewTest {
- public:
-  void SetUpCommandLine(base::CommandLine* command_line) override {
-    BrowserViewTest::SetUpCommandLine(command_line);
-    command_line->AppendSwitch(
-        enterprise_isolated_mode::switches::
-            kForceEnterpriseIsolatedModeReplacesIncognito);
-  }
-
  private:
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
-  chrome::ScopedChannelOverride channel_override_{
-      chrome::ScopedChannelOverride::Channel::kDev};
-#endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
+  enterprise_isolated_mode::ScopedIsolatedModeOverrideForTesting
+      scoped_isolated_mode_;
 };
 
 IN_PROC_BROWSER_TEST_F(BrowserViewIsolatedTest, AccessibleWindowTitleIsolated) {
@@ -2157,7 +2171,7 @@ IN_PROC_BROWSER_TEST_F(BrowserViewTest, SplitViewFullscreenLayout) {
   // Verify top_container is parented to overlay after entering fullscreen
   EXPECT_EQ(overlay_view, top_container->parent());
 
-  browser_view()->GetExclusiveAccessContext()->ExitFullscreen();
+  ExclusiveAccessManager::From(browser())->context()->ExitFullscreen();
 
   // Verify top_container is re-parented to browser_view after fullscreen exit
   EXPECT_EQ(browser_view(), top_container->parent());
@@ -2438,7 +2452,7 @@ class TabAddingWidgetObserver : public views::WidgetObserver {
 // Regression test for crbug.com/456102314 crash in
 // ContentsWebView::CloneWebContentsLayer during synchronous widget destruction.
 IN_PROC_BROWSER_TEST_F(BrowserViewTest, CloseWidgetWithTabsNoCrash) {
-  BrowserWindowInterface* browser2 = CreateBrowserWindow(
+  BrowserWindowInterface* browser2 = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(browser()->GetProfile(),
                                 /*from_user_gesture=*/true));
   chrome::AddTabAt(browser2, GURL("about:blank"), -1, true);
@@ -2473,7 +2487,7 @@ class BrowserViewDeferLayoutTest : public InProcessBrowserTest {
 
 IN_PROC_BROWSER_TEST_F(BrowserViewDeferLayoutTest, DeferLayoutWhileInvisible) {
   // Create a new browser window without showing it.
-  BrowserWindowInterface* browser2 = CreateBrowserWindow(
+  BrowserWindowInterface* browser2 = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(browser()->GetProfile(),
                                 /*from_user_gesture=*/true));
   BrowserView* browser_view2 = BrowserView::GetBrowserViewForBrowser(browser2);
@@ -2487,8 +2501,14 @@ IN_PROC_BROWSER_TEST_F(BrowserViewDeferLayoutTest, DeferLayoutWhileInvisible) {
   // Add a tab while still invisible. Since the contents container initially
   // has empty bounds, layout must proceed to properly size the web contents
   // container.
-  chrome::AddTabAt(browser2, GURL("about:blank"), -1, true);
-  widget2->LayoutRootViewIfNecessary();
+  {
+    // Disable tabstrip animations while adding a new tab.
+    auto animation_mode_ =
+        std::make_unique<gfx::ScopedAnimationDurationScaleMode>(
+            gfx::ScopedAnimationDurationScaleMode::ZERO_DURATION);
+    chrome::AddTabAt(browser2, GURL("about:blank"), -1, true);
+    widget2->LayoutRootViewIfNecessary();
+  }
   EXPECT_FALSE(browser_view2->GetContentsSize().IsEmpty());
 
   // Now that the contents container has non-empty bounds, subsequent layout
@@ -2514,7 +2534,7 @@ IN_PROC_BROWSER_TEST_F(BrowserViewDeferLayoutTest, DeferLayoutWhileInvisible) {
 
 IN_PROC_BROWSER_TEST_F(BrowserViewDeferLayoutTest,
                        NoDeferLayoutOnSizeChangeWhileInvisible) {
-  BrowserWindowInterface* browser2 = CreateBrowserWindow(
+  BrowserWindowInterface* browser2 = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(browser()->GetProfile(),
                                 /*from_user_gesture=*/true));
   BrowserView* browser_view2 = BrowserView::GetBrowserViewForBrowser(browser2);
@@ -2524,8 +2544,14 @@ IN_PROC_BROWSER_TEST_F(BrowserViewDeferLayoutTest,
   // Trigger initial layout pass.
   widget2->LayoutRootViewIfNecessary();
 
-  chrome::AddTabAt(browser2, GURL("about:blank"), -1, true);
-  widget2->LayoutRootViewIfNecessary();
+  {
+    // Disable tabstrip animations while adding a new tab.
+    auto animation_mode_ =
+        std::make_unique<gfx::ScopedAnimationDurationScaleMode>(
+            gfx::ScopedAnimationDurationScaleMode::ZERO_DURATION);
+    chrome::AddTabAt(browser2, GURL("about:blank"), -1, true);
+    widget2->LayoutRootViewIfNecessary();
+  }
   EXPECT_FALSE(browser_view2->GetContentsSize().IsEmpty());
 
   // Subsequent layout without size change is deferred.
@@ -2584,210 +2610,6 @@ IN_PROC_BROWSER_TEST_F(BrowserViewDeferLayoutTest,
   popup_widget->CloseNow();
 }
 
-#if !BUILDFLAG(IS_MAC)
-IN_PROC_BROWSER_TEST_F(BrowserViewTest, CutCopyPasteFocusedNativeViews) {
-  ui::TestClipboard::CreateForCurrentThread();
-  base::ScopedClosureRunner destroy_clipboard(
-      base::BindOnce(&ui::Clipboard::DestroyClipboardForCurrentThread));
-
-  // 1. Focusing a tab's close button and invoking Cut/Copy/Paste must not click
-  // the button or close the tab (regression test for crbug.com/582411426).
-  chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1, true);
-  ASSERT_EQ(2, browser()->GetTabStripModel()->count());
-  if (auto* const tabstrip =
-          browser_view()->horizontal_tab_strip_for_testing()) {
-    tabstrip->StopAnimating();
-  } else if (auto* const base_region =
-                 views::AsViewClass<BaseTabStripRegionView>(
-                     browser_view()->tab_strip_view())) {
-    if (auto* controller = base_region->GetTabStripCollectionController()) {
-      controller->animation_coordinator().StopAllAnimationsForTesting();
-    }
-  }
-  views::test::RunScheduledLayout(browser_view());
-
-  browser_view()->GetWidget()->Activate();
-  views::test::WaitForWidgetActive(browser_view()->GetWidget(), true);
-  views::FocusManager* focus_manager = browser_view()->GetFocusManager();
-
-  views::View* active_tab_view =
-      browser_view()->tab_strip_view()->GetTabAnchorView(
-          browser()
-              ->GetTabStripModel()
-              ->GetTabAtIndex(browser()->GetTabStripModel()->active_index())
-              ->GetHandle());
-  views::Button* close_button = nullptr;
-  if (auto* const tab = views::AsViewClass<Tab>(active_tab_view)) {
-    close_button = tab->close_button();
-  } else if (auto* const tab_view =
-                 views::AsViewClass<TabView>(active_tab_view)) {
-    close_button = tab_view->close_button_for_testing();
-  }
-  ASSERT_TRUE(close_button);
-  focus_manager->SetFocusedView(close_button);
-  ASSERT_EQ(close_button, focus_manager->GetFocusedView());
-  ASSERT_TRUE(close_button->CanHandleAccelerators());
-
-  browser_view()->Cut();
-  browser_view()->Copy();
-  browser_view()->Paste();
-  EXPECT_EQ(2, browser()->GetTabStripModel()->count());
-
-  // 2. Focusing a Button (even a default button that registers VKEY_RETURN) and
-  // invoking Cut/Copy/Paste must not trigger its click callback.
-  int button_clicks = 0;
-  auto* test_button =
-      browser_view()->AddChildView(std::make_unique<views::MdTextButton>(
-          base::BindRepeating([](int* clicks) { ++(*clicks); }, &button_clicks),
-          u"Test Button"));
-  test_button->SetIsDefault(true);
-  test_button->SizeToPreferredSize();
-  test_button->RequestFocus();
-  ASSERT_EQ(test_button, focus_manager->GetFocusedView());
-  ASSERT_TRUE(test_button->CanHandleAccelerators());
-
-  browser_view()->Cut();
-  browser_view()->Copy();
-  browser_view()->Paste();
-  EXPECT_EQ(0, button_clicks);
-
-  // 3. Focusing a selectable Label and invoking Copy must still copy its
-  // selected text even though Labels do not register Ctrl+C with FocusManager.
-  auto* selectable_label = browser_view()->AddChildView(
-      std::make_unique<views::Label>(u"selectable_label_text"));
-  ASSERT_TRUE(selectable_label->SetSelectable(true));
-  selectable_label->SizeToPreferredSize();
-  selectable_label->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
-  selectable_label->RequestFocus();
-  selectable_label->SelectAll();
-  ASSERT_EQ(selectable_label, focus_manager->GetFocusedView());
-  ASSERT_TRUE(focus_manager->GetFocusedView()->CanHandleAccelerators());
-
-  browser_view()->Copy();
-  EXPECT_EQ(u"selectable_label_text",
-            ui::clipboard_test_util::ReadText(
-                ui::Clipboard::GetForCurrentThread(),
-                ui::ClipboardBuffer::kCopyPaste, /*data_dst=*/nullptr));
-
-  // 4. Focusing a Textfield (Omnibox) must still execute Cut/Copy/Paste.
-  OmniboxViewViews* omnibox_view =
-      browser_view()->GetLocationBarView()->omnibox_view();
-  omnibox_view->RequestFocus();
-  ASSERT_EQ(omnibox_view, focus_manager->GetFocusedView());
-  omnibox_view->SetUserText(u"omnibox_edit_text");
-  omnibox_view->SelectAll(false);
-
-  browser_view()->Copy();
-  EXPECT_EQ(u"omnibox_edit_text",
-            ui::clipboard_test_util::ReadText(
-                ui::Clipboard::GetForCurrentThread(),
-                ui::ClipboardBuffer::kCopyPaste, /*data_dst=*/nullptr));
-
-  browser_view()->Cut();
-  EXPECT_EQ(u"", omnibox_view->GetText());
-
-  browser_view()->Paste();
-  EXPECT_TRUE(base::test::RunUntil(
-      [&]() { return omnibox_view->GetText() == u"omnibox_edit_text"; }));
-
-  browser_view()->RemoveChildViewT(selectable_label);
-  browser_view()->RemoveChildViewT(test_button);
-}
-
-namespace {
-
-class TestAcceleratorWebView : public views::WebView {
-  METADATA_HEADER(TestAcceleratorWebView, views::WebView)
-
- public:
-  explicit TestAcceleratorWebView(content::BrowserContext* browser_context)
-      : views::WebView(browser_context) {
-    SetFocusBehavior(FocusBehavior::ALWAYS);
-  }
-  bool AcceleratorPressed(const ui::Accelerator& accelerator) override {
-    accelerator_pressed_ = true;
-    return true;
-  }
-  bool accelerator_pressed() const { return accelerator_pressed_; }
-
- private:
-  bool accelerator_pressed_ = false;
-};
-
-BEGIN_METADATA(TestAcceleratorWebView)
-END_METADATA
-
-}  // namespace
-
-IN_PROC_BROWSER_TEST_F(BrowserViewTest, CutCopyPasteFocusedViewRouting) {
-  ui::TestClipboard::CreateForCurrentThread();
-  base::ScopedClosureRunner destroy_clipboard(
-      base::BindOnce(&ui::Clipboard::DestroyClipboardForCurrentThread));
-
-  browser_view()->GetWidget()->Activate();
-  views::test::WaitForWidgetActive(browser_view()->GetWidget(), true);
-
-  // 1. When a views::WebView is focused, CutCopyPaste should not forward
-  // raw accelerators to the WebView's AcceleratorPressed().
-  auto* test_web_view = browser_view()->AddChildView(
-      std::make_unique<TestAcceleratorWebView>(browser()->GetProfile()));
-  test_web_view->RequestFocus();
-  ASSERT_EQ(test_web_view, browser_view()->GetFocusManager()->GetFocusedView());
-
-  browser_view()->Copy();
-  EXPECT_FALSE(test_web_view->accelerator_pressed());
-
-  // 2. When a native Textfield (Omnibox) is focused, CutCopyPaste should
-  // execute the edit command directly on it.
-  OmniboxViewViews* omnibox_view =
-      browser_view()->GetLocationBarView()->omnibox_view();
-  omnibox_view->RequestFocus();
-  ASSERT_EQ(omnibox_view, browser_view()->GetFocusManager()->GetFocusedView());
-  omnibox_view->SetUserText(u"copy_test_text");
-  omnibox_view->SelectAll(false);
-
-  browser_view()->Copy();
-
-  std::u16string clipboard_text = ui::clipboard_test_util::ReadText(
-      ui::Clipboard::GetForCurrentThread(), ui::ClipboardBuffer::kCopyPaste,
-      /*data_dst=*/nullptr);
-  EXPECT_EQ(u"copy_test_text", clipboard_text);
-
-  // 3. When an active child widget has focus, CutCopyPaste should use the
-  // child widget's FocusManager and execute the command on its focused view.
-  auto child_widget_delegate = std::make_unique<views::WidgetDelegate>();
-  auto* child_textfield = child_widget_delegate->SetContentsView(
-      std::make_unique<views::Textfield>());
-  child_textfield->SetAccessibleName(u"Child Textfield");
-  auto child_widget = std::make_unique<views::Widget>();
-  views::Widget::InitParams params(
-      views::Widget::InitParams::CLIENT_OWNS_WIDGET,
-      views::Widget::InitParams::TYPE_WINDOW);
-  params.delegate = child_widget_delegate.get();
-  params.parent = browser_view()->GetWidget()->GetNativeView();
-  child_widget->Init(std::move(params));
-
-  child_widget->Show();
-  child_widget->Activate();
-  views::test::WaitForWidgetActive(child_widget.get(), true);
-
-  child_textfield->RequestFocus();
-  ASSERT_EQ(child_textfield, child_widget->GetFocusManager()->GetFocusedView());
-  child_textfield->SetText(u"child_widget_text");
-  child_textfield->SelectAll(false);
-
-  browser_view()->Copy();
-
-  clipboard_text = ui::clipboard_test_util::ReadText(
-      ui::Clipboard::GetForCurrentThread(), ui::ClipboardBuffer::kCopyPaste,
-      /*data_dst=*/nullptr);
-  EXPECT_EQ(u"child_widget_text", clipboard_text);
-
-  child_widget.reset();
-  browser_view()->RemoveChildViewT(test_web_view);
-}
-#endif  // !BUILDFLAG(IS_MAC)
-
 // A window created for a tab drag is placed from its tab strip before it is
 // shown, so it must not defer layout while invisible.
 IN_PROC_BROWSER_TEST_F(BrowserViewDeferLayoutTest,
@@ -2795,7 +2617,8 @@ IN_PROC_BROWSER_TEST_F(BrowserViewDeferLayoutTest,
   BrowserWindowCreateParams params(browser()->GetProfile(),
                                    /*from_user_gesture=*/true);
   params.in_tab_dragging = true;
-  BrowserWindowInterface* browser2 = CreateBrowserWindow(std::move(params));
+  BrowserWindowInterface* browser2 =
+      CreateBrowserWindowForTesting(std::move(params));
   BrowserView* browser_view2 = BrowserView::GetBrowserViewForBrowser(browser2);
   views::Widget* widget2 = browser_view2->GetWidget();
   ASSERT_FALSE(widget2->IsVisible());

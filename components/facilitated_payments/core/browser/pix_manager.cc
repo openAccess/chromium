@@ -5,6 +5,7 @@
 #include "components/facilitated_payments/core/browser/pix_manager.h"
 
 #include <algorithm>
+#include <string>
 #include <utility>
 
 #include "base/check.h"

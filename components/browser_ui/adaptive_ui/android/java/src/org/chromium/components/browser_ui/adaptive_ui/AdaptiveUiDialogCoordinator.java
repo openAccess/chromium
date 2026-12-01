@@ -16,6 +16,9 @@ import androidx.activity.OnBackPressedCallback;
 import org.chromium.base.Callback;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.components.browser_ui.adaptive_ui.AdaptiveUiProperties.CloseButtonVisibility;
+import org.chromium.components.browser_ui.adaptive_ui.AdaptiveUiProperties.Delegate;
+import org.chromium.components.browser_ui.adaptive_ui.AdaptiveUiProperties.SecondaryButtonBehavior;
 import org.chromium.ui.UiUtils;
 import org.chromium.ui.modaldialog.DialogDismissalCause;
 import org.chromium.ui.modaldialog.ModalDialogManager;
@@ -26,20 +29,19 @@ import org.chromium.ui.modaldialog.ModalDialogProperties.ButtonStyles;
 import org.chromium.ui.modaldialog.ModalDialogProperties.ButtonType;
 import org.chromium.ui.modelutil.PropertyKey;
 import org.chromium.ui.modelutil.PropertyModel;
-import org.chromium.ui.modelutil.PropertyModel.ReadableBooleanPropertyKey;
-import org.chromium.ui.modelutil.PropertyModel.ReadableObjectPropertyKey;
 import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
 
 /**
  * Bridges a feature's {@link AdaptiveUiProperties} {@link PropertyModel} to a {@link
  * ModalDialogProperties} {@link PropertyModel} for a single dialog presentation.
  *
- * <p>Creation-time keys (button presence and styles, accessibility description, and the {@link
+ * <p>Creation-time keys (button presence and styles including {@link
+ * AdaptiveUiProperties#SECONDARY_BUTTON_BEHAVIOR}, close-button visibility via {@link
+ * AdaptiveUiProperties#CLOSE_BUTTON_VISIBILITY}, accessibility description, and the {@link
  * AdaptiveUiProperties#DESCRIPTION} / {@link AdaptiveUiProperties#CUSTOM_VIEW} body layout) are
  * resolved once when the dialog model is constructed, satisfying {@code ModalDialogViewBinder}'s
  * button and custom-view consistency assertions without {@code CHANGE_CUSTOM_VIEW_OR_BUTTONS}. Live
- * 1:1 keys are bound via {@link PropertyModelChangeProcessor} and {@link
- * AdaptiveUiDialogViewBinder}.
+ * keys are bound via {@link PropertyModelChangeProcessor} and {@link AdaptiveUiDialogViewBinder}.
  *
  * <p>Also drives the {@link ModalDialogManager}: {@link #show()} queues the dialog, an in-dialog
  * action or {@link #hide} dismisses it, and the owner hears when it is shown and when it is gone.
@@ -72,8 +74,8 @@ final class AdaptiveUiDialogCoordinator
      * @param context The {@link Context} used to inflate the dialog body layout that wraps a custom
      *     view.
      * @param model The feature's model, built with {@link AdaptiveUiProperties#ALL_KEYS}.
-     * @param scope The {@link AdaptiveUiScope} of the entry. The model's back press handler is only
-     *     forwarded to the dialog for {@link AdaptiveUiScope#WINDOW}.
+     * @param scope The {@link AdaptiveUiScope} of the entry, which decides whether the dialog is
+     *     app-modal or tab-modal.
      * @param modalDialogManager The window's {@link ModalDialogManager} that shows the dialog.
      * @param onShown Runs once, right after the {@link ModalDialogManager} shows the dialog. Not
      *     run again if the dialog is suspended and later shown again.
@@ -94,7 +96,7 @@ final class AdaptiveUiDialogCoordinator
         mOnShown = onShown;
         mOnDismissed = onDismissed;
         mScope = scope;
-        mDialogModel = createDialogModel(context, model, scope);
+        mDialogModel = createDialogModel(context, model);
         mChangeProcessor =
                 PropertyModelChangeProcessor.create(
                         model, mDialogModel, AdaptiveUiDialogViewBinder::bind);
@@ -199,15 +201,9 @@ final class AdaptiveUiDialogCoordinator
     @Override
     public void onClick(PropertyModel model, @ButtonType int buttonType) {
         if (buttonType == ButtonType.POSITIVE) {
-            onActionButtonClicked(
-                    AdaptiveUiProperties.ON_PRIMARY_BUTTON_CLICKED,
-                    AdaptiveUiProperties.PRIMARY_BUTTON_KEEPS_OPEN,
-                    DismissReason.PRIMARY_ACTION);
+            onPrimaryButtonClicked();
         } else if (buttonType == ButtonType.NEGATIVE) {
-            onActionButtonClicked(
-                    AdaptiveUiProperties.ON_SECONDARY_BUTTON_CLICKED,
-                    AdaptiveUiProperties.SECONDARY_BUTTON_KEEPS_OPEN,
-                    DismissReason.SECONDARY_ACTION);
+            onSecondaryButtonClicked();
         }
     }
 
@@ -219,24 +215,69 @@ final class AdaptiveUiDialogCoordinator
                 mRequestedDismissReason != null
                         ? mRequestedDismissReason
                         : fromDialogDismissalCause(dismissalCause);
+        // AppModalPresenter reports Back, Esc and outside touch as one cause. With outside touch
+        // off, it can only be Back or Esc.
+        if (mRequestedDismissReason == null
+                && dismissalCause == DialogDismissalCause.NAVIGATE_BACK_OR_TOUCH_OUTSIDE
+                && !mDialogModel.get(ModalDialogProperties.CANCEL_ON_TOUCH_OUTSIDE)) {
+            reason = DismissReason.BACK_PRESS;
+        }
         destroy();
         mOnDismissed.onResult(reason);
     }
 
-    private PropertyModel createDialogModel(
-            Context context, PropertyModel model, @AdaptiveUiScope int scope) {
-        String primaryText = model.get(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT);
-        String secondaryText = model.get(AdaptiveUiProperties.SECONDARY_BUTTON_TEXT);
-        boolean hasPrimary = !TextUtils.isEmpty(primaryText);
-        boolean hasSecondary = !TextUtils.isEmpty(secondaryText);
+    /**
+     * Whether the dialog shows its title close ('X') button ({@link CloseButtonVisibility#DEFAULT}
+     * or {@link CloseButtonVisibility#SHOWN}).
+     */
+    private static boolean isCloseButtonShown(PropertyModel model) {
+        return model.get(AdaptiveUiProperties.CLOSE_BUTTON_VISIBILITY)
+                != CloseButtonVisibility.HIDDEN;
+    }
 
+    /**
+     * Whether a dialog permits drawing the negative button (omitted only when {@link
+     * AdaptiveUiProperties#SECONDARY_BUTTON_BEHAVIOR} is {@link SecondaryButtonBehavior#CLOSE} and
+     * the title 'X' button is shown).
+     */
+    static boolean canDrawSecondaryButton(PropertyModel model) {
+        return model.get(AdaptiveUiProperties.SECONDARY_BUTTON_BEHAVIOR)
+                        != SecondaryButtonBehavior.CLOSE
+                || !isCloseButtonShown(model);
+    }
+
+    /** Whether the dialog draws a negative button at creation time. */
+    private static boolean drawsSecondaryButton(PropertyModel model) {
+        return !TextUtils.isEmpty(model.get(AdaptiveUiProperties.SECONDARY_BUTTON_TEXT))
+                && canDrawSecondaryButton(model);
+    }
+
+    private PropertyModel createDialogModel(Context context, PropertyModel model) {
+        assert !TextUtils.isEmpty(model.get(AdaptiveUiProperties.TITLE))
+                        || !TextUtils.isEmpty(
+                                model.get(AdaptiveUiProperties.DIALOG_CONTENT_DESCRIPTION))
+                : "Adaptive UI dialogs need a TITLE or DIALOG_CONTENT_DESCRIPTION for"
+                        + " accessibility.";
+
+        boolean hasPrimary =
+                !TextUtils.isEmpty(model.get(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT));
+        boolean hasDrawnSecondary = drawsSecondaryButton(model);
+
+        // Initialize CANCEL_ON_TOUCH_OUTSIDE here so an unset GESTURE_DISMISSAL_DISABLED key
+        // defaults to true (AppModalPresenter and TabModalPresenter default to false when unset);
+        // live updates bind via AdaptiveUiDialogViewBinder.
         PropertyModel.Builder builder =
                 new PropertyModel.Builder(ModalDialogProperties.ALL_KEYS)
                         .with(ModalDialogProperties.CONTROLLER, this)
-                        .with(ModalDialogProperties.CANCEL_ON_TOUCH_OUTSIDE, true)
+                        .with(
+                                ModalDialogProperties.CANCEL_ON_TOUCH_OUTSIDE,
+                                !model.get(AdaptiveUiProperties.GESTURE_DISMISSAL_DISABLED))
                         .with(
                                 ModalDialogProperties.BUTTON_STYLES,
-                                computeButtonStyles(hasPrimary, hasSecondary))
+                                computeButtonStyles(hasPrimary, hasDrawnSecondary))
+                        .with(
+                                ModalDialogProperties.TITLE_CLOSE_BUTTON_VISIBLE,
+                                isCloseButtonShown(model))
                         .with(
                                 ModalDialogProperties.TITLE_CLOSE_BUTTON_CLICK_LISTENER,
                                 this::onCloseButtonClicked);
@@ -247,22 +288,26 @@ final class AdaptiveUiDialogCoordinator
         }
 
         if (model.get(AdaptiveUiProperties.FILTER_TOUCH_FOR_SECURITY)
-                && (hasPrimary || hasSecondary)) {
+                && (hasPrimary || hasDrawnSecondary)) {
             builder.with(ModalDialogProperties.FILTER_TOUCH_FOR_SECURITY, true);
         }
 
-        if (scope == AdaptiveUiScope.WINDOW) {
-            builder.with(
-                    ModalDialogProperties.APP_MODAL_DIALOG_BACK_PRESS_HANDLER,
-                    new OnBackPressedCallback(/* enabled= */ true) {
-                        @Override
-                        public void handleOnBackPressed() {
-                            onBackPressed();
-                        }
-                    });
-        }
+        // Always enabled, so every back press on the dialog, app-modal or tab-modal, reaches
+        // onBackPressed(), which reads the model's back press handler at that time.
+        builder.with(
+                ModalDialogProperties.BACK_PRESS_HANDLER,
+                new OnBackPressedCallback(/* enabled= */ true) {
+                    @Override
+                    public void handleOnBackPressed() {
+                        onBackPressed();
+                    }
+                });
 
-        configureBody(context, model.get(AdaptiveUiProperties.CUSTOM_VIEW), builder);
+        configureBody(
+                context,
+                model.get(AdaptiveUiProperties.CUSTOM_VIEW),
+                model.get(AdaptiveUiProperties.CUSTOM_VIEW_SCROLLS_ITSELF),
+                builder);
 
         return builder.build();
     }
@@ -278,7 +323,10 @@ final class AdaptiveUiDialogCoordinator
     }
 
     private static void configureBody(
-            Context context, @Nullable View customView, PropertyModel.Builder builder) {
+            Context context,
+            @Nullable View customView,
+            boolean customViewScrollsItself,
+            PropertyModel.Builder builder) {
         if (customView == null) {
             // DESCRIPTION is applied to MESSAGE_PARAGRAPHS by AdaptiveUiDialogViewBinder, both at
             // the initial bind and on live updates.
@@ -288,7 +336,7 @@ final class AdaptiveUiDialogCoordinator
         // modal_dialog_view.xml assigns layout_height="0dp" and layout_weight="1" to both the
         // paragraph scroll area and the custom_view slot, splitting their combined height 50/50
         // if both are populated. Always wrap a non-null customView in adaptive_ui_dialog_body so
-        // description and customView scroll together and a description added or cleared after
+        // description and customView share one slot and a description added or cleared after
         // creation can be updated live by AdaptiveUiDialogViewBinder.
         ViewGroup body =
                 (ViewGroup)
@@ -296,8 +344,14 @@ final class AdaptiveUiDialogCoordinator
                                 .inflate(R.layout.adaptive_ui_dialog_body, /* root= */ null);
         UiUtils.removeViewFromParent(customView);
         body.addView(customView);
-        builder.with(ModalDialogProperties.CUSTOM_VIEW, body)
-                .with(ModalDialogProperties.WRAP_CUSTOM_VIEW_IN_SCROLLABLE, true);
+        builder.with(ModalDialogProperties.CUSTOM_VIEW, body);
+        // A self-scrolling customView stays in the dialog's slot outside its scroll view, which is
+        // where the dialog puts a custom view when WRAP_CUSTOM_VIEW_IN_SCROLLABLE is unset.
+        // Setting it to false instead would trip ModalDialogViewBinder's scroll container check,
+        // because View#isScrollContainer() is false until the view is attached to a window.
+        if (!customViewScrollsItself) {
+            builder.with(ModalDialogProperties.WRAP_CUSTOM_VIEW_IN_SCROLLABLE, true);
+        }
     }
 
     private void onBackPressed() {
@@ -310,15 +364,34 @@ final class AdaptiveUiDialogCoordinator
         requestDismiss(DismissReason.BACK_PRESS);
     }
 
-    private void onActionButtonClicked(
-            ReadableObjectPropertyKey<@Nullable Runnable> callbackKey,
-            ReadableBooleanPropertyKey keepsOpenKey,
-            @DismissReason int reason) {
+    private void onPrimaryButtonClicked() {
         if (isDismissing()) return;
-        Runnable callback = mModel.get(callbackKey);
-        if (callback != null) callback.run();
-        if (mModel.get(keepsOpenKey)) return;
-        requestDismiss(reason);
+        Delegate delegate = mModel.get(AdaptiveUiProperties.DELEGATE);
+        if (delegate != null) delegate.onPrimaryButtonClicked();
+        if (mModel.get(AdaptiveUiProperties.PRIMARY_BUTTON_KEEPS_OPEN)) return;
+        requestDismiss(DismissReason.PRIMARY_ACTION);
+    }
+
+    private void onSecondaryButtonClicked() {
+        if (isDismissing()) return;
+        switch (mModel.get(AdaptiveUiProperties.SECONDARY_BUTTON_BEHAVIOR)) {
+            case SecondaryButtonBehavior.CLOSE:
+                requestDismiss(DismissReason.SECONDARY_ACTION);
+                return;
+            case SecondaryButtonBehavior.ACTION_THEN_STAY_OPEN:
+                runSecondaryButtonCallback();
+                return;
+            case SecondaryButtonBehavior.ACTION_THEN_DISMISS:
+            default:
+                runSecondaryButtonCallback();
+                requestDismiss(DismissReason.SECONDARY_ACTION);
+                return;
+        }
+    }
+
+    private void runSecondaryButtonCallback() {
+        Delegate delegate = mModel.get(AdaptiveUiProperties.DELEGATE);
+        if (delegate != null) delegate.onSecondaryButtonClicked();
     }
 
     private void onCloseButtonClicked(View view) {
@@ -360,6 +433,8 @@ final class AdaptiveUiDialogCoordinator
                 return DialogDismissalCause.TAB_SWITCHED;
             case DismissReason.TAB_CLOSED:
                 return DialogDismissalCause.TAB_DESTROYED;
+            case DismissReason.DISMISSED_BY_FEATURE:
+                return DialogDismissalCause.DISMISSED_BY_NATIVE;
             default:
                 return DialogDismissalCause.UNKNOWN;
         }

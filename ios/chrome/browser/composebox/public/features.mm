@@ -6,6 +6,7 @@
 
 #import "base/metrics/field_trial_params.h"
 #import "base/time/time.h"
+#import "components/omnibox/common/composebox_features.h"
 #import "components/omnibox/common/omnibox_features.h"
 
 BASE_FEATURE(kComposeboxDevTools, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -85,15 +86,7 @@ bool IsComposeboxDriveOptionEnabled() {
       omnibox::kComposeboxDriveContextMenuOption);
 }
 
-BASE_FEATURE(kComposeboxPhysicalKeyboardReturnKeys,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-bool IsComposeboxPhysicalKeyboardReturnKeysEnabled() {
-  return base::FeatureList::IsEnabled(kComposeboxPhysicalKeyboardReturnKeys);
-}
-
-BASE_FEATURE(kComposeboxAimRichAPCExtraction,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kComposeboxAimRichAPCExtraction, base::FEATURE_ENABLED_BY_DEFAULT);
 
 bool IsComposeboxAimRichAPCExtractionEnabled() {
   return base::FeatureList::IsEnabled(kComposeboxAimRichAPCExtraction);
@@ -104,4 +97,9 @@ BASE_FEATURE(kComposeboxConnectedAppsSetting,
 
 bool IsComposeboxConnectedAppsSettingEnabled() {
   return base::FeatureList::IsEnabled(kComposeboxConnectedAppsSetting);
+}
+
+bool IsDynamicAimFulfillmentEnabled(ComposeboxEntrypoint entrypoint) {
+  return entrypoint != ComposeboxEntrypoint::kCobrowse &&
+         base::FeatureList::IsEnabled(omnibox::kDynamicAimFulfillment);
 }

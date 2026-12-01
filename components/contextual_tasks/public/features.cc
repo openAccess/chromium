@@ -537,6 +537,11 @@ const base::FeatureParam<bool> kContextualTasksEntryPointsToolbarButton(
     "toolbar_button",
     true);
 
+const base::FeatureParam<bool> kContextualTasksEntryPointsForceToolbarButton(
+    &kContextualTasksEntryPoints,
+    "force_toolbar_button",
+    false);
+
 const base::FeatureParam<bool> kContextualTasksEntryPointsOmnibox(
     &kContextualTasksEntryPoints,
     "omnibox",
@@ -546,7 +551,7 @@ const base::FeatureParam<bool>
     kContextualTasksEntryPointsOmniboxContextualSuggestions(
         &kContextualTasksEntryPoints,
         "omnibox_contextual_suggestions",
-        false);
+        true);
 
 bool IsContextualTasksEntryPointsEnabled() {
 #if BUILDFLAG(IS_ANDROID)
@@ -1310,6 +1315,15 @@ bool IsContextualTasksUnboundedMenuEnabled() {
 
 bool IsContextualTasksSingleTabMenuItemEnabled() {
   return base::FeatureList::IsEnabled(kContextualTasksSingleTabMenuItem);
+}
+
+// If enabled, the Contextual Tasks side panel toolbar and the tab picker show a
+// button that opens a form to file dogfood feedback.
+const base::FeatureParam<bool> kContextualTasksDogfoodFeedback{
+    &kContextualTasks, "ContextualTasks_DogfoodFeedback", false};
+
+bool IsContextualTasksDogfoodFeedbackEnabled() {
+  return kContextualTasksDogfoodFeedback.Get();
 }
 
 bool IsContextualTasksFormFactorSupported() {

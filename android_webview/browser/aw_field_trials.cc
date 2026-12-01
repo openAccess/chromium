@@ -71,6 +71,11 @@ void AwFieldTrials::RegisterFeatureOverrides(base::FeatureList* feature_list) {
   // which is not available in WebView.
   aw_feature_overrides.DisableFeature(blink::features::kLanguageDetectionAPI);
 
+  // DISABLED_INCOMPATIBLE: The Translator API depends on Chrome's on-device
+  // translation backend and its language pack delivery, which are not
+  // available in WebView.
+  aw_feature_overrides.DisableFeature(blink::features::kTranslationAPI);
+
   // DISABLED_TEMPORARY: crbug.com/445202443. There are some test cases
   // need to be fixed before enabling this feature flag for android.
   aw_feature_overrides.DisableFeature(
@@ -367,6 +372,11 @@ void AwFieldTrials::RegisterFeatureOverrides(base::FeatureList* feature_list) {
   // so it can be rolled out using Finch.
   aw_feature_overrides.DisableFeature(::features::kGpuPersistentCache);
 
+  // DISABLED_TEMPORARY: https://crbug.com/591697112. VulkanImaginationMSAA is
+  // enabled by default on Clank but not on WebView yet. Disable it by default
+  // so it can be rolled out using Finch.
+  aw_feature_overrides.DisableFeature(::features::kVulkanImaginationMSAA);
+
   // Don't pass the data about browser window position on screen to WebView.
   aw_feature_overrides.DisableFeature(ui::kAndroidUseCorrectWindowBounds);
 
@@ -417,11 +427,8 @@ void AwFieldTrials::RegisterFeatureOverrides(base::FeatureList* feature_list) {
   // context menu or dropdown selection menu.
   aw_feature_overrides.DisableFeature(
       blink::features::kAndroidKeyboardContextMenu);
-}
 
-void AwFieldTrials::EnableRuntimeMutableFeatures(
-    base::FeatureList* feature_list) {
-  variations::PlatformFieldTrials::EnableRuntimeMutableFeatures(feature_list);
-
-  // Add calls to enable runtime-mutable features here.
+  // DISABLED_TEMPORARY: AndroidAdaptiveAffinityMode was only evaluated on
+  // Android and Android Desktop, not Android WebView.
+  aw_feature_overrides.DisableFeature(blink::features::kUsePerformanceHelper);
 }

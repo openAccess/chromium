@@ -39,6 +39,7 @@
 #include "chrome/browser/ash/app_list/search/types.h"
 #include "chrome/browser/ash/file_manager/path_util.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
@@ -75,7 +76,8 @@ SearchController::~SearchController() = default;
 void SearchController::Initialize() {
   burn_in_controller_ = std::make_unique<BurnInController>(base::BindRepeating(
       &SearchController::OnBurnInPeriodElapsed, base::Unretained(this)));
-  ranker_manager_ = std::make_unique<RankerManager>(profile_);
+  ranker_manager_ = std::make_unique<RankerManager>(
+      ash::BrowserContextHelper::Get()->GetUserByBrowserContext(profile_));
   metrics_manager_ =
       std::make_unique<SearchMetricsManager>(profile_, notifier_);
   session_metrics_manager_ =
@@ -96,6 +98,13 @@ void SearchController::Initialize() {
 std::vector<ash::AppListSearchControlCategory>
 SearchController::GetToggleableCategories() const {
   return toggleable_categories_;
+}
+
+void SearchController::EnsureProvidersInitialized() {
+  if (!providers_initialized_) {
+    providers_initialized_ = true;
+    search_engine_->InitializeProviders();
+  }
 }
 
 void SearchController::OnBurnInPeriodElapsed() {
@@ -123,6 +132,10 @@ void SearchController::AddProvider(std::unique_ptr<SearchProvider> provider) {
 
 void SearchController::StartSearch(const std::u16string& query) {
   CHECK(!query.empty(), base::NotFatalUntil::M160);
+
+  // Ensure providers are initialized even if AppListViewChanging(true) did not
+  // fire (e.g. after a tablet-mode profile switch or session restart).
+  EnsureProvidersInitialized();
 
   burn_in_controller_->Start();
 
@@ -232,10 +245,8 @@ void SearchController::AppListViewChanging(bool is_visible) {
     app_discovery_metrics_manager_->OnLauncherOpen();
   }
 
-  // Lazily initialize search providers the first time the launcher is opened.
-  if (is_visible && !providers_initialized_) {
-    providers_initialized_ = true;
-    search_engine_->InitializeProviders();
+  if (is_visible) {
+    EnsureProvidersInitialized();
   }
 
   // On close.
@@ -371,7 +382,7 @@ void SearchController::Publish() {
 
   // Compile a single list of results and sort first by their category with best
   // match first, then by burn-in iteration number, and finally by relevance.
-  std::vector<raw_ptr<ChromeSearchResult, VectorExperimental>> all_results;
+  std::vector<raw_ptr<ChromeSearchResult, DanglingUntriaged>> all_results;
   for (const auto& type_results : results_) {
     for (const auto& result : type_results.second) {
       double score = result->scoring().FinalScore();

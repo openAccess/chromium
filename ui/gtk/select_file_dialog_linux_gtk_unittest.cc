@@ -260,4 +260,54 @@ TEST_F(SelectFileDialogLinuxGtkTest, PlatformMapsDialog) {
   EXPECT_TRUE(IsVisible(widget));
 }
 
+// Tests that folder selection dialogs restrict the view to folders without
+// showing a filter drop-down that has a single "Select Folder" entry.
+TEST_F(SelectFileDialogLinuxGtkTest, SelectFolderHasNoUserSelectableFilters) {
+  dialog_->SelectFile(ui::SelectFileDialog::SELECT_FOLDER, u"Select Folder",
+                      base::FilePath(), nullptr, 0,
+                      base::FilePath::StringType(), nullptr);
+
+  GtkWidget* widget = GetDialogWidget();
+  ASSERT_TRUE(widget);
+
+  EXPECT_EQ(SelectFileDialogLinuxGtk::GetFilterCountForTesting(widget), 0);
+
+  // The view must still be restricted to folders.
+  GObject* filter = nullptr;
+  g_object_get(widget, "filter", &filter, nullptr);
+  ASSERT_TRUE(filter);
+  g_object_unref(filter);
+}
+
+// Tests that a filter with an empty description falls back to a name built
+// from its extensions instead of being left unnamed.
+TEST_F(SelectFileDialogLinuxGtkTest, EmptyFilterDescriptionUsesExtensions) {
+  ui::SelectFileDialog::FileTypeInfo file_types({{"txt"}, {"png"}},
+                                                {u"", u"Image"});
+  dialog_->SelectFile(ui::SelectFileDialog::SELECT_OPEN_FILE, u"Open File",
+                      base::FilePath(), &file_types, 1,
+                      base::FilePath::StringType(), nullptr);
+
+  GtkWidget* widget = GetDialogWidget();
+  ASSERT_TRUE(widget);
+  // The 1st filter (selected by index 1) is named from its extension instead
+  // of its empty description.
+  EXPECT_EQ(SelectFileDialogLinuxGtk::GetSelectedFilterNameForTesting(widget),
+            "*.txt");
+}
+
+// Tests that a filter's description is followed by its extensions.
+TEST_F(SelectFileDialogLinuxGtkTest, FilterDescriptionShowsExtensions) {
+  ui::SelectFileDialog::FileTypeInfo file_types({{"txt", "text", "xml"}},
+                                                {u"Custom Files"});
+  dialog_->SelectFile(ui::SelectFileDialog::SELECT_OPEN_FILE, u"Open File",
+                      base::FilePath(), &file_types, 1,
+                      base::FilePath::StringType(), nullptr);
+
+  GtkWidget* widget = GetDialogWidget();
+  ASSERT_TRUE(widget);
+  EXPECT_EQ(SelectFileDialogLinuxGtk::GetSelectedFilterNameForTesting(widget),
+            "Custom Files (*.text, *.txt, *.xml)");
+}
+
 }  // namespace gtk

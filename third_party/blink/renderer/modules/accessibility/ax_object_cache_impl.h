@@ -33,6 +33,7 @@
 #include <utility>
 
 #include "base/gtest_prod_util.h"
+#include "base/memory/values_equivalent.h"
 #include "third_party/blink/public/mojom/input/input_handler.mojom-blink.h"
 #include "third_party/blink/public/mojom/render_accessibility.mojom-blink.h"
 #include "third_party/blink/public/web/web_ax_enums.h"
@@ -144,13 +145,20 @@ class MODULES_EXPORT AXObjectCacheImpl : public AXObjectCacheBase {
   // root as the focus. This is more likely more likely in a fuzzer than in real
   // content (e.g. focus is inside of an unused image map's <area>).
   // * If the focus is on an AXObject that's not part of the included subtree
-  // that will be serialized, return the included ancestor. This is rare because
-  // focusable objects are generally part of the included subtree.
+  // that will be serialized, return the document root if the element cannot
+  // take focus (for example, `display: none` before Blink's async focus fixup
+  // clears DOM focus); otherwise return the included ancestor. The ancestor
+  // fallback is rare because focusable objects are generally part of the
+  // included subtree.
   AXObject* FocusedObject() const;
   // Always return a focused object, even if it's in an aria-hidden subtree.
   // Use this method if side effects are ok, otherwise use FocusedObject().
-  // * If the focus is inside an aria-hidden subtree, discard the illegal
-  // aria-hidden and restore the subtree, then return the new AXObject.
+  // * If the focused element is not in the included subtree and cannot take
+  // focus (for example, `display: none` before focus fixup), do not discard
+  // `aria-hidden` on an ancestor; return the document root instead.
+  // * Otherwise, if the focus is inside an aria-hidden subtree, discard the
+  // illegal `aria-hidden` and restore the subtree, then return the new
+  // AXObject.
   AXObject* EnsureFocusedObject();
 
   const ui::AXMode& GetAXMode() const override;
@@ -260,14 +268,19 @@ class MODULES_EXPORT AXObjectCacheImpl : public AXObjectCacheBase {
   // tree traversal is safe and there are no slot assignments pending.
   // To remove only included nodes, use RemoveIncludedSubtree(), which can be
   // called at any time.
-  // If |remove_root|, remove the root of the subtree, otherwise only
+  // If `remove_root`, remove the root of the subtree, otherwise only
   // descendants are removed.
-  // If |notify_parent|, call ChildrenChanged() on the parent.
-  // If |only_layout_objects|, will only remove nodes in the subtree that
-  // corresponded with an AXLayoutObject (useful for subtrees that lose layout).
+  // If `notify_parent`, call `ChildrenChanged()` on the parent.
+  // If `dom_children_already_removed` is true, skip the recursive DOM child
+  // traversal (for example, when `ContainerNode::DetachLayoutTree` has already
+  // detached all DOM children in post-order).
   void RemoveSubtree(const Node*) override;
   void RemoveSubtree(const Node*, bool remove_root) override;
   void RemoveSubtree(const Node*, bool remove_root, bool notify_parent);
+  void RemoveSubtree(const Node*,
+                     bool remove_root,
+                     bool notify_parent,
+                     bool dom_children_already_removed) override;
 
   // Remove the cached subtree of included AXObjects. If |remove_root| is false,
   // then only descendants will be removed. To remove unincluded AXObjects as
@@ -311,8 +324,6 @@ class MODULES_EXPORT AXObjectCacheImpl : public AXObjectCacheBase {
     AXObjectCacheImpl& cache_;
     bool was_in_cached_attribute_values_update_;
   };
-
-  const Element* RootAXEditableElement(const Node*) override;
 
   // Called when aspects of the style (e.g. color, alignment) change.
   void StyleChanged(const LayoutObject*,
@@ -624,12 +635,12 @@ class MODULES_EXPORT AXObjectCacheImpl : public AXObjectCacheBase {
   // Sends the location changes over mojo to the browser process.
   void SerializeLocationChanges();
 
-  // This method is used to fulfill AXTreeSnapshotter requests.
+  // This method is used to fulfill accessibility tree snapshot requests.
   void SerializeEntireTreeAndDispose(
       size_t max_nodes,
       base::TimeDelta timeout,
       ui::AXTreeUpdate*,
-      std::set<ui::AXSerializationErrorFlag>* out_error) override;
+      ui::AXSerializationErrorFlagSet* out_error) override;
 
   // Marks an object as dirty to be serialized in the next serialization.
   // If |subtree| is true, the entire subtree is dirty.
@@ -836,9 +847,19 @@ class MODULES_EXPORT AXObjectCacheImpl : public AXObjectCacheBase {
   HeapVector<Member<AXObject>> GetOrComputeAriaRadioButtonGroupMembers(
       AXObject* radiogroup);
 
+  // Whether a <menuitemradio> has been exposed as a radio button because its
+  // menu violates its content model. See `has_menu_radio_in_violation_mode_`.
+  void SetHasMenuRadioInViolationMode() {
+    has_menu_radio_in_violation_mode_ = true;
+  }
+  bool HasMenuRadioInViolationMode() const {
+    return has_menu_radio_in_violation_mode_;
+  }
+
   // Called when the children of `obj` changed. If `obj` is within an ARIA
   // radiogroup, records the radiogroup so that all of its radios are marked
   // dirty (their radioGroupIds may have changed) before the tree is finalized.
+  // Does the same for the radio group of <menuitemradio>s exposed as radios.
   void AriaRadioGroupChildrenChanged(AXObject* obj);
 
   bool HasCachedDataForNodesOnLine() const {
@@ -948,6 +969,7 @@ class MODULES_EXPORT AXObjectCacheImpl : public AXObjectCacheBase {
   // Helper to remove the object from the cache.
   // Most callers should be using Remove(AXObject) instead.
   void Remove(AXID, bool notify_parent);
+  void RemoveNodeWithAXID(Node* node, AXID axid, bool notify_parent);
   // Helper to clean up any references to the AXObject's AXID.
   void RemoveReferencesToAXID(AXID);
 
@@ -957,6 +979,7 @@ class MODULES_EXPORT AXObjectCacheImpl : public AXObjectCacheBase {
   void RemoveSubtreeInternal(const Node*,
                              bool remove_root,
                              bool notify_parent,
+                             bool dom_children_already_removed,
                              HashSet<AXID>& removing_subtree_axids);
 
   HeapMojoRemote<mojom::blink::RenderAccessibilityHost>&
@@ -1025,6 +1048,7 @@ class MODULES_EXPORT AXObjectCacheImpl : public AXObjectCacheBase {
       ax::mojom::blink::Action event_from_action);
   void MarkAXSubtreeDirty(AXObject*);
   void MarkDocumentDirtyWithCleanLayout();
+  void ClearPendingSerializationState();
 
   // Given an object to mark dirty or fire an event on, return an object
   // included in the tree that can be used with the serializer, or null if there
@@ -1167,7 +1191,6 @@ class MODULES_EXPORT AXObjectCacheImpl : public AXObjectCacheBase {
   AXID AssociateAXID(AXObject*, AXID use_axid = 0);
 
   void TextChanged(Node*);
-  bool NodeIsTextControl(const Node*);
   AXObject* NearestExistingAncestor(Node*);
 
   Settings* GetSettings();
@@ -1235,8 +1258,6 @@ class MODULES_EXPORT AXObjectCacheImpl : public AXObjectCacheBase {
   void SetMaxPendingUpdatesForTesting(wtf_size_t max_pending_updates) {
     max_pending_updates_ = max_pending_updates;
   }
-
-  void UpdateNumTreeUpdatesQueuedBeforeLayoutHistogram();
 
   // Invalidates the bounding boxes of fixed or sticky positioned objects which
   // should be updated when the scroll offset is changed. Like
@@ -1352,7 +1373,7 @@ class MODULES_EXPORT AXObjectCacheImpl : public AXObjectCacheBase {
   };
 
   RadioButtonGroup* GetCachedRadioButtonGroup(HTMLInputElement* radio_button);
-  void RemoveFromRadioButtonGroupCache(AXID id);
+  void RemoveFromRadioButtonGroupCache(AXObject* obj);
   RadioButtonGroup* ComputeAndCacheRadioButtonGroup(
       HTMLInputElement* radio_button,
       AXObject* ax_object);
@@ -1369,6 +1390,21 @@ class MODULES_EXPORT AXObjectCacheImpl : public AXObjectCacheBase {
   // serialization. Populated by AriaRadioGroupChildrenChanged() and processed
   // by MarkAriaRadioGroupMembersDirty() before the tree is finalized.
   HashSet<AXID> aria_radiogroups_with_changed_membership_;
+
+  // Radio group elements of <menuitemradio>s (<fieldset>, <menulist>, or
+  // <menubar>) in a menu that violates its content model, whose membership may
+  // have changed since the last serialization. Populated by
+  // AriaRadioGroupChildrenChanged() and processed by
+  // MarkAriaRadioGroupMembersDirty() before the tree is finalized.
+  HashSet<AXID> menu_radio_groups_with_changed_membership_;
+
+  // Set when a <menuitemradio>'s role is computed as a radio button because
+  // its menu violates its content model, and never cleared. When false,
+  // AXNodeObject::MenuRadioGroupForChildrenChanged() skips its DOM walk, so
+  // pages without such radios don't pay for it. It is set from role
+  // computation rather than when the menu enters violation mode, so that it is
+  // also set when the cache is created after the menu is already violated.
+  bool has_menu_radio_in_violation_mode_ = false;
 
   // HTML radio button peers whose group had a member removed during immediate
   // tree updates. Deferred to `MarkAriaRadioGroupMembersDirty()` so peer
@@ -1394,13 +1430,51 @@ class MODULES_EXPORT AXObjectCacheImpl : public AXObjectCacheBase {
   AXID current_menu_list_axid_ = 0;
 
   // Known locations and sizes of bounding boxes that are known to have been
-  // serialized as well as their scroll offsets.
+  // serialized as well as their scroll offsets. Unpacks `ui::AXRelativeBounds`
+  // fields inline so that `cached_bounding_boxes_` can zero-initialize empty
+  // buckets with `kEmptyValueIsZero = true` instead of invoking out-of-line
+  // `ui::AXRelativeBounds` constructors for every empty bucket, and can update
+  // existing entries in-place.
   struct CachedLocationChange {
-    ui::AXRelativeBounds bounds;
-    int scroll_x;
-    int scroll_y;
+    AXID offset_container_id = ui::AXNodeData::kInvalidAXID;
+    gfx::RectF bounds;
+    std::unique_ptr<gfx::Transform> transform;
+    int scroll_x = 0;
+    int scroll_y = 0;
+
+    void Set(const ui::AXRelativeBounds& new_bounds,
+             int new_scroll_x,
+             int new_scroll_y) {
+      offset_container_id = new_bounds.offset_container_id;
+      bounds = new_bounds.bounds;
+      if (new_bounds.transform) [[unlikely]] {
+        if (transform) {
+          *transform = *new_bounds.transform;
+        } else {
+          transform = std::make_unique<gfx::Transform>(*new_bounds.transform);
+        }
+      } else {
+        transform.reset();
+      }
+      scroll_x = new_scroll_x;
+      scroll_y = new_scroll_y;
+    }
+
+    bool BoundsEquals(const ui::AXRelativeBounds& other) const {
+      return offset_container_id == other.offset_container_id &&
+             bounds == other.bounds &&
+             base::ValuesEquivalent(transform, other.transform);
+    }
   };
-  HashMap<AXID, CachedLocationChange> cached_bounding_boxes_;
+  struct CachedLocationChangeHashTraits
+      : GenericHashTraits<CachedLocationChange> {
+    static constexpr bool kEmptyValueIsZero = true;
+  };
+  HashMap<AXID,
+          CachedLocationChange,
+          HashTraits<AXID>,
+          CachedLocationChangeHashTraits>
+      cached_bounding_boxes_;
 
   // The list of node IDs whose position is fixed or sticky.
   HashSet<AXID> fixed_or_sticky_node_ids_;
@@ -1493,6 +1567,15 @@ class MODULES_EXPORT AXObjectCacheImpl : public AXObjectCacheBase {
   FRIEND_TEST_ALL_PREFIXES(
       AccessibilityTest,
       CommitAXUpdatesPreservesSerializeImmediatelyAcrossParserPauseAndInFlight);
+  FRIEND_TEST_ALL_PREFIXES(
+      AXObjectCacheSerializationTest,
+      ClearsPendingSerializationQueuesWhenAccessibilityDisabled);
+  FRIEND_TEST_ALL_PREFIXES(
+      AXObjectCacheSerializationTest,
+      ClearsAuxiliarySerializationBuffersWhenAccessibilityDisabled);
+  FRIEND_TEST_ALL_PREFIXES(
+      AXObjectCacheSerializationTest,
+      PreservesPendingSerializationQueuesWithoutEmbeddingToken);
 
   // The ID of the object to fetch image data for.
   AXID image_data_node_id_ = ui::AXNodeData::kInvalidAXID;

@@ -13,6 +13,7 @@
 #import "components/password_manager/core/browser/remote_actor/remote_actor_config.h"
 #import "components/password_manager/core/browser/remote_actor/remote_actor_credential_sharing_result.h"
 #import "components/password_manager/core/common/remote_actor/remote_actor_features.h"
+#import "components/password_manager/ios/features.h"
 #import "components/strings/grit/components_strings.h"
 #import "google_apis/gaia/gaia_id.h"
 #import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
@@ -187,6 +188,27 @@ void DismissBottomSheetWithCancel() {
   config.relaunch_policy = NoForceRelaunchAndResetState;
   config.features_enabled.push_back(
       password_manager::features::kRemoteActorCredentialSharing);
+  if ([self
+          isRunningTest:
+              @selector(
+                  testBottomSheetDismissesOnNoSavedPasswordsWhenFlagDisabled)]) {
+    config.features_disabled.push_back(
+        password_manager::features::kRemoteActorCredentialSharingNoPasswordsUI);
+  } else {
+    config.features_enabled.push_back(
+        password_manager::features::kRemoteActorCredentialSharingNoPasswordsUI);
+  }
+  if ([self
+          isRunningTest:@selector(
+                            testAutoShareWithConsentIgnoredWhenFlagDisabled)]) {
+    config.features_disabled.push_back(
+        password_manager::features::
+            kRemoteActorCredentialSharingAlreadyConsented);
+  } else {
+    config.features_enabled.push_back(
+        password_manager::features::
+            kRemoteActorCredentialSharingAlreadyConsented);
+  }
   config.features_disabled.push_back(kEnableNewStartupFlow);
   return config;
 }
@@ -204,6 +226,8 @@ void DismissBottomSheetWithCancel() {
                    @"Failed to clean up test server.");
   }
   [ReauthenticationAppInterface mockReauthenticationModuleShouldSkipReAuth:YES];
+  [ReauthenticationAppInterface mockReauthenticationModuleExpectedResult:
+                                    ReauthenticationResult::kSuccess];
   [RemoteActorCredentialBottomSheetAppInterface resetRemoteActorEndpoints];
   [RemoteActorCredentialBottomSheetAppInterface cleanUpRemoteActorKeychain];
   GREYAssertTrue([PasswordSettingsAppInterface clearPasswordStores],
@@ -231,6 +255,15 @@ void DismissBottomSheetWithCancel() {
 // Signs in, saves a credential to the account store for each of `suggestions`
 // and opens a valid Remote Actor URL for `kRequestDomain`.
 - (void)openRemoteActorURLWithSuggestions:(NSArray<NSString*>*)suggestions {
+  [self openRemoteActorURLWithSuggestions:suggestions
+                  userHasAlreadyConsented:NO];
+}
+
+// Signs in, saves a credential to the account store for each of `suggestions`
+// and opens a valid Remote Actor URL for `kRequestDomain` with
+// `userHasAlreadyConsented`.
+- (void)openRemoteActorURLWithSuggestions:(NSArray<NSString*>*)suggestions
+                  userHasAlreadyConsented:(BOOL)userHasAlreadyConsented {
   FakeSystemIdentity* fakeIdentity = [FakeSystemIdentity fakeIdentity1];
   [SigninEarlGrey signinWithFakeIdentity:fakeIdentity];
 
@@ -241,7 +274,8 @@ void DismissBottomSheetWithCancel() {
 
   NSString* urlString = [RemoteActorCredentialBottomSheetAppInterface
       createValidRemoteActorURLForDomain:kRequestDomain
-                                  gaiaID:fakeIdentity.gaiaId.ToNSString()];
+                                  gaiaID:fakeIdentity.gaiaId.ToNSString()
+                 userHasAlreadyConsented:userHasAlreadyConsented];
   GREYAssertNotNil(urlString, @"Failed to create valid Remote Actor URL.");
 
   [ChromeEarlGrey sceneOpenURL:GURL(base::SysNSStringToUTF8(urlString))];
@@ -412,6 +446,120 @@ void DismissBottomSheetWithCancel() {
       performAction:grey_tap()];
   [ChromeEarlGrey
       waitForUIElementToDisappearWithMatcher:backToGeminiButtonMatcher];
+}
+
+// Tests that navigating to a valid Remote Actor URL for a domain without saved
+// passwords finishes immediately with `kNoPasswordsFound` and dismisses the
+// bottom sheet when `kRemoteActorCredentialSharingNoPasswordsUI` is disabled.
+- (void)testBottomSheetDismissesOnNoSavedPasswordsWhenFlagDisabled {
+  [self openRemoteActorURLWithSuggestions:@[]];
+
+  WaitForResult(RemoteActorCredentialSharingResult::kNoPasswordsFound);
+  [ChromeEarlGrey
+      waitForUIElementToDisappearWithMatcher:
+          grey_accessibilityID(kConfirmationAlertTitleAccessibilityIdentifier)];
+}
+
+// Tests that when `user_has_already_consented` is true and only one credential
+// matches, the bottom sheet immediately uploads without waiting for user tap
+// or device reauthentication, records `kSuccess`, and dismisses.
+- (void)testAutoShareWithConsentSingleCredential {
+  [self startFakeRemoteActorServices];
+  // Configure reauth to block and fail if triggered, verifying it is skipped.
+  [ReauthenticationAppInterface mockReauthenticationModuleExpectedResult:
+                                    ReauthenticationResult::kFailure];
+  [ReauthenticationAppInterface mockReauthenticationModuleShouldSkipReAuth:NO];
+
+  [self openRemoteActorURLWithSuggestions:@[ kSuggestion ]
+                  userHasAlreadyConsented:YES];
+
+  WaitForResult(RemoteActorCredentialSharingResult::kSuccess);
+  [ChromeEarlGrey
+      waitForUIElementToDisappearWithMatcher:
+          grey_accessibilityID(kConfirmationAlertTitleAccessibilityIdentifier)];
+}
+
+// Tests that when `user_has_already_consented` is true and multiple credentials
+// match, the bottom sheet requires manual selection and device reauth.
+- (void)testAutoShareWithConsentMultipleCredentials {
+  [self startFakeRemoteActorServices];
+  [ReauthenticationAppInterface mockReauthenticationModuleExpectedResult:
+                                    ReauthenticationResult::kSuccess];
+  [ReauthenticationAppInterface mockReauthenticationModuleShouldSkipReAuth:NO];
+
+  NSArray<NSString*>* suggestions =
+      @[ @"user1@example.com", @"user2@example.com" ];
+  [self openRemoteActorURLWithSuggestions:suggestions
+                  userHasAlreadyConsented:YES];
+
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:Title()];
+  for (NSString* suggestion in suggestions) {
+    [ChromeEarlGrey
+        waitForUIElementToAppearWithMatcher:SuggestionCell(suggestion)];
+  }
+  [[EarlGrey selectElementWithMatcher:
+                 grey_accessibilityID(
+                     kConfirmationAlertSubtitleAccessibilityIdentifier)]
+      assertWithMatcher:grey_sufficientlyVisible()];
+  [[EarlGrey selectElementWithMatcher:LearnMoreLink()]
+      assertWithMatcher:grey_notNil()];
+  [[EarlGrey selectElementWithMatcher:AllowButton()]
+      assertWithMatcher:grey_sufficientlyVisible()];
+  chrome_test_util::GREYAssertErrorNil(
+      [MetricsAppInterface expectTotalCount:0 forHistogram:kResultHistogram]);
+
+  [[EarlGrey selectElementWithMatcher:AllowButton()] performAction:grey_tap()];
+
+  // The bottom sheet stays open waiting for device reauthentication.
+  [[EarlGrey selectElementWithMatcher:Title()]
+      assertWithMatcher:grey_sufficientlyVisible()];
+  chrome_test_util::GREYAssertErrorNil(
+      [MetricsAppInterface expectTotalCount:0 forHistogram:kResultHistogram]);
+
+  [ReauthenticationAppInterface mockReauthenticationModuleReturnMockedResult];
+
+  [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:Title()];
+  WaitForResult(RemoteActorCredentialSharingResult::kSuccess);
+}
+
+// Tests that when `kRemoteActorCredentialSharingAlreadyConsented` is disabled,
+// `user_has_already_consented` is ignored even with a single matching
+// credential, requiring manual confirmation and device reauthentication.
+- (void)testAutoShareWithConsentIgnoredWhenFlagDisabled {
+  [self startFakeRemoteActorServices];
+  [ReauthenticationAppInterface mockReauthenticationModuleExpectedResult:
+                                    ReauthenticationResult::kSuccess];
+  [ReauthenticationAppInterface mockReauthenticationModuleShouldSkipReAuth:NO];
+
+  [self openRemoteActorURLWithSuggestions:@[ kSuggestion ]
+                  userHasAlreadyConsented:YES];
+
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:Title()];
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:SuggestionCell(kSuggestion)];
+  [[EarlGrey selectElementWithMatcher:
+                 grey_accessibilityID(
+                     kConfirmationAlertSubtitleAccessibilityIdentifier)]
+      assertWithMatcher:grey_sufficientlyVisible()];
+  [[EarlGrey selectElementWithMatcher:LearnMoreLink()]
+      assertWithMatcher:grey_notNil()];
+  [[EarlGrey selectElementWithMatcher:AllowButton()]
+      assertWithMatcher:grey_sufficientlyVisible()];
+  chrome_test_util::GREYAssertErrorNil(
+      [MetricsAppInterface expectTotalCount:0 forHistogram:kResultHistogram]);
+
+  [[EarlGrey selectElementWithMatcher:AllowButton()] performAction:grey_tap()];
+
+  // The bottom sheet stays open waiting for device reauthentication.
+  [[EarlGrey selectElementWithMatcher:Title()]
+      assertWithMatcher:grey_sufficientlyVisible()];
+  chrome_test_util::GREYAssertErrorNil(
+      [MetricsAppInterface expectTotalCount:0 forHistogram:kResultHistogram]);
+
+  [ReauthenticationAppInterface mockReauthenticationModuleReturnMockedResult];
+
+  [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:Title()];
+  WaitForResult(RemoteActorCredentialSharingResult::kSuccess);
 }
 
 @end

@@ -779,6 +779,11 @@ gfx::GpuMemoryBufferHandle SharedImageStub::CreateSharedImageWithHandle(
 
 bool SharedImageStub::ValidateGpuMemoryBufferHandle(
     const gfx::GpuMemoryBufferHandle& buffer_handle) {
+  if (buffer_handle.is_null()) {
+    LOG(ERROR) << "SharedImageStub: GpuMemoryBufferHandle is null.";
+    return false;
+  }
+
   // Shared memory always allowed.
   if (buffer_handle.type == gfx::GpuMemoryBufferType::SHARED_MEMORY_BUFFER) {
     return true;
@@ -788,6 +793,19 @@ bool SharedImageStub::ValidateGpuMemoryBufferHandle(
   if (channel_->client_type() == viz::mojom::GpuClientType::kRenderer) {
     LOG(ERROR) << "AHardwareBuffers are not allowed from renderer processes";
     return false;
+  }
+#endif
+
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+  if (channel_->client_type() == viz::mojom::GpuClientType::kRenderer) {
+    if (buffer_handle.type == gfx::GpuMemoryBufferType::NATIVE_PIXMAP) {
+      auto modifier = buffer_handle.native_pixmap_handle().modifier;
+      if (modifier != gfx::NativePixmapHandle::kNoModifier &&
+          modifier != gfx::NativePixmapHandle::kLinearModifier) {
+        LOG(ERROR) << "Only linear buffers are allowed from renderer processes";
+        return false;
+      }
+    }
   }
 #endif
 

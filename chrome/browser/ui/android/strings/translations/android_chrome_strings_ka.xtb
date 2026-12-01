@@ -150,7 +150,6 @@
 <translation id="1543035591122163372">გაიარეთ ავტორიზაცია, რომ მიიღოთ თქვენი პაროლები და სხვა მონაცემები <ph name="DEVICE_TYPE" /></translation>
 <translation id="1544084554881119930">გადახდის მეთოდები და მისამართები არ იქნება დაშიფრული. Chrome-ში არსებული დათვალიერების ისტორია არ სინქრონიზდება.
 თქვენი დაშიფრული მონაცემების წაკითხვა შეუძლია მხოლოდ მას, ვინც თქვენი საიდუმლო ფრაზა იცის. საიდუმლო ფრაზა არ იგზავნება Google-ში და არ ინახება მის მიერ. საიდუმლო ფრაზის დავიწყების ან ამ პარამეტრის შეცვლის სურვილის შემთხვევაში, <ph name="BEGIN_LINK" />წაშალეთ Chrome მონაცემები თქვენს ანგარიშში<ph name="END_LINK" />.</translation>
-<translation id="1544826120773021464">თქვენი Google ანგარიშის სამართავად შეეხეთ „ანგარიშის მართვის“ ღილაკს</translation>
 <translation id="1549000191223877751">სხვა ფანჯარაში გადატანა</translation>
 <translation id="1553358976309200471">Chrome-ის განახლება</translation>
 <translation id="1554352084785952638"><ph name="SEARCH_ENGINE" />-ით „<ph name="SEARCH_TERMS" />“-ის მოძიება</translation>
@@ -167,7 +166,6 @@
 <translation id="1600756129506222718"><ph name="TAB_TITLE" />, კონტენტის გასაზიარებელი ჩანართი</translation>
 <translation id="1601378265092360672">დათვალიერების მონაცემები მოიცავს თქვენს დათვალიერების ისტორიას, ქუქი-ჩანაწერებს და საიტის სხვა მონაცემებს, ქეშირებულ სურათებსა და ფაილებს და ღია ჩანართებს</translation>
 <translation id="160275202205869636">ჩართვის შემთხვევაში, მონაცემები გამოიყენება და თქვენს Google ანგარიშში ინახება. გამორთვის შემთხვევაში, მონაცემები მხოლოდ ამ მოწყობილობაზე ინახება.</translation>
-<translation id="160403827062749147">მოგესალმებათ Google Chrome — მსოფლიოში ყველაზე უსაფრთხო ბრაუზერი</translation>
 <translation id="1628019612362412531">{NUM_SELECTED,plural, =1{1 არჩეული ერთეულის ამოშლა}other{# არჩეული ერთეულის ამოშლა}}</translation>
 <translation id="1639239467298939599">იტვირთება</translation>
 <translation id="1641113438599504367">Safe Browsing</translation>
@@ -212,6 +210,7 @@
 <translation id="1820408774134375111">სისტემაში შესვლის ქვედა ფურცელი</translation>
 <translation id="1824902652744048041">შეეხეთ დათვალიერების მონაცემების წაშლის ვარიანტს</translation>
 <translation id="1829244130665387512">გვერდზე ძებნა</translation>
+<translation id="1831587114257679402">შექმნილია უსაფრთხოებისთვის, რომ თავდაჯერებულად დაათვალიეროთ ვები</translation>
 <translation id="1832459821645506983">დიახ, თანახმა ვარ</translation>
 <translation id="1845958458910716240">თქვენი მონაცემების დაცვის მიზნით, მიეცით საშუალება Chrome-ს, გაუუქმოს ნებართვები საიტებს, რომლებზეც ბოლო დროს არ შესულხართ</translation>
 <translation id="1851551847729706116"><ph name="TAB_NAME" /> ზიარდება ამ ჩანართში</translation>
@@ -283,6 +282,7 @@
 <translation id="2122601567107267586">აპის გახსნა ვერ მოხერხდა</translation>
 <translation id="2128579426409352593"><ph name="TAB_TITLE" />, არჩეულია რამდენიმე ჩამაგრებული ჩანართი, რომლებიც აზიარებს კონტენტს</translation>
 <translation id="213279576345780926"><ph name="TAB_TITLE" /> დაიხურა</translation>
+<translation id="2133857665503360653">ხელახლა ჩამოიტვირთოს <ph name="FILE_NAME" /></translation>
 <translation id="2138283760993967204">მართვის ხატულა</translation>
 <translation id="2138632817776076519"><ph name="TAB_TITLE" />, არჩეულია ჩანართი, რომელშიც მიმდინარეობს ჩაწერა</translation>
 <translation id="2141396931810938595">ეფუძნება თქვენს გამოყენების მონაცემებს</translation>
@@ -386,6 +386,7 @@
 <translation id="2496180316473517155">ნახვის ისტორია</translation>
 <translation id="250020030759455918">Chrome-ში იხილავთ როგორც <ph name="SITE_NAME" />-ში შესვლის სტატუსს, ისე დათვალიერების/საიტის მონაცემებს</translation>
 <translation id="2501278716633472235">უკან დაბრუნება</translation>
+<translation id="2505742559092758182">{COUNT,plural, =1{მიმდინარეობს # ჩამოტვირთვა}other{მიმდინარეობს # ჩამოტვირთვა}}</translation>
 <translation id="2510106555128151389">მიმდინარეობს <ph name="WEBAPK_NAME" />-ის ინსტალაცია...</translation>
 <translation id="2512234228327349533">შეძენის ვარიანტების ძიება</translation>
 <translation id="2513403576141822879">კონფიდენციალურობასთან, უსაფრთხოებასთან და მონაცემთა შეგროვებასთან დაკავშირებული სხვა პარამეტრებისთვის იხილეთ <ph name="BEGIN_LINK" />სინქრონიზაცია და Google-ის სერვისები<ph name="END_LINK" /></translation>
@@ -449,6 +450,7 @@
 <translation id="2762000892062317888">ახლახან</translation>
 <translation id="276378135349383280">Gemini-ს ჩვენება ქვედა ხელსაწყოთა ზოლში</translation>
 <translation id="276969039800130567">შესულია, როგორც <ph name="USER_EMAIL_ADDRESS" />.</translation>
+<translation id="2770082596325051055">დაპაუზდეს <ph name="FILE_NAME" /></translation>
 <translation id="2777555524387840389">დარჩენილია <ph name="SECONDS" /> წმ</translation>
 <translation id="2779651927720337254">ვერ მოხერხდა</translation>
 <translation id="2781151931089541271">დარჩენილია 1 წმ</translation>
@@ -530,6 +532,7 @@
 <translation id="3036750288708366620"><ph name="BEGIN_LINK" />მიიღეთ დახმარება<ph name="END_LINK" /></translation>
 <translation id="3037177537145227281">ფასისთვის თვალის მიდევნება</translation>
 <translation id="3037517125981011456">გამოაჩენს Chrome-ში შესვლის მოთხოვნებს</translation>
+<translation id="3038505649933066250">თარიღით გაფილტვრა</translation>
 <translation id="3044436568790455247">„მოწყობილობის არჩევა“ გახსნილია სრულ სიმაღლეზე.</translation>
 <translation id="3057938290530993634">ხანგრძლივად შეეხეთ თქვენი ყველაზე ხშირად მონახულებული ვებსაიტების ჩასამაგრებლად, რათა შემდეგ ჯერზე მარტივად მიიღოთ მათზე წვდომა</translation>
 <translation id="3060635849835183725">{BOOKMARKS_COUNT,plural, =1{<ph name="BOOKMARKS_COUNT_ONE" /> სანიშნე}other{<ph name="BOOKMARKS_COUNT_MANY" /> სანიშნე}}</translation>
@@ -576,6 +579,7 @@
 <translation id="3243650379537999343">გათამაშება</translation>
 <translation id="3244271242291266297">თთ</translation>
 <translation id="3245429137663807393">თუ თქვენ აზიარებთ Chrome-ის მოხმარების ანგარიშებსაც, ეს ანგარიშები ასევე მოიცავს თქვენ მიერ მონახულებულ URL-ებს</translation>
+<translation id="3248185426436836442">მომლოდინე</translation>
 <translation id="3250563604907490871">სურათების აღწერა გაგრძელდება, როცა Wi-Fi ქსელს დაუკავშირდებით</translation>
 <translation id="3254409185687681395">ამ გვერდის სანიშნეებში დამატება</translation>
 <translation id="3265093782546847662"><ph name="DOMAIN" />-ის ყველა გვერდი</translation>
@@ -695,6 +699,7 @@
 <translation id="3740290940447881599">დარწმუნდით, რომ ეს საიტი სანდოა</translation>
 <translation id="3740525748616366977">ამ მოწყობილობაზე ხმოვანი ძიება მიუწვდომელია</translation>
 <translation id="3749289110408117711">ფაილის სახელი</translation>
+<translation id="3751708358601675711">ფასისთვის თვალის მიდევნების რედაქტირება</translation>
 <translation id="3756823472711156529">ჯგუფის აღდგენა</translation>
 <translation id="3759306015475526475">გამოყენებისა და ავარიულად გათიშვის მონაცემების პარამეტრების მართვა</translation>
 <translation id="3763110477555836428">ამ ბარათით შეკვეთის გაფორმებისას მოხდება ვირტუალური ბარათის ნომრის შეყვანა, რათა ბარათის რეალური დეტალები დაცული იყოს. მართეთ Google საფულეში. <ph name="BEGIN_LINK1" />შეიტყვეთ მეტი ვირტუალური ბარათების შესახებ<ph name="END_LINK1" /></translation>
@@ -787,6 +792,7 @@
 <translation id="4121654769234887259">ამ პაროლის დამახსოვრება არ დაგჭირდებათ. ის შეინახება Google პაროლების მმართველში <ph name="USERNAME" />-ისთვის.</translation>
 <translation id="4128312955780560730">ინკოგნიტო ჩანართების ჩაკეტვა</translation>
 <translation id="4132137475637520539">ყველას, ვისაც ბმული აქვს, შეეძლოს გაწევრიანება</translation>
+<translation id="4132969033912447558">გაგრძელდეს <ph name="FILE_NAME" /></translation>
 <translation id="4136632885151622181"><ph name="TAB_TITLE" />, არჩეულია რამდენიმე ჩამაგრებული ჩანართი, რომლებშიც მიმდინარეობს ჩაწერა</translation>
 <translation id="4137746084635924146">მოწყობილობის ამჟამინდელი ენა</translation>
 <translation id="414128724510021958">ნაგულისხმევად მოთხოვნილია დესკტოპის საიტები</translation>
@@ -862,7 +868,6 @@
 <translation id="4374192654218566997">\n\nამ მონაცემების ამოშლა ამ მოწყობილობიდანაც შეგიძლიათ:</translation>
 <translation id="4378154925671717803">ტელეფონი</translation>
 <translation id="4380055775103003110">თუ პრობლემა არ გვარდება, <ph name="SITE_ETLD_PLUS_ONE" />-თან მუშაობის გაგრძელების სხვა ხერხების ცდა შეგიძლიათ.</translation>
-<translation id="4381351546374507910">გაიარეთ ავტორიზაცია, რომ გამოიყენოთ თქვენი სანიშნეები, პაროლები და ავტომატური შევსების მონაცემები თქვენს ყველა მოწყობილობაზე.</translation>
 <translation id="4384468725000734951">ძიებისთვის Sogou გამოიყენება</translation>
 <translation id="4387647248986092471">მანქანის პროფილის ჩაკეტვის მეთოდის შექმნა</translation>
 <translation id="4387817230000841154">ჩამოტვირთვების გახსნა</translation>
@@ -917,6 +922,7 @@
 <translation id="4585793705637313973">გვერდის რედაქტირება</translation>
 <translation id="4587589328781138893">საიტები</translation>
 <translation id="4587590257937792551">Chrome-ს აქვს ახალი ქვედა ხელსაწყოთა ზოლი, რომელიც შექმნილია კომფორტის მიზნით. ნებისმიერ დროს შეგიძლიათ უკან გადართვა <ph name="BEGIN_LINK" />პარამეტრებიდან<ph name="END_LINK" />.</translation>
+<translation id="4592634244097223647">Google-ისთვის ამ სურათის შესახებ შეკითხვა</translation>
 <translation id="4594952190837476234">ეს ხაზგარეშე გვერდი თარიღდება <ph name="CREATION_TIME" />-ით და შეიძლება განსხვავდებოდეს ონლაინ-ვერსიისგან.</translation>
 <translation id="4595237294768457124">გახსენით ახალი ჩანართის გვერდი</translation>
 <translation id="4595276580892809760">სურათების მიმაგრება გალერეიდან</translation>
@@ -976,7 +982,6 @@
 <translation id="4777866634702576038">წაიშალოს ჩანართების ეს ჯგუფი?</translation>
 <translation id="4778653490315793244">საჩვენებელი ჯერ არაფერია</translation>
 <translation id="4782929588435725897"><ph name="SEARCH_ENGINE" /> თქვენი ნაგულისხმევი საძიებო სისტემაა</translation>
-<translation id="4784349455504343791"><ph name="WEBSITE_ORIGIN" /> ითხოვს, გამოიყენოს თქვენი პერსონალური ინფორმაცია თქვენი ციფრული საფულიდან.</translation>
 <translation id="4787736314074622408">გსურთ, წაშალოთ <ph name="ITEM_TITLE" />?</translation>
 <translation id="4793679854893018356">შეიტყვეთ, როგორ ზრუნავს Chrome თქვენს უსაფრთხოებაზე</translation>
 <translation id="4794291718671962615">(<ph name="MEGABYTES" />) <ph name="URL" /></translation>
@@ -1123,7 +1128,6 @@
 <translation id="5370504953185181057"><ph name="TAB_TITLE" />, ჩამაგრებულია ინკოგნიტო ჩანართი, რომელიც აზიარებს კონტენტს</translation>
 <translation id="5375374982898812658">თქვენ მყისიერად დაკარგავთ წვდომას ჩანართების ჯგუფზე „<ph name="GROUP_NAME" />“ და ის ამოიშლება თქვენი ყველა მოწყობილობიდან</translation>
 <translation id="537865165090710757">შენახვა და გაზიარება</translation>
-<translation id="5390367025924544771"><ph name="WEBSITE_ORIGIN" /> ითხოვს, გამოიყენოს თქვენი პერსონალური ინფორმაცია თქვენი ციფრული საფულიდან. განაგრძეთ მხოლოდ იმ შემთხვევაში, თუ ენდობით ამ საიტს. სახიფათო საიტებმა შეიძლება გაგამჟღავნებინოთ ისეთი ინფორმაცია, როგორიცაა თქვენი იურიდიული სახელი ან ID ნომერი.</translation>
 <translation id="5395376160638294582">იზრუნეთ, რომ ყოველთვის გამოიყენოთ Chrome-ის მონაცემები თქვენს Google ანგარიშში</translation>
 <translation id="5397794290049113714">თქვენ</translation>
 <translation id="539881862970320163">შემოთავაზებულია ძლიერი პაროლი. კლავიატურა დამალულია.</translation>
@@ -1135,6 +1139,7 @@
 <translation id="5415871492522952905">თქვენს ყველა მოწყობილობაზე გექნებათ ისტორია და ჩანართები, რომ მიტოვებული საქმის გაგრძელება შეძლოთ</translation>
 <translation id="542073632571549028"><ph name="MEMBER_FULL_NAME" /> (<ph name="EMAIL" />) მყისიერად დაკარგავს წვდომას „<ph name="GROUP_NAME" />“-ის ჩანართების ჯგუფზე</translation>
 <translation id="5424588387303617268">ხელმისაწვდომია <ph name="GIGABYTES" /> გბაიტი</translation>
+<translation id="5430861625274552852">დასვით შეკითხვა გვერდის კონტენტის შესახებ ან შეადარეთ ჩანართები</translation>
 <translation id="543271133149552180"><ph name="TAB_TITLE" />, არჩეულია რამდენიმე ინკოგნიტო ჩანართი ეკრანი ეკრანში რეჟიმში</translation>
 <translation id="5436928407363358055">მარტივად რომ განაგრძოთ იქიდან, სადაც გაჩერდით, დაასინქრონეთ თქვენი ისტორია და ჩანართები</translation>
 <translation id="5438292632479953702">ხელახლა ჩამოტვირთვა</translation>
@@ -1171,6 +1176,7 @@
 <translation id="557018954714092179">ახალი საქაღალდის შექმნა</translation>
 <translation id="5578795271662203820">ამ გამოსახულების ძიება <ph name="SEARCH_ENGINE" />-ში</translation>
 <translation id="558563010977877295">კონკრეტული გვერდის ან გვერდების ნაკრების გახსნა</translation>
+<translation id="5594132774273121146">მომხმარებელი და ანგარიში</translation>
 <translation id="5596627076506792578">დამატებითი ვარიანტები</translation>
 <translation id="5599455543593328020">ინკოგნიტო რეჟიმი</translation>
 <translation id="5601180634394228718">გადადით <ph name="BEGIN_LINK" />Google სერვისებზე<ph name="END_LINK" />, რომ გაეცნოთ მეტ პარამეტრს, რომლებიც იყენებს მონაცემებს Chrome-ში ფუნქციების თქვენზე მოსარგებად.</translation>
@@ -1228,6 +1234,7 @@
 <translation id="583281660410589416">უცნობი</translation>
 <translation id="5833984609253377421">ბმულის გაზიარება</translation>
 <translation id="5839058148541733625">Chrome დინოზავრი</translation>
+<translation id="5839059463554891940">უსაფრთხოება და დაცვა</translation>
 <translation id="5841444063256914865">მაინც გსურთ, ჩამოტვირთოთ „<ph name="FILE_NAME" />“?</translation>
 <translation id="5847265694842662173">Chrome-მა შეწყვიტა წესების დამრღვევი და გამოუყენებელი საიტების მიერ შეტყობინებების გაგზავნა</translation>
 <translation id="5848257610304005265">გსურთ, PDF გახსნათ <ph name="APP_NAME" />-ით?</translation>
@@ -1344,7 +1351,6 @@
 <translation id="6259107733340311168">ორგანიზაციის სიგნალების პასუხისმგებლობის უარყოფის ქვედა ფურცელი გაიხსნა სრულ სიმაღლეზე</translation>
 <translation id="6260260490042862943">საიტის მართვის საშუალებები</translation>
 <translation id="6264376385120300461">მაინც ჩამოტვირთვა</translation>
-<translation id="6264485186158353794">უსაფრთხოებაზე დაბრუნება</translation>
 <translation id="6267106249090587268">შეტყობინებები <ph name="SEPARATOR" /> Chrome-მა ამოშალა ეს ნებართვები სპამის ან შეცდომაში შემყვანი კონტენტის გამო</translation>
 <translation id="6276708887952587684">გვერდის წყაროს ნახვა</translation>
 <translation id="62768169905160414">ვიდეოს კადრის კოპირება</translation>
@@ -1463,7 +1469,6 @@
 <translation id="6659594942844771486">ჩანართი</translation>
 <translation id="666731172850799929">გახსნა <ph name="APP_NAME" />-ში</translation>
 <translation id="6669390930482049506">შემატყობინეთ</translation>
-<translation id="6670742294143102726">აირჩიეთ ერთი ან მეტი ჩანართი თქვენს ძიებაში დასამატებლად</translation>
 <translation id="6671495933530132209">გამოსახულების კოპირება</translation>
 <translation id="6672697278890207089">შეიყვანეთ თქვენი საიდუმლო ფრაზა</translation>
 <translation id="6675622031235530028">დასახურად დააჭირეთ კომბინაციას Ctrl+Q</translation>
@@ -1729,6 +1734,7 @@
 <translation id="7597601275223325603">{NUMBER_OF_TABS,plural, =1{<ph name="TABS_COUNT_ONE" /> სტანდარტული ჩანართი}other{<ph name="TABS_COUNT_MANY" /> სტანდარტული ჩანართი}}</translation>
 <translation id="7603168929588204083">თარიღი არასწორია</translation>
 <translation id="7605594153474022051">სინქრონიზაცია არ მუშაობს</translation>
+<translation id="7607002721634913082">დაპაუზებული</translation>
 <translation id="7608245556672190037">Chrome Finds-ზე ცალსახა თანხმობის გვერდი გაიხსნა სრულ სიმაღლეზე</translation>
 <translation id="7612619742409846846">Google-ში შესულია:</translation>
 <translation id="7612989789287281429">მიმდინარეობს შესვლა…</translation>
@@ -1837,6 +1843,7 @@
 <translation id="800155843932969169">შექმენით და შეინახეთ პაროლები დაცულად, შედით სისტემაში უფრო სწრაფად და აღმოაჩინეთ ხარვეზები თქვენივე უსაფრთხოებისთვის</translation>
 <translation id="8004582292198964060">ბრაუზერი</translation>
 <translation id="8006630792898017994">შორისი ან Tab</translation>
+<translation id="802154636333426148">ჩამოტვირთვა ვერ მოხერხდა</translation>
 <translation id="8023190977980579548"><ph name="TAB_TITLE" />, არჩეულია რამდენიმე ჩამაგრებული ინკოგნიტო ჩანართი, რომლებიც აზიარებს კონტენტს</translation>
 <translation id="8025972204417227828">ახლის დამატება</translation>
 <translation id="8027863900915310177">აირჩიეთ, სად გსურთ ჩამოტვირთვა</translation>
@@ -1844,6 +1851,7 @@
 <translation id="8032569120109842252">თვალს ადევნებთ</translation>
 <translation id="8035522026858423976"><ph name="TAB_TITLE" />, არჩეულია დადუმებული ინკოგნიტო ჩანართი</translation>
 <translation id="8036587585440959897">ზოგიერთ გაფართოებას შეუძლია საძიებო სისტემების დამატება Chrome-ში.</translation>
+<translation id="803703704549420287">ფილტრების გასუფთავება</translation>
 <translation id="8037750541064988519">დარჩენილია <ph name="DAYS" /> დღე</translation>
 <translation id="8037801708772278989">შემოწმდა რამდენიმე წამის წინ</translation>
 <translation id="804335162455518893">SD ბარათი ვერ მოიძებნა</translation>
@@ -1885,6 +1893,7 @@
 <translation id="8152331954420209374">Lens-ზე გადასვლა</translation>
 <translation id="8153206878708357851">კურსორით დათვალიერების გადართვა</translation>
 <translation id="8154784523622173959">ამ გვერდის ფონის პერსონალიზება</translation>
+<translation id="8161480780962562636">შეამოწმეთ თქვენი პაროლების დაცულობა, გაარკვიეთ, ისინი გატეხილი ხომ არ არის და მიიღეთ რჩევები, რომ ონლაინ უკეთ დაიცვათ საკუთარი უსაფრთხოება</translation>
 <translation id="8163820386638255770">თქვენს Google ანგარიშში პაროლები რომ გამოიყენოთ და შეინახოთ, დაადასტურეთ ვინაობა</translation>
 <translation id="8174047975335711832">მოწყობილობის ინფორმაცია</translation>
 <translation id="8175940240143658258">{ARCHIVED_TAB_COUNT,plural, =1{(1) არააქტიური ერთეული}other{(#) არააქტიური ერთეული}}</translation>
@@ -1899,7 +1908,6 @@
 <translation id="8210770465353466621">აქ იპოვით თქვენს ჩანართებს</translation>
 <translation id="8212799748012101103">ჩანართებში ძიების გახსნა</translation>
 <translation id="8215740705341534369">გვერდითა ფურცელი</translation>
-<translation id="8218622182176210845">თქვენი ანგარიშის სამართავად</translation>
 <translation id="8221985041778490865">მიმდინარეობს დათვალიერების მონაცემების წაშლა</translation>
 <translation id="8223642481677794647">არხის ბარათის მენიუ</translation>
 <translation id="82296173028782770">დაარედაქტირეთ საძიებო ფრაზა: <ph name="SEARCH_QUERY" /></translation>
@@ -2030,6 +2038,7 @@
 <translation id="8676789164135894283">დადასტურება შესვლისთვის</translation>
 <translation id="867914734596684889">სანიშნეების ზოლის ჩვენება ან დამალვა</translation>
 <translation id="8683039184091909753">სურათი</translation>
+<translation id="8687103160920393343">გაუქმდეს <ph name="FILE_NAME" /></translation>
 <translation id="8688183792442786085"><ph name="TAB_TITLE" />, არჩეული ჩანართი</translation>
 <translation id="8694622119922491927"><ph name="APP_NAME" /> საჭიროებს ადამიანის ინტერფეისის მოწყობილობებზე (HID) წვდომის ნებართვას ამ საიტისთვის. ამ პარამეტრის შეცვლა მოგვიანებით შეგიძლიათ აქ: პარამეტრები &gt; აპები &gt; სპეციალური წვდომა აპებზე.</translation>
 <translation id="8696297579102085705">თქვენს მოწყობილობებში გაგზავნა</translation>
@@ -2078,6 +2087,7 @@
 <translation id="8865415417596392024">თქვენს ანგარიშში შენახული Chrome მონაცემები</translation>
 <translation id="886968456388055613">გაფილტვრა დამთვალიერებლის მიხედვით</translation>
 <translation id="8872506776304248286">აპში გახსნა</translation>
+<translation id="8876112961028111440">გაიარეთ ავტორიზაცია, რომ გამოიყენოთ თქვენი სანიშნეები, პაროლები, ავტომატური შევსების მონაცემები და სხვა, თქვენს ყველა მოწყობილობაში.</translation>
 <translation id="8880275451109933094">ორგვერდიანი ხედი</translation>
 <translation id="8890668505403261809">მოიძიეთ ინკოგნიტო ჩანართებში</translation>
 <translation id="8892234476517513962">თქვენ უკვე შესული ხართ</translation>
@@ -2158,7 +2168,6 @@
 <translation id="9153056436992761257">აირჩიეთ სასურველი პოზიცია</translation>
 <translation id="9157212632995922070">აირჩიეთ ანგარიში, რომ გახსნათ <ph name="SITE_ETLD_PLUS_ONE" /></translation>
 <translation id="9158770349521403363">მხოლოდ კონტენტის გაზიარება</translation>
-<translation id="9161172953291434881">ანდობთ ამ საიტს თქვენს მონაცემებს?</translation>
 <translation id="916607977885256133">გამოსახულება გამოსახულებაში</translation>
 <translation id="9168847423516963845">გადაიტანეთ მისამართთა ზოლი ქვემოთ</translation>
 <translation id="9169507124922466868">ნავიგაციის ისტორია ნახევრადგახსნილია</translation>

@@ -105,6 +105,11 @@ class MockSharedWorkerFactory : public blink::mojom::SharedWorkerFactory {
     return last_storage_access_api_status_;
   }
 
+  mojo::PendingRemote<blink::mojom::BrowserInterfaceBroker>
+  TakeBrowserInterfaceBroker() {
+    return std::move(browser_interface_broker_);
+  }
+
  private:
   // blink::mojom::SharedWorkerFactory methods:
   void CreateSharedWorker(
@@ -162,6 +167,8 @@ class MockSharedWorkerFactory : public blink::mojom::SharedWorkerFactory {
   // Kept outside of `create_params_` because CheckReceivedCreateSharedWorker()
   // consumes `create_params_`.
   std::optional<net::StorageAccessApiStatus> last_storage_access_api_status_;
+  mojo::PendingRemote<blink::mojom::BrowserInterfaceBroker>
+      browser_interface_broker_;
 };
 
 class MockSharedWorkerClient : public blink::mojom::SharedWorkerClient {
@@ -187,6 +194,7 @@ class MockSharedWorkerClient : public blink::mojom::SharedWorkerClient {
   // Resets the receiver, allowing the caller to simulate losing the connection
   // with the client.
   void ResetReceiver();
+  bool IsDisconnected() const { return is_disconnected_; }
 
   void SetOnReportExceptionCallback(base::OnceClosure callback);
 
@@ -201,6 +209,8 @@ class MockSharedWorkerClient : public blink::mojom::SharedWorkerClient {
   void OnReportException(
       blink::mojom::SharedWorkerExceptionDetailsPtr details) override;
 
+  void OnDisconnect();
+
   mojo::Receiver<blink::mojom::SharedWorkerClient> receiver_{this};
   bool on_created_received_ = false;
   bool on_connected_received_ = false;
@@ -210,6 +220,7 @@ class MockSharedWorkerClient : public blink::mojom::SharedWorkerClient {
       blink::mojom::WebFeature();
   bool on_script_load_failed_ = false;
   bool on_report_exception_received_ = false;
+  bool is_disconnected_ = false;
   blink::mojom::SharedWorkerExceptionDetailsPtr received_details_;
   base::OnceClosure on_report_exception_callback_;
 };

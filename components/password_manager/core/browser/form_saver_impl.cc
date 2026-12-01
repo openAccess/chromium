@@ -46,11 +46,10 @@ void SanitizeFormData(FormData* form) {
 }
 
 // Do the clean up of |matches| after |pending| was just pushed to the store.
-void PostProcessMatches(
-    const PasswordForm& pending,
-    const std::vector<raw_ptr<const PasswordForm, VectorExperimental>>& matches,
-    const std::u16string& old_password,
-    PasswordStoreInterface* store) {
+void PostProcessMatches(const PasswordForm& pending,
+                        const std::vector<raw_ptr<const PasswordForm>>& matches,
+                        const std::u16string& old_password,
+                        PasswordStoreInterface* store) {
   DCHECK(!pending.blocked_by_user);
 
   // Update existing matches in the password store.
@@ -59,17 +58,23 @@ void PostProcessMatches(
         ArePasswordFormUniqueKeysEqual(pending, *match)) {
       continue;
     }
+    const password_manager_util::GetLoginMatchType match_type =
+        password_manager_util::GetMatchType(*match);
+    // Matches that are only grouped (not also PSL or affiliated) belong to
+    // other domains and must not be modified or removed when saving a
+    // credential for the current site.
+    if (match_type == password_manager_util::GetLoginMatchType::kGrouped) {
+      continue;
+    }
     // Delete obsolete empty username credentials.
     const bool same_password = match->password_value == pending.password_value;
     const bool username_was_added =
         match->username_value.empty() && !pending.username_value.empty();
-    const password_manager_util::GetLoginMatchType match_type =
-        password_manager_util::GetMatchType(*match);
     const bool is_affiliated_android_match =
         match_type == password_manager_util::GetLoginMatchType::kAffiliated &&
         affiliations::IsValidAndroidFacetURI(match->signon_realm);
-    // TODO(crbug.com/40262259): include affiliated, grouped website matches
-    // when Android supports them.
+    // TODO(crbug.com/40262259): include affiliated website matches when Android
+    // supports them.
     if (same_password && username_was_added &&
         (match_type == password_manager_util::GetLoginMatchType::kExact ||
          is_affiliated_android_match)) {
@@ -121,7 +126,7 @@ void FormSaverImpl::Unblocklist(const PasswordFormDigest& digest) {
 
 void FormSaverImpl::Save(
     PasswordForm pending,
-    const std::vector<raw_ptr<const PasswordForm, VectorExperimental>>& matches,
+    const std::vector<raw_ptr<const PasswordForm>>& matches,
     const std::u16string& old_password) {
   SanitizeFormData(&pending.form_data);
   pending.date_password_modified = base::Time::Now();
@@ -132,7 +137,7 @@ void FormSaverImpl::Save(
 
 void FormSaverImpl::Update(
     PasswordForm pending,
-    const std::vector<raw_ptr<const PasswordForm, VectorExperimental>>& matches,
+    const std::vector<raw_ptr<const PasswordForm>>& matches,
     const std::u16string& old_password) {
   SanitizeFormData(&pending.form_data);
   if (old_password != pending.password_value) {
@@ -150,7 +155,7 @@ void FormSaverImpl::UpdateWithoutPostProcessing(PasswordForm pending) {
 
 void FormSaverImpl::UpdateReplace(
     PasswordForm pending,
-    const std::vector<raw_ptr<const PasswordForm, VectorExperimental>>& matches,
+    const std::vector<raw_ptr<const PasswordForm>>& matches,
     const std::u16string& old_password,
     const PasswordForm& old_unique_key) {
   SanitizeFormData(&pending.form_data);

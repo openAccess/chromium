@@ -7,6 +7,7 @@
 #include <string_view>
 #include <vector>
 
+#include "base/command_line.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
@@ -64,6 +65,7 @@
 #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
 #include "chrome/browser/ui/views/global_media_controls/media_dialog_view.h"
 #include "chrome/browser/ui/views/location_bar/webui_location_bar.h"
+#include "chrome/browser/ui/views/permissions/permission_prompt_bubble_base_view.h"
 #include "chrome/browser/ui/views/profiles/profile_menu_coordinator.h"
 #include "chrome/browser/ui/views/profiles/profile_menu_view_base.h"
 #include "chrome/browser/ui/views/toolbar/avatar_toolbar_button_interface.h"
@@ -93,6 +95,7 @@
 #include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
+#include "chrome/test/permissions/permission_request_manager_test_api.h"
 #include "components/browser_apis/ui_controllers/toolbar/toolbar_ui_api_data_model.mojom.h"
 #include "components/prefs/pref_service.h"
 #include "components/translate/core/browser/translate_step.h"
@@ -135,7 +138,9 @@
 #include "ui/events/event_constants.h"
 #include "ui/events/test/event_generator.h"
 #include "ui/gfx/range/range.h"
+#include "ui/gfx/switches.h"
 #include "ui/views/bubble/bubble_dialog_model_host.h"
+#include "ui/views/bubble/bubble_frame_view.h"
 #include "ui/views/controls/menu/menu_item_view.h"
 #include "ui/views/controls/menu/menu_model_adapter.h"
 #include "ui/views/controls/menu/menu_runner.h"
@@ -667,9 +672,8 @@ class WebUIToolbarViewsInteractiveUiTest
     if (IsWebUIReloadButtonEnabled()) {
       return CheckJsResultAt(
           WebUIToolbarId(), WebUIReloadButtonDeepQuery(),
-          content::JsReplace(
-              R"(el => (el.showStopIcon == $1 && !el.isDisabled))",
-              expected_mode == ReloadControl::Mode::kStop),
+          content::JsReplace(R"(el => (el.showStopIcon == $1 && !el.disabled))",
+                             expected_mode == ReloadControl::Mode::kStop),
           true);
     } else {
       return Do(base::BindOnce(
@@ -686,9 +690,8 @@ class WebUIToolbarViewsInteractiveUiTest
   StepBuilder ExpectReloadButtonStopModeAndDisabled() {
     StepBuilder step;
     if (IsWebUIReloadButtonEnabled()) {
-      step =
-          CheckJsResultAt(WebUIToolbarId(), WebUIReloadButtonDeepQuery(),
-                          R"(el => (el.showStopIcon && el.isDisabled))", true);
+      step = CheckJsResultAt(WebUIToolbarId(), WebUIReloadButtonDeepQuery(),
+                             R"(el => (el.showStopIcon && el.disabled))", true);
     } else {
       step = Do(base::BindOnce(
           [](ReloadButton* reload_button) {
@@ -2785,9 +2788,11 @@ class WebUIToolbarFocusInteractiveUiTestBase
  public:
   void SetUpOnMainThread() override {
     WebUIAndViewsToolbarInteractiveUiTestBase::SetUpOnMainThread();
-    // Ignore window activation/deactivation changes to make Chrome-internal
-    // focus unaffected by OS events during test execution.
-    views::DisableActivationChangeHandlingForTests();
+    if (!needs_bubbles_) {
+      // Ignore window activation/deactivation changes to make Chrome-internal
+      // focus unaffected by OS events during test execution.
+      views::DisableActivationChangeHandlingForTests();
+    }
     // Enable/pin home and split-tabs buttons so they can be focused.
     browser()->GetProfile()->GetPrefs()->SetBoolean(prefs::kShowHomeButton,
                                                     true);
@@ -2801,6 +2806,9 @@ class WebUIToolbarFocusInteractiveUiTestBase
   }
 
  protected:
+  // Should be called before SetUpOnMainThread().
+  void SetNeedsBubbles() { needs_bubbles_ = true; }
+
   views::View* GetViewForIdentifier(BrowserWindowInterface* browser,
                                     ui::ElementIdentifier el_id) {
     auto* element_tracker_views = views::ElementTrackerViews::GetInstance();
@@ -2847,6 +2855,10 @@ class WebUIToolbarFocusInteractiveUiTestBase
             if (curr.tagName === 'LOCATION-ICON') {
               return 'location-icon-container';
             }
+            if (curr.tagName === 'PAGE-ACTION-ICON' ||
+                curr.tagName === 'PINNED-TOOLBAR-ACTION') {
+              return curr.getAttribute('data-native-id');
+            }
             if (curr.id && curr.id !== 'container' &&
                 curr.id !== 'buttonWrapper' && curr.id !== 'textInput' &&
                 curr.id !== 'button') {
@@ -2864,7 +2876,59 @@ class WebUIToolbarFocusInteractiveUiTestBase
         )JS",
         expected_id));
   }
+
+  bool needs_bubbles_ = false;
 };
+
+// Only 3 navigation controls.
+class WebUIToolbarFocusThreeControlsInteractiveUiTest
+    : public WebUIToolbarFocusInteractiveUiTestBase {
+ public:
+  WebUIToolbarFocusThreeControlsInteractiveUiTest() {
+    feature_list_.InitWithFeatures(
+        {features::kInitialWebUI, features::kWebUIBackForwardButton,
+         features::kWebUIReloadButton,
+         features::kSkipIPCChannelPausingForNonGuests,
+         features::kWebUIInProcessResourceLoadingV2},
+        {features::kWebUILocationBar, features::kWebUIPinnedToolbarActions,
+         features::kWebUIHomeButton, features::kWebUISplitTabsButton});
+  }
+  ~WebUIToolbarFocusThreeControlsInteractiveUiTest() override = default;
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// Test that if no WebUI navigation control is enabled, and we're the first
+// thing in tab order, focus gets transferred correctly (to a non-WebUI target)
+IN_PROC_BROWSER_TEST_F(WebUIToolbarFocusThreeControlsInteractiveUiTest,
+                       FocusToolbarNoNavControlEnabled) {
+  const char kFakeDisabled[] = R"(
+    async(el) => {
+      el.fakeDisabledForTesting = true;
+      await el.updateComplete;
+    }
+  )";
+
+  RunTestSequence(
+      // 1. Wait for toolbar to load.
+      WaitForToolbarLoaded(),
+
+      // Wait for Lit rendering to complete (until Back button is rendered in
+      // shadow DOM).
+      WaitForElementVisible(WebUIToolbarId(),
+                            DeepQuery({"toolbar-app", "#back"})),
+
+      ExecuteJsAt(WebUIToolbarId(), WebUIReloadButtonDeepQuery(),
+                  kFakeDisabled),
+
+      Do(base::BindLambdaForTesting([this]() {
+        chrome::BrowserCommandController::From(browser())->ExecuteCommand(
+            IDC_FOCUS_TOOLBAR);
+      })),
+
+      ExpectFocusedView(kToolbarHomeButtonElementId));
+}
 
 // Test focus traversal of with only WebUI navigation controls.
 class WebUIToolbarFocusMinimalInteractiveUiTest
@@ -3046,6 +3110,14 @@ class WebUIToolbarFocusFullInteractiveUiTest
   base::test::ScopedFeatureList feature_list_;
 };
 
+// Fixture for tests that popup bubbles; it avoids altering activation behavior
+// since that causes trouble with bubble focus.
+class WebUIToolbarFocusWithBubblesInteractiveUiTest
+    : public WebUIToolbarFocusFullInteractiveUiTest {
+ public:
+  WebUIToolbarFocusWithBubblesInteractiveUiTest() { SetNeedsBubbles(); }
+};
+
 IN_PROC_BROWSER_TEST_F(WebUIToolbarFocusFullInteractiveUiTest,
                        KeyboardNavigation) {
   // Navigate to a URL so that back/forward buttons are enabled.
@@ -3122,7 +3194,7 @@ IN_PROC_BROWSER_TEST_F(WebUIToolbarFocusFullInteractiveUiTest,
                   {"toolbar-app", "#pinnedToolbarActions",
                    "pinned-toolbar-action", "toolbar-chip-button"},
                   "el => el.focus()"),
-      ExpectFocusedWebUIElement("pinnedToolbarActions"),
+      ExpectFocusedWebUIElement("kToolbarCopyUrlElementId"),
 
 #if BUILDFLAG(IS_CHROMEOS)
       // ChromeOS has no profile button, so skip to Chrome menu.
@@ -3167,6 +3239,279 @@ IN_PROC_BROWSER_TEST_F(WebUIToolbarFocusFullInteractiveUiTest,
       // Press End -> focuses last pane element (Chrome Menu).
       SendKeyPress(WebUIToolbarId(), ui::VKEY_END),
       ExpectFocusedView(kToolbarAppMenuButtonElementId));
+}
+
+// Mac has very different tab order semantics, so gets different tests.
+#if BUILDFLAG(IS_MAC)
+
+IN_PROC_BROWSER_TEST_F(WebUIToolbarFocusFullInteractiveUiTest,
+                       KeyboardNavigationOff) {
+  // What's accessible via tab on toolbar on Mac is configured via system
+  // keyboard navigation setting. InProcessBrowserTest sets it to true by
+  // default, and so the various *KeyboardNavigation* cases cover that. This
+  // covers the behavior with it off, which turns off tabbing to most things.
+  ui::test::ScopedFakeFullKeyboardAccess::GetInstance()
+      ->set_full_keyboard_access_state(false);
+  // We also need to let the FocusManager know.
+  BrowserView::GetBrowserViewForBrowser(browser())
+      ->GetWidget()
+      ->GetFocusManager()
+      ->SetKeyboardAccessible(false);
+
+  RunTestSequence(
+      // 1. Wait for toolbar to load.
+      WaitForToolbarLoaded(),
+      // Wait for Lit rendering to complete (until Back button is rendered in
+      // shadow DOM).
+      WaitForElementVisible(WebUIToolbarId(),
+                            DeepQuery({"toolbar-app", "#back"})),
+
+      // 2. Focus the toolbar. This should also pick up the new fake keyboard
+      // access status.
+      Do(base::BindLambdaForTesting([this]() {
+        chrome::BrowserCommandController::From(browser())->ExecuteCommand(
+            IDC_FOCUS_TOOLBAR);
+      })),
+      ExpectFocusedWebUIElement("omnibox-text-input")
+
+      // Since we're focused via IDC_FOCUS_TOOLBAR, we're actually trapped,
+      // but we can't really test that, since that's looking for non-changes.
+  );
+}
+
+IN_PROC_BROWSER_TEST_F(WebUIToolbarFocusFullInteractiveUiTest,
+                       KeyboardNavigationOff2) {
+  // What's accessible via tab on toolbar on Mac is configured via system
+  // keyboard navigation setting. InProcessBrowserTest sets it to true by
+  // default, and so the various *KeyboardNavigation* cases cover that. This
+  // covers the behavior with it off, which turns off tabbing to most things.
+  ui::test::ScopedFakeFullKeyboardAccess::GetInstance()
+      ->set_full_keyboard_access_state(false);
+  // We also need to let the FocusManager know.
+  BrowserView::GetBrowserViewForBrowser(browser())
+      ->GetWidget()
+      ->GetFocusManager()
+      ->SetKeyboardAccessible(false);
+
+  RunTestSequence(
+      // 1. Wait for toolbar to load.
+      WaitForToolbarLoaded(),
+      // Wait for Lit rendering to complete (until Back button is rendered in
+      // shadow DOM).
+      WaitForElementVisible(WebUIToolbarId(),
+                            DeepQuery({"toolbar-app", "#back"})),
+
+      // 2. Focus the location bar.
+      Do(base::BindLambdaForTesting([this]() {
+        chrome::BrowserCommandController::From(browser())->ExecuteCommand(
+            IDC_FOCUS_LOCATION);
+      })),
+      ExpectFocusedWebUIElement("omnibox-text-input"),
+
+      // Next Tab skips over the bookmark star, and ends up in the content area.
+      SendKeyPress(kToolbarAppMenuButtonElementId, ui::VKEY_TAB),
+      ExpectFocusedView(ContentsWebView::kContentsWebViewElementId));
+}
+
+IN_PROC_BROWSER_TEST_F(WebUIToolbarFocusWithBubblesInteractiveUiTest,
+                       FocusPermissionNoKeyboardNav) {
+  // Test with keyboard navigation off, unlike fixture default.
+  // Case with it on is covered in
+  // PermissionBubbleWebUILocationBarInteractiveUITest.
+  //    ShiftTabFromOmniboxFocusesBubble
+  ui::test::ScopedFakeFullKeyboardAccess::GetInstance()
+      ->set_full_keyboard_access_state(false);
+  BrowserView::GetBrowserViewForBrowser(browser())
+      ->GetWidget()
+      ->GetFocusManager()
+      ->SetKeyboardAccessible(false);
+
+  auto permission_api =
+      std::make_unique<test::PermissionRequestManagerTestApi>(browser());
+
+  RunTestSequence(
+      // 1. Wait for toolbar to load.
+      WaitForToolbarLoaded(),
+      // Wait for Lit rendering to complete (until Back button is rendered in
+      // shadow DOM).
+      WaitForElementVisible(WebUIToolbarId(),
+                            DeepQuery({"toolbar-app", "#back"})),
+
+      // Request permission.
+      Do(base::BindLambdaForTesting([&]() {
+        permission_api->AddSimpleRequest(
+            browser()
+                ->GetTabStripModel()
+                ->GetActiveWebContents()
+                ->GetPrimaryMainFrame(),
+            permissions::RequestType::kGeolocation);
+      })),
+
+      WaitForShow(PermissionPromptBubbleBaseView::kMainViewId),
+
+      // Focus the toolbar bar. The first focusable thing should be
+      // the permission chip
+      Do(base::BindLambdaForTesting([this]() {
+        chrome::BrowserCommandController::From(browser())->ExecuteCommand(
+            IDC_FOCUS_TOOLBAR);
+      })),
+      ExpectFocusedWebUIElement("chip"));
+}
+
+#else
+
+// On Windows and Linux, toolbar buttons aren't focusable after Ctrl-L
+// (but location bar chips are).
+IN_PROC_BROWSER_TEST_F(WebUIToolbarFocusFullInteractiveUiTest,
+                       TabFocusFromCtrlL) {
+  RunTestSequence(
+      // 1. Wait for toolbar to load.
+      WaitForToolbarLoaded(),
+
+      // Pin an action so that WebUIPinnedToolbarActions has at least one action
+      // and is visible. This ensure there is a WebUI thing to the right of the
+      // location bar.
+      Do(base::BindLambdaForTesting([this]() {
+        PinnedToolbarActionsModel::Get(browser()->GetProfile())
+            ->UpdatePinnedState(kActionCopyUrl, true);
+      })),
+
+      // Wait for Lit rendering to complete (until Back button is rendered in
+      // shadow DOM).
+      WaitForElementVisible(WebUIToolbarId(),
+                            DeepQuery({"toolbar-app", "#back"})),
+
+      // 2. Focus the location bar using Ctrl/Cmd-L
+      Do(base::BindLambdaForTesting([this]() {
+        chrome::BrowserCommandController::From(browser())->ExecuteCommand(
+            IDC_FOCUS_LOCATION);
+      })),
+      ExpectFocusedWebUIElement("omnibox-text-input"),
+
+      // 3. Tab focuses the bookmark star.
+      SendKeyPress(kToolbarAppMenuButtonElementId, ui::VKEY_TAB),
+      ExpectFocusedWebUIElement("kBookmarkStarViewElementId"),
+
+      // 4. Tab again should skip straight to content area.
+      SendKeyPress(kToolbarAppMenuButtonElementId, ui::VKEY_TAB),
+      ExpectFocusedView(ContentsWebView::kContentsWebViewElementId),
+
+      // 5. Shift-tab back to bookmark star.
+      SendKeyPress(kToolbarAppMenuButtonElementId, ui::VKEY_TAB,
+                   ui::EF_SHIFT_DOWN),
+      ExpectFocusedWebUIElement("kBookmarkStarViewElementId"),
+
+      // 6. Shift-tab to omnibox input.
+      SendKeyPress(kToolbarAppMenuButtonElementId, ui::VKEY_TAB,
+                   ui::EF_SHIFT_DOWN),
+      ExpectFocusedWebUIElement("omnibox-text-input"),
+
+      // 7. Shift-tab to page info button.
+      SendKeyPress(kToolbarAppMenuButtonElementId, ui::VKEY_TAB,
+                   ui::EF_SHIFT_DOWN),
+      ExpectFocusedWebUIElement("location-icon-container"));
+}
+
+// Going via F6/Shift-F6 does make everything tab focusable.
+IN_PROC_BROWSER_TEST_F(WebUIToolbarFocusFullInteractiveUiTest,
+                       FocusNextPaneAndBackFromOmnibox) {
+  RunTestSequence(
+      WaitForToolbarLoaded(), Do(base::BindLambdaForTesting([this]() {
+        PinnedToolbarActionsModel::Get(browser()->GetProfile())
+            ->UpdatePinnedState(kActionCopyUrl, true);
+      })),
+
+      WaitForElementVisible(WebUIToolbarId(),
+                            DeepQuery({"toolbar-app", "#back"})),
+      // Focus the omnibox using IDC_FOCUS_LOCATION (Cmd+L / Ctrl+L).
+      Do(base::BindLambdaForTesting([this]() {
+        chrome::BrowserCommandController::From(browser())->ExecuteCommand(
+            IDC_FOCUS_LOCATION);
+      })),
+      ExpectFocusedWebUIElement("omnibox-text-input"),
+
+      // Tab over to the bookmark star.
+      SendKeyPress(kToolbarAppMenuButtonElementId, ui::VKEY_TAB),
+      ExpectFocusedWebUIElement("kBookmarkStarViewElementId"),
+
+      // Press IDC_FOCUS_PREVIOUS_PANE shortcut to wrap from ToolbarView to
+      // ContentsWebView.
+      SendKeyPress(WebUIToolbarId(), ui::VKEY_F6, ui::EF_SHIFT_DOWN),
+      ExpectFocusedView(ContentsWebView::kContentsWebViewElementId),
+
+      // Now focus next page back to toolbar. It should go to omnibox text
+      // input, not bookmark star.
+      SendKeyPress(WebUIToolbarId(), ui::VKEY_F6),
+      ExpectFocusedWebUIElement("omnibox-text-input"),
+
+      // Tab to bookmark star.
+      SendKeyPress(kToolbarAppMenuButtonElementId, ui::VKEY_TAB),
+      ExpectFocusedWebUIElement("kBookmarkStarViewElementId"),
+
+      // Next tab should be to the pinned button, not content area.
+      SendKeyPress(kToolbarAppMenuButtonElementId, ui::VKEY_TAB),
+      ExpectFocusedWebUIElement("kToolbarCopyUrlElementId"));
+}
+
+#endif
+
+// Tabbing into permission dashboard from the left goes directly to it,
+// rather than focusing a chip.
+IN_PROC_BROWSER_TEST_F(WebUIToolbarFocusWithBubblesInteractiveUiTest,
+                       FocusPermissionFromLeft) {
+  // Move mouse off of toolbar. Having the mouse over the reload button when a
+  // page finishes loading may temporarily disable the reload button, making it
+  // no longer focusable, which will cause walking through focusable elements to
+  // skip over it, and the test will then fail.
+  RunTestSequence(MoveMouseTo(ToolbarView::kToolbarElementId,
+                              base::BindOnce([](ui::TrackedElement* el) {
+                                return el->GetScreenBounds().bottom_center() +
+                                       gfx::Vector2d(0, 1);
+                              })));
+
+  auto permission_api =
+      std::make_unique<test::PermissionRequestManagerTestApi>(browser());
+
+  DEFINE_LOCAL_POLLING_VIEW_PROPERTY_STATE_IDENTIFIER(views::View, HasFocus,
+                                                      kViewFocusState);
+
+  RunTestSequence(
+      // 1. Wait for toolbar to load.
+      WaitForToolbarLoaded(),
+      // Wait for Lit rendering to complete (until Back button is rendered in
+      // shadow DOM).
+      WaitForElementVisible(WebUIToolbarId(),
+                            DeepQuery({"toolbar-app", "#back"})),
+
+      // Request permission.
+      Do(base::BindLambdaForTesting([&]() {
+        permission_api->AddSimpleRequest(
+            browser()
+                ->GetTabStripModel()
+                ->GetActiveWebContents()
+                ->GetPrimaryMainFrame(),
+            permissions::RequestType::kGeolocation);
+      })),
+
+      WaitForShow(PermissionPromptBubbleBaseView::kMainViewId),
+
+      // 2. Focus the toolbar.
+      Do(base::BindLambdaForTesting([this]() {
+        chrome::BrowserCommandController::From(browser())->ExecuteCommand(
+            IDC_FOCUS_TOOLBAR);
+      })),
+      ExpectFocusedWebUIElement("reload"),
+
+      SendKeyPress(WebUIToolbarId(), ui::VKEY_TAB),
+      ExpectFocusedWebUIElement("home"),
+
+      SendKeyPress(WebUIToolbarId(), ui::VKEY_TAB),
+      ExpectFocusedWebUIElement("split-tabs"),
+
+      PollViewProperty(kViewFocusState,
+                       views::BubbleFrameView::kCloseButtonElementId),
+      SendKeyPress(WebUIToolbarId(), ui::VKEY_TAB),
+      WaitForState(kViewFocusState, true), StopObservingState(kViewFocusState));
 }
 
 IN_PROC_BROWSER_TEST_F(WebUIToolbarFocusFullInteractiveUiTest,
@@ -3574,6 +3919,9 @@ INSTANTIATE_TEST_SUITE_P(
       return info.param.test_name;
     });
 
+// Fixture for full WebUI toolbar (`features::kWebUIToolbar`) overflow tests.
+// Forces `--force-prefers-reduced-motion` until crbug.com/556290452 is
+// resolved; do not use for tests that expect animations.
 class WebUIToolbarFullyEnabledInteractiveUiTest
     : public WebUIToolbarWebViewTestBase {
  public:
@@ -3582,23 +3930,14 @@ class WebUIToolbarFullyEnabledInteractiveUiTest
   }
   ~WebUIToolbarFullyEnabledInteractiveUiTest() override = default;
 
-  // Disables animations in the WebUI toolbar of browser(). Returns true on
-  // success.
-  //
-  // Animations can make overflow tests flaky, since element bounds change while
-  // animating, making clicking on the overflow button tricky.
-  //
-  // TODO(crbug.com/556290452): Make overflow work correctly with animations,
-  // and add tests for overflow with animations enabled.
-  [[nodiscard]] bool DisableAnimations() {
-    return content::EvalJs(GetWebUIWebContents(), R"(
-      (async () => {
-        const {AnimationTracker} =
-            await import('chrome://webui-toolbar.top-chrome/lazy_load.js');
-        AnimationTracker.showAnimations = false;
-        return true;
-      })()
-    )") == true;
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    WebUIToolbarWebViewTestBase::SetUpCommandLine(command_line);
+    // Animations can make overflow tests flaky, since element bounds change
+    // while animating, making clicking on the overflow button tricky.
+    //
+    // TODO(crbug.com/556290452): Make overflow work correctly with animations,
+    // and add tests for overflow with animations enabled.
+    command_line->AppendSwitch(switches::kForcePrefersReducedMotion);
   }
 
   // Waits until the overflow button location is available, clicks it, and spins
@@ -4210,6 +4549,11 @@ IN_PROC_BROWSER_TEST_F(WebUIToolbarFullyEnabledInteractiveUiTest,
 
 IN_PROC_BROWSER_TEST_F(WebUIToolbarFullyEnabledInteractiveUiTest,
                        OverflowMenuClickBatterySaverButton) {
+  if (!IsBatterySaverButtonSupported()) {
+    GTEST_SKIP()
+        << "The battery saver button is not supported on this platform.";
+  }
+
   // Enable the battery saver button.
   EnableBatterySaverButton();
 
@@ -4479,14 +4823,6 @@ IN_PROC_BROWSER_TEST_F(WebUIToolbarFullyEnabledInteractiveUiTest,
       toolbar_ui_api::mojom::PinnedToolbarAction::kShowDownloads);
   constexpr int kReadingList = static_cast<int>(
       toolbar_ui_api::mojom::PinnedToolbarAction::kSidePanelShowReadingList);
-
-  // Disable animations to avoid flakiness. This test pins the download action,
-  // and later opens the reading list side panel, showing the reading list
-  // action. Initially populating the container doesn't trigger animations, but
-  // adding an element later does, so the reading list button will likely be
-  // animated into the toolbar, changing element bounds while the test is
-  // checking overflow state and trying to click the overflow button.
-  ASSERT_TRUE(DisableAnimations());
 
   // Pin the download action so it appears in the toolbar.
   PinnedToolbarActionsModel::Get(browser()->GetProfile())
@@ -4898,12 +5234,9 @@ IN_PROC_BROWSER_TEST_F(WebUIToolbarFullyEnabledInteractiveUiTest,
   // Manually invoke showOverflowMenu() with invalid controls. It should throw
   // an exception.
   EXPECT_THAT(show_overflow_menu(R"([
-              {id: {trackedElementId: {nativeIdentifier: 'invalid-control-1',
-                                       secondaryIdentifier: 'sec-1'}},
-               isEnabled: true},
-              {id: {trackedElementId: {nativeIdentifier: 'invalid-control-2',
-                                       secondaryIdentifier: 'sec-2'}},
-               isEnabled: false}])"),
+              {id: {elementIdentifier: 'invalid-control-1'}, isEnabled: true},
+              {id: {elementIdentifier: 'invalid-control-2'}, isEnabled: false}
+              ])"),
               testing::HasSubstr("invalid-control-1"));
   EXPECT_FALSE(overflow_button->overflow_menu_for_testing());
 
@@ -4921,13 +5254,11 @@ IN_PROC_BROWSER_TEST_F(WebUIToolbarFullyEnabledInteractiveUiTest,
   // Manually invoke showOverflowMenu() with a mix of valid and invalid
   // controls. It should throw an exception.
   EXPECT_THAT(show_overflow_menu(R"([
-              {id: {trackedElementId:
-                {nativeIdentifier: 'kToolbarSplitTabsToolbarButtonElementId',
-                  secondaryIdentifier: 'sec-1'}},
-                isEnabled: true},
-              {id: {trackedElementId: {nativeIdentifier: 'invalid-control',
-                                        secondaryIdentifier: 'sec-2'}},
-                isEnabled: true}])"),
+              {id: {elementIdentifier:
+                      'kToolbarSplitTabsToolbarButtonElementId'},
+               isEnabled: true},
+              {id: {elementIdentifier: 'invalid-control'}, isEnabled: true}
+              ])"),
               testing::HasSubstr("invalid-control"));
   EXPECT_FALSE(overflow_button->overflow_menu_for_testing());
 
@@ -4935,10 +5266,8 @@ IN_PROC_BROWSER_TEST_F(WebUIToolbarFullyEnabledInteractiveUiTest,
   // split-tabs button isn't pinned, we still allow this - as there may have
   // been a race between unpinning the button and showing the overflow menu.
   EXPECT_EQ(show_overflow_menu(R"([
-            {id: {trackedElementId:
-              {nativeIdentifier: 'kToolbarSplitTabsToolbarButtonElementId',
-                secondaryIdentifier: 'sec-1'}},
-              isEnabled: true}])"),
+            {id: {elementIdentifier: 'kToolbarSplitTabsToolbarButtonElementId'},
+             isEnabled: true}])"),
             "SUCCESS");
 
   // Wait for overflow menu to appear.

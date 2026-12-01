@@ -117,6 +117,10 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
   // Boolean pref for enabling shake trigger.
   registry->RegisterBooleanPref(prefs::kGlicShakeTriggerEnabled, false);
 
+  // Integer pref for the last-used selection overlay prompt endpoint
+  // (`selection::mojom::PromptEndpointId`, default 0 = kGemini).
+  registry->RegisterIntegerPref(prefs::kGlicSelectionOverlayLastEndpoint, 0);
+
   // Boolean pref set once the Quick Answers FRE is accepted.
   registry->RegisterBooleanPref(prefs::kGlicQuickAnswersFreAccepted, false);
 
@@ -150,6 +154,9 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
                                 false);
   registry->RegisterBooleanPref(prefs::kGlicLocalStorageCopiedToPrefs, false);
   registry->RegisterDictionaryPref(prefs::kGlicClientDataStorage);
+  registry->RegisterStringPref(prefs::kGlicProviderSwitchNoticeKnownProviderKey,
+                               std::string());
+  registry->RegisterDictionaryPref(prefs::kGlicGuestUrlQueryParams);
   registry->RegisterBooleanPref(prefs::kGlicPreviouslyNotAllowed, false);
 
   registry->RegisterStringPref(prefs::kGlicGeminiEnterpriseUrl, std::string());
@@ -162,20 +169,15 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
       std::to_underlying(mojom::InvocationSource::kUnsupported));
   registry->RegisterBooleanPref(prefs::kGlicWayfindingUsedSelfStartedOpen,
                                 false);
+  registry->RegisterIntegerPref(prefs::kGlicWayfindingCueCount, 0);
+  registry->RegisterTimePref(prefs::kGlicWayfindingLastCueTime, base::Time());
 #if BUILDFLAG(IS_ANDROID)
   registry->RegisterBooleanPref(prefs::kGlicLastCanActuateInBackground, false);
 #endif  // BUILDFLAG(IS_ANDROID)
 }
 
 void RegisterLocalStatePrefs(PrefRegistrySimple* registry) {
-  // On Android, hotkeys are scoped to the active browser window rather than
-  // operating as OS-global background shortcuts. Therefore, the launcher
-  // hotkey is enabled by default without requiring a default browser check.
-#if BUILDFLAG(IS_ANDROID)
-  registry->RegisterBooleanPref(prefs::kGlicLauncherEnabled, true);
-#else
   registry->RegisterBooleanPref(prefs::kGlicLauncherEnabled, false);
-#endif
 
   registry->RegisterStringPref(
       prefs::kGlicLauncherHotkey,
@@ -203,6 +205,7 @@ void RegisterLocalStatePrefs(PrefRegistrySimple* registry) {
   registry->RegisterStringPref(prefs::kGlicGuestUrlPresetProd, "");
   registry->RegisterStringPref(
       prefs::kGlicWebContinuityOriginatingHostUrlPreset, "");
+  registry->RegisterStringPref(prefs::kGlicUiLocaleOverride, "");
 #if BUILDFLAG(IS_MAC)
   registry->RegisterBooleanPref(prefs::kGlicUseAltOSIcon, false);
 #endif

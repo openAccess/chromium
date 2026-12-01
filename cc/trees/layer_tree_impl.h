@@ -25,6 +25,7 @@
 #include "cc/layers/layer_impl.h"
 #include "cc/layers/layer_list_iterator.h"
 #include "cc/metrics/event_metrics.h"
+#include "cc/paint/deferred_property_key.h"
 #include "cc/paint/deferred_value_map.h"
 #include "cc/resources/ui_resource_client.h"
 #include "cc/trees/browser_controls_params.h"
@@ -544,6 +545,9 @@ class CC_EXPORT LayerTreeImpl {
   }
 
   void ForceRedrawNextActivation() { next_activation_forces_redraw_ = true; }
+  void ForceMinimalDamageNextActivation() {
+    next_activation_forces_minimal_damage_ = true;
+  }
 
   void set_ui_resource_request_queue(UIResourceRequestQueue queue);
 
@@ -795,6 +799,9 @@ class CC_EXPORT LayerTreeImpl {
   void InvalidateRasterInducingScrolls(
       const base::flat_set<ElementId>& scrolls_to_invalidate);
 
+  void InvalidateDeferredValues(
+      const base::flat_set<DeferredPropertyKey>& keys_to_invalidate);
+
   void UpdateViewportContainerSizes();
 
   LayerTreeLifecycle& lifecycle() { return lifecycle_; }
@@ -986,6 +993,8 @@ class CC_EXPORT LayerTreeImpl {
   bool needs_surface_ranges_sync_ : 1 = false;
 
   bool next_activation_forces_redraw_ : 1 = false;
+
+  bool next_activation_forces_minimal_damage_ : 1 = false;
 
   bool handle_visibility_changed_ : 1 = false;
 

@@ -121,6 +121,7 @@ class GlicInstanceCoordinatorImpl
                  ukm::SourceId source_id) override;
   void OnUserInputSubmitted(ukm::SourceId source_id) override;
   void OnFreOptInShown(ukm::SourceId source_id) override;
+  void OnUserLeftPanel(BrowserWindowInterface& window) override;
   std::unique_ptr<GlicWebContentsManager> CreateWebContentsManager() override;
 
   // signin::IdentityManager::Observer implementation
@@ -133,6 +134,7 @@ class GlicInstanceCoordinatorImpl
 
   bool IsAnyPanelShowing() const override;
   bool IsConversationPresent(const std::string& conversation_id) const override;
+  bool HasActiveActuationTab(const std::string& conversation_id) const override;
   bool IsConversationPanelShowingForTab(
       const std::string& conversation_id,
       const tabs::TabInterface* tab) const override;
@@ -177,11 +179,15 @@ class GlicInstanceCoordinatorImpl
   // coordinator.
   void Shutdown() override;
   void CloseFloatingPanel() override;
-  base::WeakPtr<GlicInstance> Invoke(GlicInvokeOptions options) override;
-  base::WeakPtr<GlicInstance> InvokeWithAutoSubmit(
+  // Cancels in-flight invocations and active actor tasks, closes all Glic UI
+  // embedders (side panels across all windows/tabs and floating panels), and
+  // hibernates all instances when entering locked fullscreen mode.
+  void CloseAllForLockedFullscreen();
+  GlicInvocationHandle Invoke(GlicInvokeOptions options) override;
+  GlicInvocationHandle InvokeWithAutoSubmit(
       InvokeWithAutoSubmitPasskey auto_submit_passkey,
       GlicInvokeOptions options);
-  base::WeakPtr<GlicInstance> InvokeWithAutoSubmit(
+  GlicInvocationHandle InvokeWithAutoSubmit(
       InvokeWithAutoSubmitPasskey auto_submit_passkey,
       GlicInvokeOptions options,
       GlicInvokeWithAutoSubmitOptions auto_submit_options);
@@ -196,6 +202,8 @@ class GlicInstanceCoordinatorImpl
   bool WouldToggleClose(BrowserWindowInterface* browser) const override;
 
   base::CallbackListSubscription AddGlobalShowHideCallback(
+      base::RepeatingClosure callback) override;
+  base::CallbackListSubscription AddInvokeFinishedCallback(
       base::RepeatingClosure callback) override;
   using InstanceCreatedCallback =
       base::RepeatingCallback<void(GlicInstanceImpl*)>;
@@ -229,6 +237,9 @@ class GlicInstanceCoordinatorImpl
   void RemoveInstance(InstanceId id, InstanceRemovalReason reason) override;
 
  private:
+  // Tells the Wayfinding controller the user left Glic, unless Glic is showing
+  // on `window`'s active tab or the window has closed.
+  void MaybeReportUserLeftPanel(base::WeakPtr<BrowserWindowInterface> window);
   void RemoveAllInstances(InstanceRemovalReason reason);
   void TransferTabGroupBinding(GlicInstanceImpl& source_instance,
                                GlicInstanceImpl& target_instance);
@@ -236,7 +247,7 @@ class GlicInstanceCoordinatorImpl
   // recorded on the invocation's structured metrics, and the toggle path
   // skips the check for a conflicting in-progress client invoke.
   // `cui_tracker`, if any, is resolved with the invocation's outcome.
-  base::WeakPtr<GlicInstanceImpl> InvokeInternal(
+  GlicInvocationHandle InvokeInternal(
       std::optional<InvokeWithAutoSubmitPasskey> auto_submit_passkey,
       GlicInvokeOptions options,
       GlicInvokeWithAutoSubmitOptions auto_submit_options,
@@ -305,7 +316,8 @@ class GlicInstanceCoordinatorImpl
   size_t ComputeTargetMaxAwakeInstancesLimit() const;
 
   // Returns the currently enforced maximum number of awake instances allowed.
-  // When `base::kStatefulMemoryPressure` is enabled, this limit is dynamically
+  // When stateful memory pressure is used (see
+  // `base::ShouldUseStatefulMemoryPressure()`), this limit is dynamically
   // scaled down based on the current system memory pressure level.
   size_t GetCurrentMaxAwakeInstancesLimit() const;
 
@@ -387,6 +399,7 @@ class GlicInstanceCoordinatorImpl
   base::RepeatingCallbackList<void(GlicInstance*)>
       active_instance_changed_callback_list_;
   base::RepeatingClosureList global_show_hide_callback_list_;
+  base::RepeatingClosureList invoke_finished_callback_list_;
   base::RepeatingCallbackList<void(GlicInstanceImpl*)>
       instance_created_callback_list_;
 

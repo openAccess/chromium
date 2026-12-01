@@ -10,21 +10,21 @@ load("//lib/ci_constants.star", "ci_constants")
 
 luci.bucket(
     name = "reviver",
-    acls = [
-        acl.entry(
-            roles = acl.BUILDBUCKET_READER,
+    bindings = [
+        luci.binding(
+            roles = "role/buildbucket.reader",
             groups = "all",
         ),
-        acl.entry(
-            roles = acl.BUILDBUCKET_TRIGGERER,
+        luci.binding(
+            roles = "role/buildbucket.triggerer",
             # TODO(crbug.com/40232487) Switch this to something more sensible once
             # the builders are verified
             users = [
                 "reviver-builder@chops-service-accounts.iam.gserviceaccount.com",
             ],
         ),
-        acl.entry(
-            roles = acl.BUILDBUCKET_OWNER,
+        luci.binding(
+            roles = "role/buildbucket.owner",
             groups = "project-chromium-admins",
         ),
     ],
@@ -67,6 +67,7 @@ polymorphic.launcher(
         "ci/android-15-tablet-x64-rel",
         "ci/android-15-tablet-landscape-x64-rel",
         "ci/android-16-x64-rel",
+        "ci/android-17-x64-rel",
         "ci/android-14-automotive-landscape-x64-rel",
     ],
 )
@@ -186,6 +187,7 @@ polymorphic.launcher(
             ),
             testers = [
                 "ci/android-desktop-x64-rel-15-tests",
+                "ci/android-desktop-x64-rel-17-tests",
             ],
         ),
     ],

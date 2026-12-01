@@ -5,8 +5,9 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_MODULES_CANVAS_CANVAS2D_BASE_RENDERING_CONTEXT_2D_H_
 #define THIRD_PARTY_BLINK_RENDERER_MODULES_CANVAS_CANVAS2D_BASE_RENDERING_CONTEXT_2D_H_
 
+#include <stdint.h>
+
 #include <cstddef>
-#include <cstdint>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -14,7 +15,9 @@
 #include "base/byte_size.h"
 #include "base/cancelable_callback.h"
 #include "base/functional/callback_forward.h"
+#include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/notreached.h"
 #include "base/time/time.h"
 #include "cc/paint/paint_record.h"
@@ -22,8 +25,10 @@
 #include "components/viz/common/gpu/raster_context_provider.h"
 #include "gpu/command_buffer/client/shared_image_pool.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
+#include "third_party/blink/public/platform/web_graphics_shared_image_interface_provider.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_canvas_fill_rule.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_image_smoothing_quality.h"
+#include "third_party/blink/renderer/core/html/canvas/canvas_performance_monitor.h"
 #include "third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h"
 #include "third_party/blink/renderer/core/typed_arrays/dom_typed_array.h"
 #include "third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.h"
@@ -31,9 +36,10 @@
 #include "third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.h"
 #include "third_party/blink/renderer/modules/modules_export.h"
 #include "third_party/blink/renderer/platform/graphics/canvas_2d_color_params.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_resource.h"
+#include "third_party/blink/renderer/platform/graphics/color.h"
 #include "third_party/blink/renderer/platform/graphics/flush_for_image_listener.h"
 #include "third_party/blink/renderer/platform/graphics/flush_reason.h"
+#include "third_party/blink/renderer/platform/graphics/image_orientation.h"
 #include "third_party/blink/renderer/platform/graphics/memory_managed_paint_recorder.h"
 #include "third_party/blink/renderer/platform/graphics/scoped_raster_timer.h"
 #include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
@@ -95,7 +101,6 @@ enum class RasterMode;
 class MODULES_EXPORT BaseRenderingContext2D
     : public CanvasRenderingContext,
       public Canvas2DRecorderContext,
-      public CanvasResource::Client,
       public MemoryManagedPaintRecorder::Client,
       public FlushForImageObserver,
       public CanvasMemoryDumpClient,
@@ -122,11 +127,31 @@ class MODULES_EXPORT BaseRenderingContext2D
   bool OriginClean() const final;
   void SetOriginTainted() final;
 
+  int Width() const final;
+  int Height() const final;
+
+  RespectImageOrientationEnum RespectImageOrientation() const override {
+    return kRespectImageOrientation;
+  }
+  Color GetCurrentColor() const override { return Color::kBlack; }
+
+  void WillDraw(const gfx::Rect& dirty_rect,
+                CanvasPerformanceMonitor::DrawType draw_type) override;
+
   bool clear_frame() const { return clear_frame_; }
   void set_clear_frame(bool clear_frame) { clear_frame_ = clear_frame; }
 
+  // Recording limits for auto-flushing.
+  static constexpr size_t kMaxRecordedOpBytes = 2 * 1024 * 1024;
+  // Graphite can generally handle more ops, increase the size accordingly.
+  static constexpr size_t kMaxRecordedOpGraphiteBytes = 6 * 1024 * 1024;
+  static constexpr size_t kMaxPinnedImageBytes = 32 * 1024 * 1024;
+
   size_t max_recorded_op_bytes() const { return max_recorded_op_bytes_; }
   size_t max_pinned_image_bytes() const { return max_pinned_image_bytes_; }
+  void SetMaxPinnedImageBytesForTesting(size_t bytes) final {
+    max_pinned_image_bytes_ = bytes;
+  }
 
   static constexpr unsigned kFallbackToCPUAfterReadbacks = 2;
 
@@ -187,12 +212,12 @@ class MODULES_EXPORT BaseRenderingContext2D
   virtual bool CanCreateBacking() = 0;
   virtual bool InitializeBacking() = 0;
   bool HasBacking() const;
-  virtual bool IsBackingValid() const;
+  bool IsBackingValid() const;
   bool IsBackingAccelerated() const;
   virtual void ResetBacking();
   bool IsSingleBuffered() const;
 
-  std::optional<cc::PaintRecord> FlushCanvas(FlushReason) override = 0;
+  std::optional<cc::PaintRecord> FlushCanvas(FlushReason reason) override;
 
   String lang() const;
   void setLang(const String&);
@@ -314,7 +339,7 @@ class MODULES_EXPORT BaseRenderingContext2D
            color_params_.GetAlphaType() == kOpaque_SkAlphaType;
   }
   bool IsPaintable() const override;
-  bool Is2DCanvasAccelerated() const override;
+  bool Is2DCanvasAccelerated() const final;
   base::ByteSize AllocatedBufferSize() const override;
   scoped_refptr<StaticBitmapImage> PaintRenderingResultsToSnapshot(
       SourceDrawingBuffer source_buffer) override;
@@ -322,7 +347,11 @@ class MODULES_EXPORT BaseRenderingContext2D
       SourceDrawingBuffer source_buffer,
       FlushReason reason) override;
   void DisableAccelerationForCanvas2D() final { DisableAcceleration(); }
+  void LoseContext(LostContextMode lost_mode) final;
   void PageVisibilityChanged() override {}
+
+  CanvasRenderingContextHost* GetCanvasRenderingContextHost() const override;
+  ExecutionContext* GetTopExecutionContext() const final;
 
   void SetRestoreFailedCallbackForTesting(base::RepeatingClosure callback) {
     on_restore_failed_callback_for_testing_ = std::move(callback);
@@ -333,9 +362,7 @@ class MODULES_EXPORT BaseRenderingContext2D
   uint64_t GetSwSnapshotSkImageIdForTesting() const {
     return sw_snapshot_sk_image_id_;
   }
-  int NumInflightResourcesForTesting() const;
   bool HasUnusedResourcesForTesting() const;
-  bool UnusedResourcesReclaimTimerIsRunningForTesting() const;
 
   HeapTaskRunnerTimer<BaseRenderingContext2D>
       dispatch_context_lost_event_timer_;
@@ -345,8 +372,6 @@ class MODULES_EXPORT BaseRenderingContext2D
   unsigned try_restore_context_attempt_count_ = 0;
 
  protected:
-  std::optional<cc::PaintRecord> FlushCanvasInternal(FlushReason reason);
-
   void FlushIfRecordingLimitExceeded();
 
   void ConfigureRecorder(const gfx::Size& size, bool is_graphite);
@@ -358,7 +383,7 @@ class MODULES_EXPORT BaseRenderingContext2D
       const CanvasContextCreationAttributesCore& attrs,
       scoped_refptr<base::SingleThreadTaskRunner> task_runner);
 
-  virtual UniqueFontSelector* GetFontSelector() const;
+  UniqueFontSelector* GetFontSelector() const;
 
   virtual bool WillSetFont() const;
   virtual bool ResolveFont(const String& new_font) = 0;
@@ -382,10 +407,14 @@ class MODULES_EXPORT BaseRenderingContext2D
     return color_params_.ColorSpace();
   }
 
+  bool HasAlpha() const final { return CreationAttributes().alpha; }
+  bool IsDesynchronized() const { return CreationAttributes().desynchronized; }
+
   void DispatchContextLostEvent(TimerBase*);
   void DispatchContextRestoredEvent(TimerBase*);
   void TryRestoreContextEvent(TimerBase*);
   void RestoreFromInvalidSizeIfNeeded() override;
+  void Dispose() override;
 
   static const char kInheritString[];
 
@@ -407,32 +436,34 @@ class MODULES_EXPORT BaseRenderingContext2D
                              gpu::SharedImageUsageSet shared_image_usage_flags);
   void CreateSharedImagePoolForSoftwareCompositor();
   void CreateSoftwareSurface();
-  void RecordBackingHistograms();
   scoped_refptr<StaticBitmapImage> Snapshot();
 
   bool context_restorable_{true};
 
  private:
-  scoped_refptr<ExportedCanvasResource> CreateExportedResource(
-      scoped_refptr<CanvasResource> resource);
+  class Resource;
 
-  void UpdateRecordingLimits(bool is_graphite);
+  scoped_refptr<ExportedCanvasResource> CreateExportedResource(
+      scoped_refptr<Resource> resource);
+
   virtual bool IsHibernating() const { return false; }
   virtual void EnableAccelerationIfPossible() {}
-  // When set, `direction_override` is used instead of the context direction,
-  // and the canvas unicode-bidi override is ignored.
-  void DrawTextInternal(
-      const String& text,
-      double x,
-      double y,
-      CanvasRenderingContext2DState::PaintType paint_type,
-      V8CanvasTextAlign::Enum align,
-      V8CanvasTextBaseline::Enum baseline,
-      unsigned run_start,
-      unsigned run_end,
-      double* max_width = nullptr,
-      const Font* cluster_font = nullptr,
-      std::optional<TextDirection> direction_override = std::nullopt);
+  // Schedules dispatching the contextlost event (or defers it until the
+  // context is visible). Called at the end of `LoseContext()`.
+  virtual void ScheduleContextLostEvent() = 0;
+  // When glyph_run is non-null, draws its slice directly from the
+  // PlainTextNode and direction captured by shapeText() instead of reshaping
+  void DrawTextInternal(const String& text,
+                        double x,
+                        double y,
+                        CanvasRenderingContext2DState::PaintType paint_type,
+                        V8CanvasTextAlign::Enum align,
+                        V8CanvasTextBaseline::Enum baseline,
+                        unsigned run_start,
+                        unsigned run_end,
+                        double* max_width = nullptr,
+                        const Font* cluster_font = nullptr,
+                        const GlyphRun* glyph_run = nullptr);
 
   void PutByteArray(const SkPixmap& source,
                     const gfx::Rect& source_rect,
@@ -441,10 +472,6 @@ class MODULES_EXPORT BaseRenderingContext2D
   void WillUseCurrentFont() const;
 
   scoped_refptr<StaticBitmapImage> UnacceleratedSnapshot();
-
-  // CanvasResource::Client implementation.
-  void OnResourceRefReturned(scoped_refptr<CanvasResource> resource) override;
-  void OnDestroyResource() override { --num_inflight_resources_; }
 
   // CanvasMemoryDumpClient implementation.
   void OnMemoryDump(base::trace_event::ProcessMemoryDump*) override;
@@ -461,7 +488,7 @@ class MODULES_EXPORT BaseRenderingContext2D
 
   void ResetSharedImagePool();
   void ClearUnusedResources();
-  scoped_refptr<CanvasResource> NewOrRecycledResource();
+  scoped_refptr<Resource> NewOrRecycledResource();
   gpu::raster::RasterInterface* RasterInterface() const;
   bool IsGpuContextLost() const;
   bool ShouldReplaceTargetBuffer();
@@ -470,6 +497,7 @@ class MODULES_EXPORT BaseRenderingContext2D
   void EndWriteAccess();
   void RasterRecordToSharedImage(cc::PaintRecord last_recording);
   void RasterRecordToSoftwareSurface(cc::PaintRecord last_recording);
+  void UploadSoftwareRenderingResults(Resource& resource);
   void ApplyAnimatedImageFrameIndexesForId(SkCanvas* canvas, uint32_t id);
   // Returns a map of frame indexes to be used by
   // PlaybackImageProvider::GetRasterContent, indexed by `id` (one map per
@@ -483,14 +511,15 @@ class MODULES_EXPORT BaseRenderingContext2D
   static constexpr int kMaxRecycledCanvasResources = 3;
 
   Canvas2DColorParams color_params_;
-  // If this instance is single-buffered or `resource_recycling_enabled_` is
-  // false, `image_pool_` will not recycle resources.
-  std::unique_ptr<gpu::SharedImagePool<CanvasResource>> image_pool_;
-  scoped_refptr<CanvasResource> resource_;
+  // If this instance is single-buffered or `resource_recycling_enabled_->data`
+  // is false, `image_pool_` will not recycle resources.
+  std::unique_ptr<gpu::SharedImagePool<Resource>> image_pool_;
+  // Pool-scoped flag wrapped in `RefCountedData` so resource release callbacks
+  // can check whether recycling is enabled without binding the Oilpan-managed
+  // `BaseRenderingContext2D`. Non-null iff `image_pool_` is non-null.
+  scoped_refptr<base::RefCountedData<bool>> resource_recycling_enabled_;
+  scoped_refptr<Resource> resource_;
   bool is_accelerated_ = false;
-  bool resource_recycling_enabled_ = true;
-  int num_inflight_resources_ = 0;
-  int max_inflight_resources_ = 0;
   sk_sp<SkSurface> surface_;
   std::unique_ptr<CanvasImageProvider> canvas_image_provider_;
   // Initialized on GPU-composited SharedImage backing creation and checked to
@@ -533,15 +562,13 @@ class MODULES_EXPORT BaseRenderingContext2D
   bool is_cleared_ = false;
   std::unique_ptr<MemoryManagedPaintRecorder> recorder_;
   bool clear_frame_ = true;
-  size_t max_recorded_op_bytes_ = 0;
-  size_t max_pinned_image_bytes_ = 0;
+  size_t max_recorded_op_bytes_ = kMaxRecordedOpBytes;
+  size_t max_pinned_image_bytes_ = kMaxPinnedImageBytes;
   int num_readbacks_performed_ = 0;
   unsigned read_count_ = 0;
   base::RepeatingClosure on_restore_failed_callback_for_testing_;
   Vector<scoped_refptr<const cc::AnimatedImageFrameIndexMap>>
       animated_image_frame_index_maps_;
-  base::WeakPtrFactory<CanvasResource::Client>
-      resource_client_weak_ptr_factory_{this};
 };
 
 }  // namespace blink

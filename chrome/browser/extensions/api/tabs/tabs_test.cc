@@ -8,9 +8,11 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "base/feature_list.h"
 #include "base/files/scoped_temp_dir.h"
@@ -63,8 +65,7 @@
 #include "chrome/browser/ui/zoom/chrome_zoom_level_prefs.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/webui_url_constants.h"
-#include "components/enterprise/isolated_mode/isolated_mode_features.h"
-#include "components/enterprise/isolated_mode/prefs.h"
+#include "components/enterprise/isolated_mode/scoped_isolated_mode_override_for_testing.h"
 #include "components/policy/core/common/policy_pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/saved_tab_groups/public/tab_group_sync_service.h"
@@ -100,6 +101,7 @@
 #include "extensions/test/extension_test_message_listener.h"
 #include "extensions/test/result_catcher.h"
 #include "extensions/test/test_extension_dir.h"
+#include "net/base/net_errors.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/controllable_http_response.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
@@ -128,10 +130,12 @@
 #endif
 
 #if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/external_protocol/external_protocol_handler.h"
 #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_source.h"
 #include "chrome/browser/resource_coordinator/tab_manager.h"
 #include "chrome/browser/resource_coordinator/time.h"
 #include "chrome/browser/resource_coordinator/utils.h"
+#include "chrome/browser/shell_integration.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window.h"
@@ -174,7 +178,6 @@
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/wm/window_pin_util.h"
 #include "chrome/browser/chromeos/policy/dlp/test/mock_dlp_content_manager.h"
-#include "chrome/common/pref_names.h"
 #endif
 
 namespace extensions {
@@ -296,6 +299,52 @@ class ExtensionTabsTest : public ExtensionApiTest {
     return GetActiveWebContents();
   }
 
+  // Loads a target extension, creates a `blob:` URL in its origin, and then has
+  // a different extension open that URL with `chrome.tabs.create()`. Sets
+  // `blob_url` to the created URL and `created_tab` to the new tab once it
+  // stops loading.
+  void OpenOtherExtensionBlobUrlWithTabsCreate(
+      GURL* blob_url,
+      content::WebContents** created_tab) {
+    TestExtensionDir target_dir;
+    target_dir.WriteManifest(R"({
+      "name": "Target Extension",
+      "version": "1.0",
+      "manifest_version": 3
+    })");
+    target_dir.WriteFile(FILE_PATH_LITERAL("page.html"),
+                         "<html><body>Page</body></html>");
+    const Extension* target_extension =
+        LoadExtension(target_dir.UnpackedPath());
+    ASSERT_TRUE(target_extension);
+
+    ASSERT_TRUE(content::NavigateToURL(
+        GetActiveWebContents(), target_extension->GetResourceURL("page.html")));
+    *blob_url = GURL(content::EvalJs(GetActiveWebContents(),
+                                     "URL.createObjectURL(new Blob(["
+                                     "'<body>blob</body>'], {type: "
+                                     "'text/html'}))")
+                         .ExtractString());
+    ASSERT_TRUE(blob_url->SchemeIsBlob());
+
+    scoped_refptr<const Extension> caller_extension =
+        ExtensionBuilder("CallerExtension").Build();
+    auto function = base::MakeRefCounted<TabsCreateFunction>();
+    function->set_extension(caller_extension.get());
+    const std::string args =
+        base::StringPrintf(R"([{"url": "%s"}])", blob_url->spec().c_str());
+    base::DictValue result =
+        utils::ToDict(utils::RunFunctionAndReturnSingleResult(function.get(),
+                                                              args, profile()));
+
+    std::optional<int> tab_id = result.FindInt(extension_misc::kId);
+    ASSERT_TRUE(tab_id.has_value());
+    ASSERT_TRUE(ExtensionTabUtil::GetTabById(
+        *tab_id, profile(), /*include_incognito=*/false, created_tab));
+    ASSERT_TRUE(*created_tab);
+    content::WaitForLoadStop(*created_tab);
+  }
+
   base::ListValue RunQueryFunction(const Extension* extension,
                                    const char* query_info) {
     auto function = base::MakeRefCounted<TabsQueryFunction>();
@@ -411,26 +460,9 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsTest, UpdateNoPermissions) {
 class ExtensionTabsIncognitoOrIsolatedModeTest
     : public ExtensionTabsTest,
       public testing::WithParamInterface<bool> {
- public:
-  ExtensionTabsIncognitoOrIsolatedModeTest() {
-    scoped_feature_list_.InitWithFeatureState(
-        enterprise_isolated_mode::kEnableEnterpriseIsolatedMode, GetParam());
-  }
-
- protected:
-  void SetUpBrowserContextKeyedServices(
-      content::BrowserContext* context) override {
-    ExtensionTabsTest::SetUpBrowserContextKeyedServices(context);
-    if (GetParam()) {
-      Profile::FromBrowserContext(context)->GetPrefs()->SetInteger(
-          enterprise_isolated_mode::kEnterpriseIsolatedModeSettings,
-          static_cast<int>(
-              enterprise_isolated_mode::IsolatedModeSetting::kEnabled));
-    }
-  }
-
  private:
-  base::test::ScopedFeatureList scoped_feature_list_;
+  enterprise_isolated_mode::ScopedIsolatedModeOverrideForTesting
+      scoped_isolated_mode_{GetParam()};
 };
 
 IN_PROC_BROWSER_TEST_P(ExtensionTabsIncognitoOrIsolatedModeTest,
@@ -1286,6 +1318,24 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsTestWithApps,
   CloseAppWindow(app_window);
 }
 
+// Verifies that tabs.captureVisibleTab() targeting a Chrome App window, whose
+// WindowController exposes no active tab, returns an active-web-contents error.
+IN_PROC_BROWSER_TEST_F(ExtensionTabsTestWithApps,
+                       CannotCaptureVisibleTabInAppWindow) {
+  std::string error = RunFunctionTargetingAppWindow(
+      base::MakeRefCounted<TabsCaptureVisibleTabFunction>(), R"([$1])");
+  EXPECT_EQ("No active web contents to capture", error);
+}
+
+// Verifies that tabs.getSelected() targeting a Chrome App window, whose
+// WindowController exposes no active tab, returns kNoSelectedTabError.
+IN_PROC_BROWSER_TEST_F(ExtensionTabsTestWithApps,
+                       CannotGetSelectedTabInAppWindow) {
+  std::string error = RunFunctionTargetingAppWindow(
+      base::MakeRefCounted<TabsGetSelectedFunction>(), R"([$1])");
+  EXPECT_EQ(tabs_constants::kNoSelectedTabError, error);
+}
+
 // Crashes on Mac/Win only.  http://crbug.com/40514319
 #if BUILDFLAG(IS_MAC)
 #define MAYBE_FilteredEvents DISABLED_FilteredEvents
@@ -1306,7 +1356,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsTestWithApps, MAYBE_FilteredEvents) {
       " \"minWidth\": 200, \"minHeight\": 200,"
       " \"maxWidth\": 400, \"maxHeight\": 400}}");
 
-  BrowserWindowInterface* browser_window = CreateBrowserWindow(
+  BrowserWindowInterface* browser_window = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(profile(), /*from_user_gesture=*/true));
   AddBlankTabAndShow(browser_window);
 
@@ -4776,7 +4826,8 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsTest,
   content::WaitForLoadStop(web_contents);
 
   // Disable screenshot.
-  profile()->GetPrefs()->SetBoolean(prefs::kDisableScreenshots, true);
+  profile()->GetPrefs()->SetBoolean(policy::policy_prefs::kDisableScreenshots,
+                                    true);
 
   // Run the function and check result.
   std::string error = utils::RunFunctionAndReturnError(
@@ -5635,6 +5686,56 @@ IN_PROC_BROWSER_TEST_F(
             content::EvalJs(created_tab, "document.body.textContent"));
 }
 
+// Verifies that `chrome.tabs.create()` with a `view-source:` URL wrapping an
+// HTTP(S) URL also sets `initiator_origin`, so `SameSite=Strict` cookies are
+// excluded across a 301 cross-site redirect.
+IN_PROC_BROWSER_TEST_F(
+    ExtensionTabsTest,
+    TabsCreate_ViewSource_ExcludesSameSiteStrictCookiesOnCrossSiteRedirect) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  const GURL set_cookies_url = embedded_test_server()->GetURL(
+      "a.com",
+      "/set-cookie?strict_cookie=1;SameSite=Strict&lax_cookie=1;SameSite=Lax");
+  ASSERT_TRUE(content::NavigateToURL(GetActiveWebContents(), set_cookies_url));
+
+  const GURL target_url =
+      embedded_test_server()->GetURL("a.com", "/echoheader?Cookie");
+  const GURL redirect_url = embedded_test_server()->GetURL(
+      "b.com", "/server-redirect-301?" + target_url.spec());
+  const GURL view_source_url(std::string(content::kViewSourceScheme) + ":" +
+                             redirect_url.spec());
+
+  scoped_refptr<const Extension> extension =
+      ExtensionBuilder("TabsCreateViewSourceInitiatorTest").Build();
+  auto function = base::MakeRefCounted<TabsCreateFunction>();
+  function->set_extension(extension.get());
+
+  const std::string args =
+      base::StringPrintf(R"([{"url": "%s"}])", view_source_url.spec().c_str());
+  base::DictValue result = utils::ToDict(
+      utils::RunFunctionAndReturnSingleResult(function.get(), args, profile()));
+
+  std::optional<int> tab_id = result.FindInt(extension_misc::kId);
+  ASSERT_TRUE(tab_id.has_value());
+  content::WebContents* created_tab = nullptr;
+  ASSERT_TRUE(ExtensionTabUtil::GetTabById(
+      *tab_id, profile(), /*include_incognito=*/false, &created_tab));
+  ASSERT_TRUE(created_tab);
+  ASSERT_TRUE(content::WaitForLoadStop(created_tab));
+
+  ASSERT_TRUE(created_tab->GetController().GetLastCommittedEntry());
+  EXPECT_TRUE(
+      created_tab->GetController().GetLastCommittedEntry()->IsViewSourceMode());
+  EXPECT_EQ(
+      GURL(std::string(content::kViewSourceScheme) + ":" + target_url.spec()),
+      created_tab->GetLastCommittedURL());
+  const std::string page_text =
+      content::EvalJs(created_tab, "document.body.textContent").ExtractString();
+  EXPECT_THAT(page_text, testing::HasSubstr("lax_cookie=1"));
+  EXPECT_THAT(page_text, testing::Not(testing::HasSubstr("strict_cookie")));
+}
+
 // Regression test for crbug.com/415848455: verifies that
 // `chrome.windows.create()` (without `setSelfAsOpener`) sets `initiator_origin`
 // to the calling extension's origin so `SameSite=Strict` cookies are excluded
@@ -5730,6 +5831,170 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsTest,
             content::EvalJs(created_tab, "document.body.textContent.trim()"));
 }
 
+// Parameterized on the extension API (`chrome.tabs.create()` or
+// `chrome.windows.create()`) used to open the new tab.
+class ExtensionTabsOpenOtherExtensionPageTest
+    : public ExtensionTabsTest,
+      public testing::WithParamInterface<std::string> {};
+
+// Regression test for crbug.com/586047471: verifies that an extension can open
+// another extension's page that is not listed in `web_accessible_resources`
+// via `chrome.tabs.create()` or `chrome.windows.create()` from its service
+// worker.
+IN_PROC_BROWSER_TEST_P(ExtensionTabsOpenOtherExtensionPageTest,
+                       NonWebAccessiblePageLoads) {
+  TestExtensionDir target_dir;
+  target_dir.WriteManifest(R"({
+    "name": "Target Extension",
+    "version": "1.0",
+    "manifest_version": 3
+  })");
+  target_dir.WriteFile(FILE_PATH_LITERAL("viewer.html"),
+                       "<html><body>Viewer</body></html>");
+  const Extension* target_extension = LoadExtension(target_dir.UnpackedPath());
+  ASSERT_TRUE(target_extension);
+  const GURL target_url = target_extension->GetResourceURL("viewer.html");
+
+  TestExtensionDir caller_dir;
+  caller_dir.WriteManifest(R"({
+    "name": "Caller Extension",
+    "version": "1.0",
+    "manifest_version": 3,
+    "background": {
+      "service_worker": "background.js"
+    }
+  })");
+  caller_dir.WriteFile(
+      FILE_PATH_LITERAL("background.js"),
+      base::StringPrintf("%s({url: '%s'});", GetParam().c_str(),
+                         target_url.spec().c_str()));
+
+  content::TestNavigationObserver nav_observer(target_url);
+  nav_observer.StartWatchingNewWebContents();
+  ASSERT_TRUE(LoadExtension(caller_dir.UnpackedPath()));
+  nav_observer.Wait();
+
+  EXPECT_EQ(net::OK, nav_observer.last_net_error_code())
+      << net::ErrorToString(nav_observer.last_net_error_code());
+  EXPECT_TRUE(nav_observer.last_navigation_succeeded());
+}
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         ExtensionTabsOpenOtherExtensionPageTest,
+                         testing::Values("chrome.tabs.create",
+                                         "chrome.windows.create"),
+                         [](const testing::TestParamInfo<std::string>& info) {
+                           return info.param == "chrome.tabs.create"
+                                      ? "TabsCreate"
+                                      : "WindowsCreate";
+                         });
+
+// Verifies that `chrome.tabs.create()` cannot open a `blob:` URL of another
+// extension's origin: with the calling extension as `initiator_origin`,
+// `ExtensionNavigationThrottle` blocks the cross-origin `blob:` navigation.
+// `DisabledKillswitchAllowsOtherExtensionBlobUrl` below covers the behavior
+// without an initiator.
+IN_PROC_BROWSER_TEST_F(ExtensionTabsTest,
+                       TabsCreate_OtherExtensionBlobUrlIsBlocked) {
+  GURL blob_url;
+  content::WebContents* created_tab = nullptr;
+  ASSERT_NO_FATAL_FAILURE(
+      OpenOtherExtensionBlobUrlWithTabsCreate(&blob_url, &created_tab));
+
+  EXPECT_NE(blob_url, created_tab->GetLastCommittedURL());
+}
+
+#if !BUILDFLAG(IS_ANDROID)
+namespace {
+
+// Reports that Chrome is not the default handler for any scheme, so that the
+// external protocol flow proceeds to the confirmation dialog.
+class NotDefaultSchemeClientWorker
+    : public shell_integration::DefaultSchemeClientWorker {
+ public:
+  explicit NotDefaultSchemeClientWorker(const GURL& url)
+      : shell_integration::DefaultSchemeClientWorker(url) {}
+
+ private:
+  ~NotDefaultSchemeClientWorker() override = default;
+
+  shell_integration::DefaultWebClientState CheckIsDefaultImpl() override {
+    return shell_integration::NOT_DEFAULT;
+  }
+  std::u16string GetDefaultClientNameImpl() override { return u"TestApp"; }
+  void SetAsDefaultImpl(base::OnceClosure on_finished_callback) override {
+    std::move(on_finished_callback).Run();
+  }
+};
+
+// Captures the `initiating_origin` passed to the external protocol dialog.
+class InitiatingOriginCapturingExternalProtocolDelegate
+    : public ExternalProtocolHandler::Delegate {
+ public:
+  InitiatingOriginCapturingExternalProtocolDelegate() {
+    ExternalProtocolHandler::SetDelegateForTesting(this);
+  }
+  ~InitiatingOriginCapturingExternalProtocolDelegate() override {
+    ExternalProtocolHandler::SetDelegateForTesting(nullptr);
+  }
+
+  // Waits for the dialog and returns the `initiating_origin` passed to it.
+  std::optional<url::Origin> WaitForDialog() {
+    run_loop_.Run();
+    return initiating_origin_;
+  }
+
+  // ExternalProtocolHandler::Delegate:
+  scoped_refptr<shell_integration::DefaultSchemeClientWorker> CreateShellWorker(
+      const GURL& url) override {
+    return base::MakeRefCounted<NotDefaultSchemeClientWorker>(url);
+  }
+  ExternalProtocolHandler::BlockState GetBlockState(const std::string& scheme,
+                                                    Profile* profile) override {
+    return ExternalProtocolHandler::UNKNOWN;
+  }
+  void BlockRequest() override {}
+  void RunExternalProtocolDialog(
+      const GURL& url,
+      content::WebContents* web_contents,
+      ui::PageTransition page_transition,
+      bool has_user_gesture,
+      const std::optional<url::Origin>& initiating_origin,
+      const std::u16string& program_name) override {
+    initiating_origin_ = initiating_origin;
+    run_loop_.Quit();
+  }
+  void LaunchUrlWithoutSecurityCheck(
+      const GURL& url,
+      content::WebContents* web_contents) override {}
+  void FinishedProcessingCheck() override {}
+
+ private:
+  base::RunLoop run_loop_;
+  std::optional<url::Origin> initiating_origin_;
+};
+
+}  // namespace
+
+// Verifies that `chrome.tabs.create()` with an external protocol URL passes the
+// calling extension's origin to the external protocol handler, which uses it to
+// attribute and gate the launch.
+IN_PROC_BROWSER_TEST_F(ExtensionTabsTest,
+                       TabsCreate_ExternalProtocolPassesExtensionOrigin) {
+  InitiatingOriginCapturingExternalProtocolDelegate delegate;
+
+  scoped_refptr<const Extension> extension =
+      ExtensionBuilder("ExternalProtocolInitiatorTest").Build();
+  auto function = base::MakeRefCounted<TabsCreateFunction>();
+  function->set_extension(extension.get());
+
+  ASSERT_TRUE(utils::RunFunctionAndReturnSingleResult(
+      function.get(), R"([{"url": "custom-scheme://action"}])", profile()));
+
+  EXPECT_EQ(extension->origin(), delegate.WaitForDialog());
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
+
 // Verifies that `chrome.tabs.create({url: 'about:blank'})` commits an opaque
 // origin rather than inheriting the calling extension's origin.
 IN_PROC_BROWSER_TEST_F(ExtensionTabsTest,
@@ -5819,6 +6084,21 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsInitiatorKillswitchTest,
     nav_observer.Wait();
     EXPECT_FALSE(nav_observer.last_initiator_origin().has_value());
   }
+}
+
+// Verifies that with `kExtensionOpenTabSetInitiatorOrigin` disabled (no
+// `initiator_origin`), `chrome.tabs.create()` can open a `blob:` URL of another
+// extension's origin. This is the control for
+// `ExtensionTabsTest.TabsCreate_OtherExtensionBlobUrlIsBlocked`.
+IN_PROC_BROWSER_TEST_F(ExtensionTabsInitiatorKillswitchTest,
+                       DisabledKillswitchAllowsOtherExtensionBlobUrl) {
+  GURL blob_url;
+  content::WebContents* created_tab = nullptr;
+  ASSERT_NO_FATAL_FAILURE(
+      OpenOtherExtensionBlobUrlWithTabsCreate(&blob_url, &created_tab));
+
+  EXPECT_EQ(blob_url, created_tab->GetLastCommittedURL());
+  EXPECT_EQ("blob", content::EvalJs(created_tab, "document.body.textContent"));
 }
 
 // Verifies that WindowsGetAllFunction includes standalone WindowControllers
@@ -6041,6 +6321,377 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsTest,
   base::ListValue normal_tabs =
       RunQueryFunction(extension.get(), R"([{"windowType": "normal"}])");
   EXPECT_FALSE(contains_standalone_tab(normal_tabs));
+}
+
+// Verifies that TabsCaptureVisibleTabFunction::GetWebContentsForID resolves the
+// active WebContents of a standalone WindowController that has no
+// BrowserWindowInterface.
+IN_PROC_BROWSER_TEST_F(ExtensionTabsTest,
+                       TabsCaptureVisibleTab_ResolvesStandaloneActiveTab) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContents::Create(
+          content::WebContents::CreateParams(profile()));
+  content::NavigationController::LoadURLParams load_params(
+      embedded_test_server()->GetURL("/empty.html"));
+  web_contents->GetController().LoadURLWithParams(load_params);
+  EXPECT_TRUE(content::WaitForLoadStop(web_contents.get()));
+  sessions::SessionTabHelper::CreateForWebContents(web_contents.get(),
+                                                   base::NullCallback());
+  const SessionID standalone_window_id = SessionID::NewUnique();
+  sessions::SessionTabHelper::FromWebContents(web_contents.get())
+      ->SetWindowID(standalone_window_id);
+
+  TestStandaloneWindowController standalone_controller(
+      /*base_window=*/nullptr, profile(), standalone_window_id,
+      web_contents.get());
+
+  scoped_refptr<const Extension> extension =
+      ExtensionBuilder("CaptureStandaloneTest")
+          .AddHostPermission("<all_urls>")
+          .Build();
+  auto function = base::MakeRefCounted<TabsCaptureVisibleTabFunction>();
+  function->set_extension(extension.get());
+  function->SetBrowserContextForTesting(profile());
+
+  std::string error;
+  EXPECT_EQ(web_contents.get(),
+            function->GetWebContentsForID(standalone_window_id.id(), &error));
+  EXPECT_TRUE(error.empty());
+}
+
+// Verifies that WindowsEventRouter dispatches windows.onCreated,
+// windows.onBoundsChanged, and windows.onRemoved events for standalone popup
+// WindowControllers without a BrowserWindowInterface.
+IN_PROC_BROWSER_TEST_F(
+    ExtensionTabsTest,
+    WindowsEventRouter_DispatchesEventsForStandalonePopupWindow) {
+  ASSERT_NE(nullptr, TabsWindowsAPI::Get(profile())->windows_event_router());
+
+  scoped_refptr<const Extension> extension =
+      ExtensionBuilder("WindowsEventsStandaloneTest").Build();
+  EventRouter* event_router = EventRouter::Get(profile());
+  content::RenderProcessHost* process =
+      GetActiveWebContents()->GetPrimaryMainFrame()->GetProcess();
+  event_router->AddEventListenerForURL(api::windows::OnCreated::kEventName,
+                                       process, extension->url());
+  event_router->AddEventListenerForURL(
+      api::windows::OnBoundsChanged::kEventName, process, extension->url());
+  event_router->AddEventListenerForURL(api::windows::OnRemoved::kEventName,
+                                       process, extension->url());
+
+  TestEventRouterObserver event_observer(event_router);
+
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContents::Create(
+          content::WebContents::CreateParams(profile()));
+  sessions::SessionTabHelper::CreateForWebContents(web_contents.get(),
+                                                   base::NullCallback());
+  const SessionID standalone_window_id = SessionID::NewUnique();
+  sessions::SessionTabHelper::FromWebContents(web_contents.get())
+      ->SetWindowID(standalone_window_id);
+
+  {
+    TestStandaloneWindowController standalone_controller(
+        /*base_window=*/nullptr, profile(), standalone_window_id,
+        web_contents.get());
+    auto created_it =
+        event_observer.events().find(api::windows::OnCreated::kEventName);
+    ASSERT_NE(created_it, event_observer.events().end());
+    ASSERT_EQ(1u, created_it->second->args().size());
+    EXPECT_EQ(standalone_window_id.id(),
+              created_it->second->args()[0].GetDict().FindInt("id"));
+
+    standalone_controller.NotifyWindowBoundsChanged();
+    auto bounds_it =
+        event_observer.events().find(api::windows::OnBoundsChanged::kEventName);
+    ASSERT_NE(bounds_it, event_observer.events().end());
+    ASSERT_EQ(1u, bounds_it->second->args().size());
+    EXPECT_EQ(standalone_window_id.id(),
+              bounds_it->second->args()[0].GetDict().FindInt("id"));
+  }
+
+  auto removed_it =
+      event_observer.events().find(api::windows::OnRemoved::kEventName);
+  ASSERT_NE(removed_it, event_observer.events().end());
+  ASSERT_EQ(1u, removed_it->second->args().size());
+  EXPECT_EQ(standalone_window_id.id(), removed_it->second->args()[0].GetInt());
+}
+
+// Verifies that TabsDiscardFunction returns
+// kNotAllowedForPictureInPictureError when targeting a Picture-in-Picture
+// child WebContents hosted in a standalone WindowController.
+IN_PROC_BROWSER_TEST_F(ExtensionTabsTest,
+                       TabsDiscard_PictureInPictureWindowRejected) {
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContents::Create(
+          content::WebContents::CreateParams(profile()));
+  sessions::SessionTabHelper::CreateForWebContents(web_contents.get(),
+                                                   base::NullCallback());
+  const SessionID standalone_window_id = SessionID::NewUnique();
+  sessions::SessionTabHelper::FromWebContents(web_contents.get())
+      ->SetWindowID(standalone_window_id);
+  const int tab_id = ExtensionTabUtil::GetTabId(web_contents.get());
+  ASSERT_NE(tab_id, api::tabs::TAB_ID_NONE);
+
+  PictureInPictureWindowManager::GetInstance()->EnterDocumentPictureInPicture(
+      GetActiveWebContents(), web_contents.get());
+  ASSERT_TRUE(
+      PictureInPictureWindowManager::IsChildWebContents(web_contents.get()));
+
+  TestStandaloneWindowController standalone_controller(
+      /*base_window=*/nullptr, profile(), standalone_window_id,
+      web_contents.get());
+
+  scoped_refptr<const Extension> extension =
+      ExtensionBuilder("TabsDiscardPiPTest").Build();
+  auto function = base::MakeRefCounted<TabsDiscardFunction>();
+  function->set_extension(extension.get());
+  std::string args = base::StringPrintf("[%d]", tab_id);
+  std::string error =
+      utils::RunFunctionAndReturnError(function.get(), args, profile());
+  EXPECT_EQ(tabs_constants::kNotAllowedForPictureInPictureError, error);
+}
+
+// Verifies that TabsUpdateFunction supports muting/unmuting a
+// Picture-in-Picture child WebContents hosted in a standalone WindowController,
+// treats updates matching the tab's fixed state as no-ops, and rejects all
+// other property updates without partially applying the request, including
+// while the Picture-in-Picture window is being torn down.
+IN_PROC_BROWSER_TEST_F(ExtensionTabsTest, TabsUpdate_PictureInPictureWindow) {
+  content::WebContents::CreateParams create_params(profile());
+  create_params.picture_in_picture_options =
+      blink::mojom::PictureInPictureWindowOptions();
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContents::Create(create_params);
+  sessions::SessionTabHelper::CreateForWebContents(web_contents.get(),
+                                                   base::NullCallback());
+  const SessionID standalone_window_id = SessionID::NewUnique();
+  sessions::SessionTabHelper::FromWebContents(web_contents.get())
+      ->SetWindowID(standalone_window_id);
+  const int tab_id = ExtensionTabUtil::GetTabId(web_contents.get());
+  ASSERT_NE(tab_id, api::tabs::TAB_ID_NONE);
+
+  PictureInPictureWindowManager::GetInstance()->EnterDocumentPictureInPicture(
+      GetActiveWebContents(), web_contents.get());
+  ASSERT_TRUE(
+      PictureInPictureWindowManager::IsChildWebContents(web_contents.get()));
+
+  TestStandaloneWindowController standalone_controller(
+      /*base_window=*/nullptr, profile(), standalone_window_id,
+      web_contents.get());
+
+  scoped_refptr<const Extension> extension =
+      ExtensionBuilder("TabsUpdatePiPTest").Build();
+  auto run_update = [&](const Extension* caller,
+                        const std::string& update_properties) {
+    auto function = base::MakeRefCounted<TabsUpdateFunction>();
+    function->set_extension(caller);
+    return utils::ToDict(utils::RunFunctionAndReturnSingleResult(
+        function.get(),
+        base::StringPrintf("[%d, %s]", tab_id, update_properties.c_str()),
+        profile()));
+  };
+  auto run_update_expect_error = [&](const std::string& update_properties) {
+    auto function = base::MakeRefCounted<TabsUpdateFunction>();
+    function->set_extension(extension.get());
+    return utils::RunFunctionAndReturnError(
+        function.get(),
+        base::StringPrintf("[%d, %s]", tab_id, update_properties.c_str()),
+        profile());
+  };
+
+  {
+    base::DictValue result = run_update(extension.get(), R"({"muted": true})");
+    EXPECT_TRUE(web_contents->IsAudioMuted());
+    EXPECT_EQ(tab_id, result.FindInt("id"));
+    EXPECT_EQ(0, result.FindInt("index"));
+    const base::DictValue* muted_info = result.FindDict("mutedInfo");
+    ASSERT_TRUE(muted_info);
+    EXPECT_EQ(true, muted_info->FindBool("muted"));
+    ASSERT_TRUE(muted_info->FindString("reason"));
+    EXPECT_EQ("extension", *muted_info->FindString("reason"));
+    ASSERT_TRUE(muted_info->FindString("extensionId"));
+    EXPECT_EQ(extension->id(), *muted_info->FindString("extensionId"));
+  }
+  {
+    base::DictValue result = run_update(extension.get(), R"({"muted": false})");
+    EXPECT_FALSE(web_contents->IsAudioMuted());
+    const base::DictValue* muted_info = result.FindDict("mutedInfo");
+    ASSERT_TRUE(muted_info);
+    EXPECT_EQ(false, muted_info->FindBool("muted"));
+  }
+  {
+    // The tabs API is also exposed to some WebUI pages, where there is no
+    // extension and the change is attributed to the user.
+    base::DictValue result = run_update(nullptr, R"({"muted": true})");
+    EXPECT_TRUE(web_contents->IsAudioMuted());
+    const base::DictValue* muted_info = result.FindDict("mutedInfo");
+    ASSERT_TRUE(muted_info);
+    EXPECT_EQ(true, muted_info->FindBool("muted"));
+    ASSERT_TRUE(muted_info->FindString("reason"));
+    EXPECT_EQ("user", *muted_info->FindString("reason"));
+    EXPECT_FALSE(muted_info->contains("extensionId"));
+  }
+  {
+    // Updates matching the tab's fixed state are no-ops.
+    base::DictValue result =
+        run_update(extension.get(),
+                   R"({"active": true, "selected": true, "highlighted": true,
+            "pinned": false, "autoDiscardable": true})");
+    EXPECT_EQ(tab_id, result.FindInt("id"));
+    EXPECT_TRUE(web_contents->IsAudioMuted());
+  }
+
+  // Each rejected property is combined with a mute change to verify that a
+  // rejected call does not perform a partial update.
+  const int opener_tab_id = ExtensionTabUtil::GetTabId(GetActiveWebContents());
+  const std::vector<std::pair<std::string, const char*>> kRejectedProperties = {
+      {R"("url": "https://example.com/")",
+       tabs_constants::kNotAllowedForPictureInPictureError},
+      {R"("pinned": true)",
+       tabs_constants::kNotAllowedForPictureInPictureError},
+      {base::StringPrintf(R"("openerTabId": %d)", opener_tab_id),
+       tabs_constants::kNotAllowedForPictureInPictureError},
+      {R"("autoDiscardable": false)",
+       tabs_constants::kNotAllowedForPictureInPictureError},
+      {R"("highlighted": false)",
+       tabs_constants::kCannotUnhighlightPictureInPictureTabError},
+  };
+  for (const auto& [properties, expected_error] : kRejectedProperties) {
+    SCOPED_TRACE(properties);
+    EXPECT_EQ(expected_error,
+              run_update_expect_error(base::StringPrintf(
+                  R"({%s, "muted": false})", properties.c_str())));
+    EXPECT_TRUE(web_contents->IsAudioMuted());
+  }
+
+  // Simulate async page unload during Document PiP teardown, where
+  // `PictureInPictureWindowManager` has already cleared its child pointer while
+  // the tab remains reachable by ID.
+  PictureInPictureWindowManager::GetInstance()->ExitPictureInPicture();
+  ASSERT_FALSE(
+      PictureInPictureWindowManager::IsChildWebContents(web_contents.get()));
+  EXPECT_EQ(tabs_constants::kNotAllowedForPictureInPictureError,
+            run_update_expect_error(
+                R"({"url": "https://example.com/", "muted": false})"));
+  EXPECT_TRUE(web_contents->IsAudioMuted());
+  run_update(extension.get(), R"({"muted": false})");
+  EXPECT_FALSE(web_contents->IsAudioMuted());
+}
+
+// Verifies that muting a regular tab through TabsUpdateFunction without an
+// extension (e.g. from WebUI) attributes the change to the user.
+IN_PROC_BROWSER_TEST_F(ExtensionTabsTest, TabsUpdate_MuteWithoutExtension) {
+  content::WebContents* web_contents = GetActiveWebContents();
+  const int tab_id = ExtensionTabUtil::GetTabId(web_contents);
+  ASSERT_NE(tab_id, api::tabs::TAB_ID_NONE);
+
+  auto function = base::MakeRefCounted<TabsUpdateFunction>();
+  function->set_extension(nullptr);
+  base::DictValue result =
+      utils::ToDict(utils::RunFunctionAndReturnSingleResult(
+          function.get(),
+          base::StringPrintf(R"([%d, {"muted": true}])", tab_id), profile()));
+  EXPECT_TRUE(web_contents->IsAudioMuted());
+  const base::DictValue* muted_info = result.FindDict("mutedInfo");
+  ASSERT_TRUE(muted_info);
+  EXPECT_EQ(true, muted_info->FindBool("muted"));
+  ASSERT_TRUE(muted_info->FindString("reason"));
+  EXPECT_EQ("user", *muted_info->FindString("reason"));
+  EXPECT_FALSE(muted_info->contains("extensionId"));
+}
+
+// Verifies that TabsGetSelectedFunction resolves the active WebContents of a
+// standalone WindowController that has no BrowserWindowInterface.
+IN_PROC_BROWSER_TEST_F(ExtensionTabsTest,
+                       TabsGetSelected_StandaloneWindowReturnsActiveTab) {
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContents::Create(
+          content::WebContents::CreateParams(profile()));
+  sessions::SessionTabHelper::CreateForWebContents(web_contents.get(),
+                                                   base::NullCallback());
+  const SessionID standalone_window_id = SessionID::NewUnique();
+  sessions::SessionTabHelper::FromWebContents(web_contents.get())
+      ->SetWindowID(standalone_window_id);
+  const int tab_id = ExtensionTabUtil::GetTabId(web_contents.get());
+  ASSERT_NE(tab_id, api::tabs::TAB_ID_NONE);
+
+  TestStandaloneWindowController standalone_controller(
+      /*base_window=*/nullptr, profile(), standalone_window_id,
+      web_contents.get());
+
+  scoped_refptr<const Extension> extension =
+      ExtensionBuilder("TabsGetSelectedStandaloneTest").Build();
+  auto function = base::MakeRefCounted<TabsGetSelectedFunction>();
+  function->set_extension(extension.get());
+  std::string args = base::StringPrintf("[%d]", standalone_window_id.id());
+  base::DictValue result = utils::ToDict(
+      utils::RunFunctionAndReturnSingleResult(function.get(), args, profile()));
+  EXPECT_EQ(tab_id, result.FindInt("id"));
+  EXPECT_EQ(standalone_window_id.id(), result.FindInt("windowId"));
+  EXPECT_EQ(0, result.FindInt("index"));
+  EXPECT_EQ(true, result.FindBool("active"));
+  EXPECT_EQ(true, result.FindBool("highlighted"));
+}
+
+// Verifies that tabs API functions keep rejecting operations on a Document
+// Picture-in-Picture child WebContents while its window is being torn down,
+// when `PictureInPictureWindowManager` has already cleared its child pointer
+// but the tab remains reachable by ID.
+IN_PROC_BROWSER_TEST_F(ExtensionTabsTest,
+                       PictureInPictureTabRejectedDuringTeardown) {
+  content::WebContents::CreateParams create_params(profile());
+  create_params.picture_in_picture_options =
+      blink::mojom::PictureInPictureWindowOptions();
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContents::Create(create_params);
+  sessions::SessionTabHelper::CreateForWebContents(web_contents.get(),
+                                                   base::NullCallback());
+  const SessionID standalone_window_id = SessionID::NewUnique();
+  sessions::SessionTabHelper::FromWebContents(web_contents.get())
+      ->SetWindowID(standalone_window_id);
+  const int tab_id = ExtensionTabUtil::GetTabId(web_contents.get());
+  ASSERT_NE(tab_id, api::tabs::TAB_ID_NONE);
+  ASSERT_FALSE(
+      PictureInPictureWindowManager::IsChildWebContents(web_contents.get()));
+
+  TestStandaloneWindowController standalone_controller(
+      /*base_window=*/nullptr, profile(), standalone_window_id,
+      web_contents.get());
+
+  scoped_refptr<const Extension> extension =
+      ExtensionBuilder("PiPTeardownTest").Build();
+  const int normal_window_id =
+      ExtensionTabUtil::GetWindowId(browser_window_interface());
+  auto run_expect_error = [&](scoped_refptr<ExtensionFunction> function,
+                              const std::string& args) {
+    function->set_extension(extension.get());
+    return utils::RunFunctionAndReturnError(function.get(), args, profile());
+  };
+
+  EXPECT_EQ(tabs_constants::kNotAllowedForPictureInPictureError,
+            run_expect_error(base::MakeRefCounted<TabsReloadFunction>(),
+                             base::StringPrintf("[%d]", tab_id)));
+  EXPECT_EQ(tabs_constants::kNotAllowedForPictureInPictureError,
+            run_expect_error(base::MakeRefCounted<TabsDiscardFunction>(),
+                             base::StringPrintf("[%d]", tab_id)));
+  EXPECT_EQ(tabs_constants::kNotAllowedForPictureInPictureError,
+            run_expect_error(
+                base::MakeRefCounted<TabsMoveFunction>(),
+                base::StringPrintf(R"([%d, {"windowId": %d, "index": 0}])",
+                                   tab_id, normal_window_id)));
+  EXPECT_EQ(tabs_constants::kNotAllowedForPictureInPictureError,
+            run_expect_error(
+                base::MakeRefCounted<TabsGroupFunction>(),
+                base::StringPrintf(
+                    R"([{"tabIds": %d, "createProperties": {"windowId": %d}}])",
+                    tab_id, normal_window_id)));
+  EXPECT_EQ(tabs_constants::kNotAllowedForPictureInPictureError,
+            run_expect_error(
+                base::MakeRefCounted<TabsUpdateFunction>(),
+                base::StringPrintf(R"([%d, {"url": "https://example.com/"}])",
+                                   tab_id)));
 }
 
 }  // namespace extensions

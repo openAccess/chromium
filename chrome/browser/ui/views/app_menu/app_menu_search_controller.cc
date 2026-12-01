@@ -15,10 +15,17 @@
 #include "base/check.h"
 #include "base/command_line.h"
 #include "base/functional/bind.h"
+#include "base/metrics/histogram_functions.h"
+#include "base/numerics/safe_conversions.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
+#include "base/strings/whitespace_constants.h"
+#include "base/timer/elapsed_timer.h"
+#include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/fuzzy_search/fuzzy_finder.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/app_menu/app_menu_action_item.h"
@@ -31,8 +38,12 @@
 #include "ui/actions/actions.h"
 #include "ui/base/accelerators/menu_label_accelerator_util.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/models/image_model.h"
+#include "ui/base/ui_base_features.h"
+#include "ui/color/color_id.h"
 #include "ui/gfx/range/range.h"
 #include "ui/gfx/text_utils.h"
+#include "ui/views/interaction/element_tracker_views.h"
 #include "url/gurl.h"
 
 namespace {
@@ -78,6 +89,29 @@ constexpr size_t kMaxActions = 6;
 constexpr size_t kMaxBookmarks = 3;
 constexpr size_t kMaxRecentTabs = 3;
 constexpr size_t kMaxTabGroups = 3;
+constexpr size_t kMaxTotalResults =
+    kMaxActions + kMaxBookmarks + kMaxRecentTabs + kMaxTabGroups;
+
+// Exclusive upper bound for QueryLength.Words histograms (exact buckets 0..10).
+constexpr int kMaxQueryWordsExclusive = 11;
+
+size_t CountQueryWords(std::u16string_view trimmed_query) {
+  return base::SplitStringPiece(trimmed_query, base::kWhitespaceUTF16,
+                                base::KEEP_WHITESPACE,
+                                base::SPLIT_WANT_NONEMPTY)
+      .size();
+}
+
+void RecordQueryLengthMetrics(std::string_view outcome_suffix,
+                              size_t char_count,
+                              size_t word_count) {
+  base::UmaHistogramCounts100(
+      base::StrCat({"WrenchMenu.Search.QueryLength.Chars.", outcome_suffix}),
+      base::saturated_cast<int>(char_count));
+  base::UmaHistogramExactLinear(
+      base::StrCat({"WrenchMenu.Search.QueryLength.Words.", outcome_suffix}),
+      base::saturated_cast<int>(word_count), kMaxQueryWordsExclusive);
+}
 
 // Maps known dynamic submenus to their corresponding search category type.
 AppMenuSearchItem::Type GetSubmenuType(
@@ -155,6 +189,13 @@ std::u16string ExtractItemTitle(actions::BaseAction* action) {
   return std::u16string(action->GetActionItem()->GetTooltipText());
 }
 
+void InvokeSettingsSearch(AppMenuSearchController::Delegate* delegate,
+                          const std::u16string& query,
+                          actions::ActionItem* item,
+                          actions::ActionInvocationContext context) {
+  delegate->OpenSettingsSearch(query);
+}
+
 }  // namespace
 
 AppMenuSearchController::SearchResults::SearchResults() = default;
@@ -173,14 +214,18 @@ AppMenuSearchController::AppMenuSearchController(
   CHECK(search_bar_);
   CHECK(delegate_);
   query_changed_subscription_ =
-      search_bar_->AddTextChangedCallback(base::BindRepeating(
+      search_bar_->AddQueryChangedCallback(base::BindRepeating(
           &AppMenuSearchController::OnQueryChanged, base::Unretained(this)));
 }
 
-AppMenuSearchController::~AppMenuSearchController() = default;
+AppMenuSearchController::~AppMenuSearchController() {
+  RecordSettledQueryMetrics(QuerySettlement::kNotSelected);
+}
 
 void AppMenuSearchController::InitializeSearchIndex() {
   CHECK(!fuzzy_finder_);
+
+  const base::ElapsedTimer timer;
 
   FlattenHierarchyRecursive(menu_root_, AppMenuSearchItem::Type::kAction,
                             /*context=*/u"");
@@ -193,6 +238,12 @@ void AppMenuSearchController::InitializeSearchIndex() {
 
   fuzzy_finder_ =
       std::make_unique<FuzzyFinder>(std::move(raw_items), GetScoringParams());
+
+  base::UmaHistogramMicrosecondsTimes(
+      "WrenchMenu.Search.IndexInitializationTime", timer.Elapsed());
+  base::UmaHistogramCounts10000(
+      "WrenchMenu.Search.CorpusSize",
+      base::saturated_cast<int>(search_items_.size()));
 }
 
 std::unique_ptr<actions::ActionItem> AppMenuSearchController::Search(
@@ -205,10 +256,27 @@ std::unique_ptr<actions::ActionItem> AppMenuSearchController::Search(
     return nullptr;
   }
 
+  const base::ElapsedTimer timer;
   const std::vector<FuzzySearchResult> matches =
       fuzzy_finder_->FuzzyFind(trimmed_query, kMaxGlobalCandidates);
+  base::UmaHistogramMicrosecondsTimes("WrenchMenu.Search.QueryLatency",
+                                      timer.Elapsed());
 
-  return BuildSearchResultsTree(ProcessSearchResults(matches));
+  SearchResults results = ProcessSearchResults(matches);
+  active_query_metrics_ = ActiveQueryMetrics{
+      .query_char_count = trimmed_query.size(),
+      .query_word_count = CountQueryWords(trimmed_query),
+      .action_count = results.actions.size(),
+      .bookmark_count = results.bookmarks.size(),
+      .tab_group_count = results.tab_groups.size(),
+      .recent_tab_count = results.recent_tabs.size(),
+  };
+
+  return BuildSearchResultsTree(std::move(results), trimmed_query);
+}
+
+void AppMenuSearchController::OnSearchResultSelected() {
+  RecordSettledQueryMetrics(QuerySettlement::kResultSelected);
 }
 
 void AppMenuSearchController::OnQueryChanged() {
@@ -227,18 +295,66 @@ void AppMenuSearchController::OnQueryChanged() {
     return;
   }
 
-  actions::ActionItem* results_ptr = results.get();
-  std::unique_ptr<actions::ActionItem> old_results = std::move(search_results_);
+  if (!has_emitted_query_entered_event_) {
+    if (views::View* search_field =
+            search_bar_->GetViewByElementId(kAppMenuSearchFieldElementId);
+        search_field &&
+        views::ElementTrackerViews::GetInstance()->NotifyCustomEvent(
+            kAppMenuSearchQueryEnteredEventId, search_field)) {
+      has_emitted_query_entered_event_ = true;
+    }
+  }
+
+  delegate_->ShowSearchResults(results.get());
   search_results_ = std::move(results);
-  delegate_->ShowSearchResults(results_ptr, std::move(old_results));
 }
 
 void AppMenuSearchController::RestoreMenu() {
+  RecordSettledQueryMetrics(QuerySettlement::kNotSelected);
   if (!search_results_) {
     return;
   }
 
-  delegate_->RestoreMenu(std::move(search_results_));
+  delegate_->RestoreMenu();
+  search_results_.reset();
+}
+
+void AppMenuSearchController::RecordSettledQueryMetrics(
+    QuerySettlement settlement) {
+  if (!active_query_metrics_.has_value()) {
+    return;
+  }
+
+  const ActiveQueryMetrics metrics = *active_query_metrics_;
+  active_query_metrics_.reset();
+
+  const size_t total_results = metrics.total_results();
+  const bool has_results = total_results > 0;
+  base::UmaHistogramBoolean("WrenchMenu.Search.HasResults", has_results);
+  base::UmaHistogramExactLinear(
+      "WrenchMenu.Search.ResultCount", base::saturated_cast<int>(total_results),
+      base::saturated_cast<int>(kMaxTotalResults + 1));
+
+  if (has_results) {
+    // Log cap hits only when results exist so zero-result queries do not
+    // dilute per-section cap-hit rates.
+    base::UmaHistogramBoolean("WrenchMenu.Search.SectionCapHit.Actions",
+                              metrics.action_count >= kMaxActions);
+    base::UmaHistogramBoolean("WrenchMenu.Search.SectionCapHit.Bookmarks",
+                              metrics.bookmark_count >= kMaxBookmarks);
+    base::UmaHistogramBoolean("WrenchMenu.Search.SectionCapHit.TabGroups",
+                              metrics.tab_group_count >= kMaxTabGroups);
+    base::UmaHistogramBoolean("WrenchMenu.Search.SectionCapHit.RecentTabs",
+                              metrics.recent_tab_count >= kMaxRecentTabs);
+  }
+
+  if (settlement == QuerySettlement::kResultSelected && has_results) {
+    RecordQueryLengthMetrics("Selected", metrics.query_char_count,
+                             metrics.query_word_count);
+  } else if (settlement == QuerySettlement::kNotSelected && !has_results) {
+    RecordQueryLengthMetrics("NoResults", metrics.query_char_count,
+                             metrics.query_word_count);
+  }
 }
 
 void AppMenuSearchController::FlattenHierarchyRecursive(
@@ -309,6 +425,11 @@ void AppMenuSearchController::FlattenHierarchyRecursive(
     }
   }
 
+  if (const std::u16string* context_override =
+          action->GetProperty(AppMenuActionItem::kSearchContextKey)) {
+    context = *context_override;
+  }
+
   AddSearchItem(
       action, item_type, title,
       url ? url_formatter::
@@ -349,7 +470,7 @@ AppMenuSearchController::ProcessSearchResults(
   auto try_add_item = [&remaining_capacity](
                           std::vector<SearchResults::Item>& section,
                           size_t max_cap, const AppMenuSearchItem* search_item,
-                          const gfx::Range& highlight_range) {
+                          const std::vector<gfx::Range>& highlight_ranges) {
     if (section.size() < max_cap) {
       section.push_back({
           .action_item = search_item->GetActionItem(),
@@ -357,7 +478,7 @@ AppMenuSearchController::ProcessSearchResults(
           .breadcrumb = search_item->GetSecondaryText(),
           .icon_override = search_item->GetIconOverride(),
           .is_checkable = search_item->IsCheckable(),
-          .highlight_range = highlight_range,
+          .highlight_ranges = highlight_ranges,
       });
       --remaining_capacity;
     }
@@ -379,19 +500,19 @@ AppMenuSearchController::ProcessSearchResults(
     switch (search_item->GetType()) {
       case AppMenuSearchItem::Type::kAction:
         try_add_item(results.actions, kMaxActions, search_item,
-                     match.exact_match_range);
+                     match.highlight_ranges);
         break;
       case AppMenuSearchItem::Type::kBookmark:
         try_add_item(results.bookmarks, kMaxBookmarks, search_item,
-                     match.exact_match_range);
+                     match.highlight_ranges);
         break;
       case AppMenuSearchItem::Type::kRecentTabs:
         try_add_item(results.recent_tabs, kMaxRecentTabs, search_item,
-                     match.exact_match_range);
+                     match.highlight_ranges);
         break;
       case AppMenuSearchItem::Type::kTabGroup:
         try_add_item(results.tab_groups, kMaxTabGroups, search_item,
-                     match.exact_match_range);
+                     match.highlight_ranges);
         break;
     }
   }
@@ -400,9 +521,16 @@ AppMenuSearchController::ProcessSearchResults(
 }
 
 std::unique_ptr<actions::ActionItem>
-AppMenuSearchController::BuildSearchResultsTree(SearchResults results) const {
+AppMenuSearchController::BuildSearchResultsTree(
+    SearchResults results,
+    std::u16string_view query) const {
   std::unique_ptr<actions::ActionItem> root =
       actions::ActionItem::Builder().Build();
+
+  auto append_settings_search_item = [this, &root, query] {
+    root->AddChild(AppMenuActionItem::CreateDivider());
+    root->AddChild(CreateSettingsSearchItem(query));
+  };
 
   if (results.empty()) {
     root->AddChild(
@@ -410,6 +538,7 @@ AppMenuSearchController::BuildSearchResultsTree(SearchResults results) const {
             .SetText(l10n_util::GetStringUTF16(IDS_SEARCH_NO_RESULTS))
             .SetEnabled(false)
             .Build());
+    append_settings_search_item();
     return root;
   }
 
@@ -439,10 +568,10 @@ AppMenuSearchController::BuildSearchResultsTree(SearchResults results) const {
       // mnemonics on the MenuItemView so UTF-16 offsets match `item.title`;
       // unhighlighted rows keep mnemonics enabled, so both title and
       // secondary title need ampersands escaped.
-      const bool has_highlight = item.highlight_range.IsValid();
+      const bool has_highlight = !item.highlight_ranges.empty();
       if (has_highlight) {
-        indirect_item->SetProperty(AppMenuActionItem::kHighlightRangeKey,
-                                   item.highlight_range);
+        indirect_item->SetProperty(AppMenuActionItem::kHighlightRangesKey,
+                                   item.highlight_ranges);
       }
       indirect_item->SetProperty(
           AppMenuActionItem::kTextOverrideKey,
@@ -477,6 +606,32 @@ AppMenuSearchController::BuildSearchResultsTree(SearchResults results) const {
   append_section(
       l10n_util::GetStringUTF16(IDS_APP_MENU_SEARCH_RECENT_TABS_HEADER),
       results.recent_tabs);
+  append_settings_search_item();
 
   return root;
+}
+
+std::unique_ptr<actions::ActionItem>
+AppMenuSearchController::CreateSettingsSearchItem(
+    std::u16string_view query) const {
+  const std::u16string text = l10n_util::GetStringFUTF16(
+      IDS_APP_MENU_SEARCH_IN_SETTINGS, std::u16string(query));
+  std::unique_ptr<actions::ActionItem> item =
+      actions::ActionItem::Builder(
+          // Unretained is safe: this row is part of the results tree owned by
+          // `this`, and `delegate_` outlives `this`.
+          base::BindRepeating(&InvokeSettingsSearch,
+                              base::Unretained(delegate_.get()),
+                              std::u16string(query)))
+          .SetText(text)
+          .SetImage(ui::ImageModel::FromVectorIcon(
+              features::IsRoundedIconsEnabled() ? kSettingsIcon
+                                                : kSettingsMenuOldIcon,
+              ui::kColorIcon))
+          .Build();
+  // The row's label is a menu label, so the query's ampersands must be escaped
+  // to be shown literally instead of being treated as mnemonics.
+  item->SetProperty(AppMenuActionItem::kTextOverrideKey,
+                    ui::EscapeMenuLabelAmpersands(text));
+  return item;
 }

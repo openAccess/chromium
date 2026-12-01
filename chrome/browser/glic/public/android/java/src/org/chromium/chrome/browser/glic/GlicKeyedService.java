@@ -18,7 +18,7 @@ import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
-import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTask.NativeBrowserWindowInterface;
+import org.chromium.chrome.browser.ui.browser_window.NativeBrowserWindowInterface;
 import org.chromium.content_public.browser.RenderFrameHost;
 import org.chromium.url.GURL;
 
@@ -64,7 +64,7 @@ public interface GlicKeyedService {
         int ACTOR_TOOL = 49;
         int ACTIVITY_LIST_BUBBLE = 50;
         // Must match the largest mojom value, since MAX_VALUE + 1 bounds Glic.EntryPoint.Click.
-        int MAX_VALUE = 50;
+        int MAX_VALUE = 52;
     }
 
     // LINT.ThenChange(//chrome/common/glic_enums.mojom:InvocationSource)

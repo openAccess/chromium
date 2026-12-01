@@ -150,7 +150,6 @@ Du hittar fler inställningar som använder data för att förbättra Chrome-upp
 <translation id="1543035591122163372">Logga in om du vill få dina lösenord med mera från <ph name="DEVICE_TYPE" /></translation>
 <translation id="1544084554881119930">Betalningsmetoder och adresser krypteras inte. Webbhistorik från Chrome synkroniseras inte.
 Din krypterade data kan endast läsas av en person som har din lösenfras. Lösenfrasen varken skickas till eller lagras av Google. Om du glömmer lösenfrasen eller vill ändra den här inställningen <ph name="BEGIN_LINK" />rensar du kontots Chrome-data<ph name="END_LINK" />.</translation>
-<translation id="1544826120773021464">Tryck på knappen Hantera kontot om du vill hantera ditt Google-konto</translation>
 <translation id="1549000191223877751">Flytta till annat fönster</translation>
 <translation id="1553358976309200471">Uppdatera Chrome</translation>
 <translation id="1554352084785952638"><ph name="SEARCH_ENGINE" /> för <ph name="SEARCH_TERMS" /></translation>
@@ -167,7 +166,6 @@ Din krypterade data kan endast läsas av en person som har din lösenfras. Löse
 <translation id="1600756129506222718"><ph name="TAB_TITLE" />, flik som delas</translation>
 <translation id="1601378265092360672">Webbinformation omfattar webbhistorik, cookies och annan webbplatsdata, cachelagrade bilder och filer samt öppna flikar</translation>
 <translation id="160275202205869636">Använd och spara data i Google-kontot när inställningen är aktiverad. När inställningen är inaktiverad sparas data endast på den här enheten.</translation>
-<translation id="160403827062749147">Välkommen till Google Chrome, världens säkraste webbläsare</translation>
 <translation id="1628019612362412531">{NUM_SELECTED,plural, =1{Ta bort 1 markerat objekt}other{Ta bort # markerade objekt}}</translation>
 <translation id="1639239467298939599">Profilen läses in</translation>
 <translation id="1641113438599504367">Säker webbsökning</translation>
@@ -212,6 +210,7 @@ Din krypterade data kan endast läsas av en person som har din lösenfras. Löse
 <translation id="1820408774134375111">Ark för inloggning på nedre delen av skärmen</translation>
 <translation id="1824902652744048041">Tryck på Radera webbinformation</translation>
 <translation id="1829244130665387512">Hitta på sida</translation>
+<translation id="1831587114257679402">Skapad för säkerhet så att du kan surfa tryggt</translation>
 <translation id="1832459821645506983">Ja</translation>
 <translation id="1845958458910716240">Tillåt att Chrome tar bort behörigheter från webbplatser som du inte har besökt nyligen för att skydda din data</translation>
 <translation id="1851551847729706116"><ph name="TAB_NAME" /> delas på den här fliken</translation>
@@ -283,6 +282,7 @@ Din krypterade data kan endast läsas av en person som har din lösenfras. Löse
 <translation id="2122601567107267586">Det gick inte att öppna appen</translation>
 <translation id="2128579426409352593"><ph name="TAB_TITLE" />, fäst delningsflik som har valts tillsammans med andra</translation>
 <translation id="213279576345780926"><ph name="TAB_TITLE" /> har stängts</translation>
+<translation id="2133857665503360653">Försök åtgärden igen med <ph name="FILE_NAME" /></translation>
 <translation id="2138283760993967204">Ikonen Hantera</translation>
 <translation id="2138632817776076519"><ph name="TAB_TITLE" />, vald flik som spelas in</translation>
 <translation id="2141396931810938595">Utifrån din användning</translation>
@@ -386,6 +386,7 @@ Din krypterade data kan endast läsas av en person som har din lösenfras. Löse
 <translation id="2496180316473517155">Webbhistorik</translation>
 <translation id="250020030759455918">Din inloggningsstatus, webbdata och webbplatsdata för <ph name="SITE_NAME" /> visas i Chrome</translation>
 <translation id="2501278716633472235">Föregående</translation>
+<translation id="2505742559092758182">{COUNT,plural, =1{# nedladdning pågår}other{# nedladdningar pågår}}</translation>
 <translation id="2510106555128151389"><ph name="WEBAPK_NAME" /> installeras …</translation>
 <translation id="2512234228327349533">Sök efter köpalternativ</translation>
 <translation id="2513403576141822879">Fler inställningar som rör integritet, säkerhet och datainsamling finns under <ph name="BEGIN_LINK" />Synkronisering och Googles tjänster<ph name="END_LINK" /></translation>
@@ -449,6 +450,7 @@ Din krypterade data kan endast läsas av en person som har din lösenfras. Löse
 <translation id="2762000892062317888">nyss</translation>
 <translation id="276378135349383280">Visa Gemini i verktygsfältet</translation>
 <translation id="276969039800130567">Inloggad som <ph name="USER_EMAIL_ADDRESS" />.</translation>
+<translation id="2770082596325051055">Pausa <ph name="FILE_NAME" /></translation>
 <translation id="2777555524387840389"><ph name="SECONDS" /> sekunder kvar</translation>
 <translation id="2779651927720337254">misslyckades</translation>
 <translation id="2781151931089541271">1 sekund kvar</translation>
@@ -530,6 +532,7 @@ Din krypterade data kan endast läsas av en person som har din lösenfras. Löse
 <translation id="3036750288708366620"><ph name="BEGIN_LINK" />Få hjälp<ph name="END_LINK" /></translation>
 <translation id="3037177537145227281">Bevakar pris</translation>
 <translation id="3037517125981011456">Visar meddelanden om att logga in i Chrome</translation>
+<translation id="3038505649933066250">Filtrera efter datum</translation>
 <translation id="3044436568790455247">Välj en enhet har öppnats över hela skärmen.</translation>
 <translation id="3057938290530993634">Tryck länge för att fästa dina mest besökta webbplatser så att du kommer åt dem snabbt nästa gång</translation>
 <translation id="3060635849835183725">{BOOKMARKS_COUNT,plural, =1{<ph name="BOOKMARKS_COUNT_ONE" /> bokmärke}other{<ph name="BOOKMARKS_COUNT_MANY" /> bokmärken}}</translation>
@@ -576,6 +579,7 @@ Din krypterade data kan endast läsas av en person som har din lösenfras. Löse
 <translation id="3243650379537999343">Rita</translation>
 <translation id="3244271242291266297">MM</translation>
 <translation id="3245429137663807393">Om du även delar Chrome-användningsrapporter ingår webbadresserna du besöker i dessa rapporter</translation>
+<translation id="3248185426436836442">Väntar</translation>
 <translation id="3250563604907490871">Hämtningen av bildbeskrivningar fortsätter när enheten är ansluten till wifi</translation>
 <translation id="3254409185687681395">Bokmärk sidan</translation>
 <translation id="3265093782546847662">Alla sidor på <ph name="DOMAIN" /></translation>
@@ -695,6 +699,7 @@ Din krypterade data kan endast läsas av en person som har din lösenfras. Löse
 <translation id="3740290940447881599">Se till att du litar på den här webbplatsen</translation>
 <translation id="3740525748616366977">Röstsökning är inte tillgängligt på enheten</translation>
 <translation id="3749289110408117711">Filnamn</translation>
+<translation id="3751708358601675711">Redigera prisbevakning</translation>
 <translation id="3756823472711156529">Återställ grupp</translation>
 <translation id="3759306015475526475">Hantera inställningar för användnings- och kraschdata</translation>
 <translation id="3763110477555836428">Ett virtuellt kortnummer fylls i när du betalar med det här kortet för att skydda dina faktiska uppgifter. Hantera detta i Google Wallet. <ph name="BEGIN_LINK1" />Läs mer om virtuella kort<ph name="END_LINK1" />.</translation>
@@ -788,6 +793,7 @@ Din krypterade data kan endast läsas av en person som har din lösenfras. Löse
 <translation id="4121654769234887259">Du behöver inte komma ihåg det här lösenordet. Det sparas med Google Lösenordshantering för <ph name="USERNAME" />.</translation>
 <translation id="4128312955780560730">Lås dina inkognitoflikar</translation>
 <translation id="4132137475637520539">Låt alla med länken gå med</translation>
+<translation id="4132969033912447558">Återuppta <ph name="FILE_NAME" /></translation>
 <translation id="4136632885151622181"><ph name="TAB_TITLE" />, fäst flik som spelas in och som har valts tillsammans med andra</translation>
 <translation id="4137746084635924146">Aktuellt enhetsspråk</translation>
 <translation id="414128724510021958">Webbplatser för dator begärs som standard</translation>
@@ -863,7 +869,6 @@ Din krypterade data kan endast läsas av en person som har din lösenfras. Löse
 <translation id="4374192654218566997">\n\nDu kan även ta bort denna data från den här enheten:</translation>
 <translation id="4378154925671717803">Mobil</translation>
 <translation id="4380055775103003110">Om problemet kvarstår kan du testa andra sätt att fortsätta på <ph name="SITE_ETLD_PLUS_ONE" />.</translation>
-<translation id="4381351546374507910">Logga in om du vill ha dina bokmärken, lösenord och uppgifter från Autofyll på alla dina enheter.</translation>
 <translation id="4384468725000734951">Du söker med Sogou</translation>
 <translation id="4387647248986092471">Skapa ett profillås för bilen</translation>
 <translation id="4387817230000841154">Öppna Nedladdningar</translation>
@@ -918,6 +923,7 @@ Det kan finnas andra former av webbhistorik i Google-kontot på <ph name="BEGIN_
 <translation id="4585793705637313973">Redigera sida</translation>
 <translation id="4587589328781138893">Webbplatser</translation>
 <translation id="4587590257937792551">Chrome har ett nytt verktygsfält längst ned – utformat för att vara smidigt. Du kan när som helst byta tillbaka i <ph name="BEGIN_LINK" />inställningarna<ph name="END_LINK" />.</translation>
+<translation id="4592634244097223647">Fråga Google om den här bilden</translation>
 <translation id="4594952190837476234">Den här offlinesidan sparades <ph name="CREATION_TIME" /> och kan skilja sig från onlineversionen.</translation>
 <translation id="4595237294768457124">Öppna en sida på en ny flik</translation>
 <translation id="4595276580892809760">Bifoga bilder från galleriet</translation>
@@ -977,7 +983,6 @@ Det kan finnas andra former av webbhistorik i Google-kontot på <ph name="BEGIN_
 <translation id="4777866634702576038">Vill du radera flikgruppen?</translation>
 <translation id="4778653490315793244">Det finns inget att visa än</translation>
 <translation id="4782929588435725897"><ph name="SEARCH_ENGINE" /> är din standardsökmotor</translation>
-<translation id="4784349455504343791"><ph name="WEBSITE_ORIGIN" /> vill använda personliga uppgifter från din digitala plånbok.</translation>
 <translation id="4787736314074622408">Vill du radera <ph name="ITEM_TITLE" />?</translation>
 <translation id="4793679854893018356">Läs mer om hur du skyddas i Chrome</translation>
 <translation id="4794291718671962615">(<ph name="MEGABYTES" />) <ph name="URL" /></translation>
@@ -1124,7 +1129,6 @@ Det kan finnas andra former av webbhistorik i Google-kontot på <ph name="BEGIN_
 <translation id="5370504953185181057"><ph name="TAB_TITLE" />, fäst inkognitoflik som delas</translation>
 <translation id="5375374982898812658">Du förlorar omedelbart åtkomst till flikgruppen <ph name="GROUP_NAME" /> och den raderas från alla dina enheter</translation>
 <translation id="537865165090710757">Spara och dela</translation>
-<translation id="5390367025924544771"><ph name="WEBSITE_ORIGIN" /> vill använda personliga uppgifter från din digitala plånbok. Fortsätt bara om du litar på den här webbplatsen. Farliga webbplatser kan lura dig att avslöja sådant som ditt officiella namn eller personnummer.</translation>
 <translation id="5395376160638294582">Se till att du alltid kan använda Chrome-data i Google-kontot</translation>
 <translation id="5397794290049113714">Du</translation>
 <translation id="539881862970320163">Ett starkt lösenord har föreslagits. Tangentbordet är dolt.</translation>
@@ -1136,6 +1140,7 @@ Det kan finnas andra former av webbhistorik i Google-kontot på <ph name="BEGIN_
 <translation id="5415871492522952905">Din historik och dina fikar finns på alla enheter, så att du kan fortsätta där du slutade</translation>
 <translation id="542073632571549028"><ph name="MEMBER_FULL_NAME" /> (<ph name="EMAIL" />) förlorar omedelbart åtkomst till flikgruppen <ph name="GROUP_NAME" /></translation>
 <translation id="5424588387303617268"><ph name="GIGABYTES" /> GB tillgängligt</translation>
+<translation id="5430861625274552852">Fråga om innehållet på en sida eller jämför mellan flikar</translation>
 <translation id="543271133149552180"><ph name="TAB_TITLE" />, inkognitoflik med bild-i-bild som har valts tillsammans med andra</translation>
 <translation id="5436928407363358055">Synkronisera din historik och dina flikar för att enkelt fortsätta där du slutade</translation>
 <translation id="5438292632479953702">Ladda ned igen</translation>
@@ -1172,6 +1177,7 @@ Det kan finnas andra former av webbhistorik i Google-kontot på <ph name="BEGIN_
 <translation id="557018954714092179">Skapa ny mapp</translation>
 <translation id="5578795271662203820">Sök på <ph name="SEARCH_ENGINE" /> efter denna bild</translation>
 <translation id="558563010977877295">Öppna en viss sida eller en grupp med sidor</translation>
+<translation id="5594132774273121146">Användare och konto</translation>
 <translation id="5596627076506792578">Fler alternativ</translation>
 <translation id="5599455543593328020">Inkognitoläge</translation>
 <translation id="5601180634394228718">Du hittar fler inställningar som använder data för att förbättra Chrome-upplevelsen under <ph name="BEGIN_LINK" />Googles tjänster<ph name="END_LINK" />.</translation>
@@ -1229,6 +1235,7 @@ Det kan finnas andra former av webbhistorik i Google-kontot på <ph name="BEGIN_
 <translation id="583281660410589416">Okänd</translation>
 <translation id="5833984609253377421">Dela länk</translation>
 <translation id="5839058148541733625">Chrome Dino</translation>
+<translation id="5839059463554891940">Skydd och säkerhet</translation>
 <translation id="5841444063256914865">Vill du ladda ned <ph name="FILE_NAME" /> ändå?</translation>
 <translation id="5847265694842662173">Chrome har stoppat aviseringar från webbplatser med otillåten användning och webbplatser som inte används</translation>
 <translation id="5848257610304005265">Vill du öppna PDF-filen med <ph name="APP_NAME" />?</translation>
@@ -1345,7 +1352,6 @@ Vissa webbplatser kan till exempel svara på begäran genom att visa annonser so
 <translation id="6259107733340311168">Arket för ansvarsfriskrivning för företagssignaler på nedre delen av skärmen har öppnats över hela skärmen</translation>
 <translation id="6260260490042862943">Webbplatskontroller</translation>
 <translation id="6264376385120300461">Ladda ned ändå</translation>
-<translation id="6264485186158353794">Tillbaka till säker webbplats</translation>
 <translation id="6267106249090587268">Aviseringar <ph name="SEPARATOR" /> Chrome har tagit bort dessa behörigheter på grund av spam eller vilseledande innehåll</translation>
 <translation id="6276708887952587684">Visa sidkälla</translation>
 <translation id="62768169905160414">Kopiera videobildruta</translation>
@@ -1464,7 +1470,6 @@ Vissa webbplatser kan till exempel svara på begäran genom att visa annonser so
 <translation id="6659594942844771486">Tabb</translation>
 <translation id="666731172850799929">Öppna i <ph name="APP_NAME" /></translation>
 <translation id="6669390930482049506">Meddela mig</translation>
-<translation id="6670742294143102726">Välj en eller flera flikar att lägga till i sökningen</translation>
 <translation id="6671495933530132209">Kopiera bild</translation>
 <translation id="6672697278890207089">Ange din lösenfras</translation>
 <translation id="6675622031235530028">Håll ned Ctrl + Q för att avsluta</translation>
@@ -1730,6 +1735,7 @@ Om du vill ändra den här inställningen <ph name="BEGIN_LINK" />raderar du Chr
 <translation id="7597601275223325603">{NUMBER_OF_TABS,plural, =1{<ph name="TABS_COUNT_ONE" /> standardflik}other{<ph name="TABS_COUNT_MANY" /> standardflikar}}</translation>
 <translation id="7603168929588204083">Ogiltigt datum</translation>
 <translation id="7605594153474022051">Det går inte att synkronisera</translation>
+<translation id="7607002721634913082">Pausad</translation>
 <translation id="7608245556672190037">Arket på nedre delen av skärmen för att välja att använda Chrome Finds har öppnats över hela skärmen</translation>
 <translation id="7612619742409846846">Inloggad i Google som</translation>
 <translation id="7612989789287281429">Du loggas in …</translation>
@@ -1838,6 +1844,7 @@ Om du vill ändra den här inställningen <ph name="BEGIN_LINK" />raderar du Chr
 <translation id="800155843932969169">Skapa och lagra dina lösenord på ett säkert sätt, logga in snabbare och identifiera säkerhetsproblem med lösenord för att skydda ditt konto</translation>
 <translation id="8004582292198964060">Webbläsare</translation>
 <translation id="8006630792898017994">Blanksteg eller tabb</translation>
+<translation id="802154636333426148">Nedladdningen misslyckades</translation>
 <translation id="8023190977980579548"><ph name="TAB_TITLE" />, fäst inkognitoflik som delas och som har valts tillsammans med andra</translation>
 <translation id="8025972204417227828">Lägg till ny</translation>
 <translation id="8027863900915310177">Välj plats för nedladdningen</translation>
@@ -1845,6 +1852,7 @@ Om du vill ändra den här inställningen <ph name="BEGIN_LINK" />raderar du Chr
 <translation id="8032569120109842252">Följer</translation>
 <translation id="8035522026858423976"><ph name="TAB_TITLE" />, vald inkognitoflik med ljud av</translation>
 <translation id="8036587585440959897">Vissa tillägg kan lägga till sökmotorer i Chrome.</translation>
+<translation id="803703704549420287">Rensa filter</translation>
 <translation id="8037750541064988519"><ph name="DAYS" /> dagar kvar</translation>
 <translation id="8037801708772278989">Genomsöktes alldeles nyss</translation>
 <translation id="804335162455518893">Det gick inte att hitta SD-kortet</translation>
@@ -1886,6 +1894,7 @@ Om du vill ändra den här inställningen <ph name="BEGIN_LINK" />raderar du Chr
 <translation id="8152331954420209374">Öppna Lens</translation>
 <translation id="8153206878708357851">Aktivera/inaktivera textmarkörläget</translation>
 <translation id="8154784523622173959">Anpassa bakgrunden på den här sidan</translation>
+<translation id="8161480780962562636">Se till att dina lösenord är säkra, ta reda på om de har utsatts för intrång och få råd om hur du skyddar dig online</translation>
 <translation id="8163820386638255770">Verifiera din identitet om du vill använda och spara lösenord i Google-kontot</translation>
 <translation id="8174047975335711832">Enhetsinformation</translation>
 <translation id="8175940240143658258">{ARCHIVED_TAB_COUNT,plural, =1{(1) inaktivt objekt}other{(#) inaktiva objekt}}</translation>
@@ -1900,7 +1909,6 @@ Om du vill ändra den här inställningen <ph name="BEGIN_LINK" />raderar du Chr
 <translation id="8210770465353466621">Du hittar dina flikar här</translation>
 <translation id="8212799748012101103">Öppna fliksökning</translation>
 <translation id="8215740705341534369">Ark på sidan av skärmen</translation>
-<translation id="8218622182176210845">Hantera kontot</translation>
 <translation id="8221985041778490865">Radera webbinformation</translation>
 <translation id="8223642481677794647">Menyn med flödeskort</translation>
 <translation id="82296173028782770">Redigera sökfråga: <ph name="SEARCH_QUERY" /></translation>
@@ -2031,6 +2039,7 @@ Om du vill ändra den här inställningen <ph name="BEGIN_LINK" />raderar du Chr
 <translation id="8676789164135894283">Verifieringar för inloggning</translation>
 <translation id="867914734596684889">Visa eller dölj bokmärkesfältet</translation>
 <translation id="8683039184091909753">bild</translation>
+<translation id="8687103160920393343">Avbryt <ph name="FILE_NAME" /></translation>
 <translation id="8688183792442786085"><ph name="TAB_TITLE" />, vald flik</translation>
 <translation id="8694622119922491927"><ph name="APP_NAME" /> behöver behörighet att komma åt styrdon för den här webbplatsen. Du kan ändra inställningen senare i Inställningar &gt; Appar &gt; Särskild appåtkomst.</translation>
 <translation id="8696297579102085705">Skicka till din enhet</translation>
@@ -2079,6 +2088,7 @@ Om du vill ändra den här inställningen <ph name="BEGIN_LINK" />raderar du Chr
 <translation id="8865415417596392024">Chrome-data i ditt konto</translation>
 <translation id="886968456388055613">Filtrera efter vem som surfade</translation>
 <translation id="8872506776304248286">Öppna i appen</translation>
+<translation id="8876112961028111440">Logga in om du vill få tillgång till dina bokmärken, lösenord, uppgifter från Autofyll med mera på alla dina enheter.</translation>
 <translation id="8880275451109933094">Dubbelsidig vy</translation>
 <translation id="8890668505403261809">Sök bland inkognitoflikar</translation>
 <translation id="8892234476517513962">Du är redan inloggad</translation>
@@ -2159,7 +2169,6 @@ Om du vill ändra den här inställningen <ph name="BEGIN_LINK" />raderar du Chr
 <translation id="9153056436992761257">Välj önskad position</translation>
 <translation id="9157212632995922070">Välj ett konto för att fortsätta på <ph name="SITE_ETLD_PLUS_ONE" /></translation>
 <translation id="9158770349521403363">Dela endast innehåll</translation>
-<translation id="9161172953291434881">Litar du på den här webbplatsen och vill ge den tillgång till din data?</translation>
 <translation id="916607977885256133">Bild-i-bild</translation>
 <translation id="9168847423516963845">Flytta adressfältet längst ned</translation>
 <translation id="9169507124922466868">Navigeringshistoriken visas på halva skärmen</translation>

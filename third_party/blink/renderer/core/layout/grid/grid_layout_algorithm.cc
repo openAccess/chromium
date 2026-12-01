@@ -18,6 +18,7 @@
 #include "third_party/blink/renderer/core/layout/length_utils.h"
 #include "third_party/blink/renderer/core/layout/logical_box_fragment.h"
 #include "third_party/blink/renderer/core/layout/relative_utils.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/stable_sort.h"
 
 namespace blink {
 
@@ -2032,24 +2033,10 @@ void GridLayoutAlgorithm::PlaceGridItemsForFragmentation(
           max_row_expansion = LayoutUnit();
         }
 
-        LayoutUnit item_expansion;
-        if (result->GetPhysicalFragment().GetBreakToken()) {
-          // This item may have a break, and will want to expand into the next
-          // fragmentainer, (causing the row to expand into the next
-          // fragmentainer). We can't use the size of the fragment, as we don't
-          // know how large the subsequent fragments will be (and how much
-          // they'll expand the row).
-          //
-          // Instead of using the size of the fragment, expand the row to the
-          // rest of the fragmentainer, with an additional epsilon. This epsilon
-          // will ensure that we continue layout for children in this row in
-          // the next fragmentainer. Without it we'd drop those subsequent
-          // fragments.
-          item_expansion =
-              (fragmentainer_space - grid_area.BlockEndOffset()).AddEpsilon();
-        } else {
-          item_expansion = fragment.BlockSize() - grid_area.BlockEndOffset();
-        }
+        const LayoutUnit item_expansion = CalculateRowExpansionForFragmentation(
+            fragmentainer_space, grid_area.BlockEndOffset(),
+            fragment.BlockSize(),
+            !!result->GetPhysicalFragment().GetBreakToken());
         max_row_expansion = std::max(max_row_expansion, item_expansion);
       }
 
@@ -2484,8 +2471,7 @@ void GridLayoutAlgorithm::SetReadingFlowNodes(const GridItems& grid_items) {
           return lhs->SetIndices(reading_direction_first).begin <
                  rhs->SetIndices(reading_direction_first).begin;
         };
-    std::stable_sort(reordered_grid_items.begin(), reordered_grid_items.end(),
-                     compare_grid_items_for_reading_flow);
+    StableSort(reordered_grid_items, compare_grid_items_for_reading_flow);
     for (const auto& grid_item : reordered_grid_items) {
       add_item_if_needed(*grid_item);
     }

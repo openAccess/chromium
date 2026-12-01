@@ -14,6 +14,7 @@
 #include <ranges>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "base/auto_reset.h"
 #include "base/i18n/case_conversion.h"
@@ -24,6 +25,7 @@
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/accessibility/ax_node_data.h"
 #include "ui/accessibility/platform/ax_platform.h"
+#include "ui/base/class_property.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
@@ -462,8 +464,9 @@ MenuItemView* MenuItemView::AddMenuItemViewImpl(
     }
   }
   const size_t insert_index = index.value_or(submenu_->children().size());
-  CHECK_LE(insert_index, submenu_->children().size(),
-           base::NotFatalUntil::M163);
+  // TODO(crbug.com/590732167): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK_LE(insert_index, submenu_->children().size());
 
   item->SetForegroundColorId(foreground_color);
   item->SetSelectedColorId(selected_color_id);
@@ -670,28 +673,38 @@ void MenuItemView::SetSubmenuId(ui::ElementIdentifier id) {
 void MenuItemView::SetTitle(const std::u16string& title) {
   if (title_ != title) {
     title_ = title;
-    highlight_range_ = gfx::Range::InvalidRange();
+    highlight_ranges_.clear();
   }
   invalidate_dimensions();  // Triggers preferred size recalculation.
   UpdateAccessibleKeyShortcuts();
 }
 
-void MenuItemView::SetHighlightRange(const gfx::Range& highlight_range) {
-  const gfx::Range valid_range =
-      (highlight_range.IsValid() && !highlight_range.is_empty() &&
-       !highlight_range.is_reversed())
-          ? highlight_range
-          : gfx::Range::InvalidRange();
-  if (highlight_range_ == valid_range) {
+void MenuItemView::SetHighlightRanges(
+    std::vector<gfx::Range> highlight_ranges) {
+  const size_t title_length = title_.length();
+  std::erase_if(highlight_ranges, [title_length](const gfx::Range& range) {
+    return !range.IsValid() || range.is_empty() || range.is_reversed() ||
+           range.end() > title_length;
+  });
+  if (highlight_ranges_ == highlight_ranges) {
     return;
   }
-  highlight_range_ = valid_range;
+  highlight_ranges_ = std::move(highlight_ranges);
   SchedulePaint();
 }
 
 void MenuItemView::SetSecondaryTitle(const std::u16string& secondary_title) {
   secondary_title_ = secondary_title;
   invalidate_dimensions();  // Triggers preferred size recalculation.
+}
+
+void MenuItemView::SetIconLabelSpacing(std::optional<int> icon_label_spacing) {
+  if (icon_label_spacing_ == icon_label_spacing) {
+    return;
+  }
+  icon_label_spacing_ = icon_label_spacing;
+  invalidate_dimensions();
+  InvalidateLayout();
 }
 
 int MenuItemView::GetLabelTextHeight() const {
@@ -790,16 +803,14 @@ const ui::ImageModel MenuItemView::GetIcon() const {
 
 void MenuItemView::SetIconColor(std::optional<ui::ColorVariant> icon_color) {
   icon_color_ = icon_color;
-  if (GetWidget() && !IsScheduledForDeletion()) {
-    UpdateSelectionBasedState(last_paint_as_selected_);
-  }
+  RefreshSelectionBasedState();
 }
 
 void MenuItemView::SetIconView(std::unique_ptr<ImageView> icon_view) {
   {
     // See comment in `update_selection_based_state_in_view_herarchy_changed_`
     // as to why setting the field and explicitly calling
-    // UpdateSelectionBasedStateIfChanged() is necessary.
+    // RefreshSelectionBasedState() is necessary.
     base::AutoReset setter(
         &update_selection_based_state_in_view_herarchy_changed_, false);
     if (icon_view_) {
@@ -811,7 +822,9 @@ void MenuItemView::SetIconView(std::unique_ptr<ImageView> icon_view) {
     }
   }
 
-  UpdateSelectionBasedStateIfChanged(PaintMode::kNormal);
+  // Reapply disabled and selection colors to the new icon even when selection
+  // state has not changed.
+  RefreshSelectionBasedState();
 
   InvalidateLayout();
   SchedulePaint();
@@ -871,6 +884,14 @@ int MenuItemView::GetContentStart() const {
          ((controller && controller->use_ash_system_ui_layout())
               ? config.touchable_item_horizontal_padding
               : config.item_horizontal_padding);
+}
+
+int MenuItemView::GetDefaultIconLabelSpacing() const {
+  const MenuConfig& config = MenuConfig::instance();
+  const auto* const controller = GetMenuController();
+  return (controller && controller->use_ash_system_ui_layout())
+             ? config.touchable_item_horizontal_padding
+             : config.icon_label_spacing;
 }
 
 int MenuItemView::GetTrailingPadding() const {
@@ -1065,7 +1086,7 @@ ProposedLayout MenuItemView::CalculateProposedLayout(
 
     if (radio_check_image_view_) {
       const int x = CalculateIconX(radio_check_image_view_);
-      const int y = row.y() + (row.height() - kMenuCheckSize) / 2;
+      const int y = CalculateIconY(row, kMenuCheckSize);
       layout.child_layouts.emplace_back(
           radio_check_image_view_.get(), radio_check_image_view_->GetVisible(),
           gfx::Rect(x, y, kMenuCheckSize, kMenuCheckSize));
@@ -1073,7 +1094,7 @@ ProposedLayout MenuItemView::CalculateProposedLayout(
     if (icon_view_) {
       const gfx::Size preferred_size = icon_view_->GetPreferredSize({});
       const int x = CalculateIconX(icon_view_);
-      const int y = row.y() + (row.height() - preferred_size.height()) / 2;
+      const int y = CalculateIconY(row, preferred_size.height());
       layout.child_layouts.emplace_back(
           icon_view_.get(), icon_view_->GetVisible(),
           gfx::Rect(x, y, preferred_size.width(), preferred_size.height()));
@@ -1202,6 +1223,7 @@ MenuItemView::MenuItemView(MenuItemView* parent,
           [](MenuItemView* item) {
             item->UpdateAccessibleSelection();
             item->UpdateAccessibleDefaultActionVerb();
+            item->RefreshSelectionBasedState();
           },
           base::Unretained(this)));
 
@@ -1215,7 +1237,9 @@ MenuItemView::MenuItemView(MenuItemView* parent,
 
 void MenuItemView::PrepareForRun(bool has_mnemonics, bool show_mnemonics) {
   // Currently we only support showing the root.
-  CHECK(!parent_menu_item_, base::NotFatalUntil::M163);
+  // TODO(crbug.com/586323130): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(!parent_menu_item_);
 
   // Force us to have a submenu.
   CreateSubmenu();
@@ -1355,24 +1379,24 @@ void MenuItemView::OnPaintImpl(gfx::Canvas* canvas, PaintMode mode) {
   CHECK_EQ(paint_as_selected, last_paint_as_selected_,
            base::NotFatalUntil::M163);
 
-  // Render the background. As MenuScrollViewContainer draws the background, we
-  // only need the background when we want it to look different, as when we're
-  // selected.
+  // Render the background. MenuScrollViewContainer draws the menu background,
+  // so this only paints it for drag images and when the item should look
+  // different, e.g. when selected.
   PaintBackground(canvas, mode, paint_as_selected);
 
   const Colors colors = CalculateColors(paint_as_selected);
 
   // The content is centered in the row, inside the background's padding.
-  const gfx::Insets padding = GetBackgroundPadding();
+  gfx::Rect row(size());
+  row.Inset(GetBackgroundPadding());
 
   // Paint the icon for drag handles. In normal mode, the icon is painted by
   // View::PaintChildren().
   if (icon_view_ && icon_view_->GetVisible() && mode == PaintMode::kForDrag) {
     const gfx::Size preferred_size = icon_view_->GetPreferredSize({});
-    // Use the shared helper function to determine the X coordinate.
+    // Use the shared helper functions to determine the icon coordinates.
     const int x = CalculateIconX(icon_view_);
-    const int y = padding.top() +
-                  (height() - padding.height() - preferred_size.height()) / 2;
+    const int y = CalculateIconY(row, preferred_size.height());
     gfx::Rect icon_bounds(x, y, preferred_size.width(),
                           preferred_size.height());
     AdjustBoundsForRTLUI(&icon_bounds);
@@ -1387,15 +1411,8 @@ void MenuItemView::OnPaintImpl(gfx::Canvas* canvas, PaintMode mode) {
   }
 
   const gfx::FontList& font_list = GetFontList();
-
-  // Calculate the margins.
-  const int top_margin_val = padding.top() + GetTopMargin();
-  const int bottom_margin_val = padding.bottom() + GetBottomMargin();
-  const int available_height = height() - top_margin_val - bottom_margin_val;
   const int text_height = font_list.GetHeight();
-  const int total_text_height = GetLabelTextHeight();
-  const int top_margin =
-      top_margin_val + (available_height - total_text_height) / 2;
+  const int top_margin = CalculateTitleY(row);
 
   // Render the foreground.
   const SubmenuView* const submenu = GetContainingSubmenu();
@@ -1436,6 +1453,13 @@ void MenuItemView::OnPaintImpl(gfx::Canvas* canvas, PaintMode mode) {
 void MenuItemView::PaintBackground(gfx::Canvas* canvas,
                                    PaintMode mode,
                                    bool paint_as_selected) {
+  // A drag image has no MenuScrollViewContainer behind it, so paint the menu
+  // background. Otherwise only the text is drawn, which may be unreadable over
+  // the content below the drag (e.g. light text in dark mode).
+  if (mode == PaintMode::kForDrag) {
+    canvas->DrawColor(GetColorProvider()->GetColor(ui::kColorMenuBackground));
+  }
+
   // The background's shape, which the highlight may be clipped to below.
   SkRRect background_rrect;
   if (menu_item_background_.has_value()) {
@@ -1556,8 +1580,7 @@ void MenuItemView::PaintTitle(gfx::Canvas* canvas,
                               SkColor color,
                               const gfx::Rect& bounds,
                               int flags) {
-  if (highlight_range_.IsValid() &&
-      highlight_range_.end() <= title().length()) {
+  if (!highlight_ranges_.empty()) {
     std::unique_ptr<gfx::RenderText> render_text =
         gfx::RenderText::CreateRenderText();
     render_text->SetText(title());
@@ -1570,7 +1593,9 @@ void MenuItemView::PaintTitle(gfx::Canvas* canvas,
     render_text->SetElideBehavior(gfx::ELIDE_TAIL);
     render_text->set_subpixel_rendering_suppressed(
         (flags & gfx::Canvas::NO_SUBPIXEL_RENDERING) != 0);
-    render_text->ApplyWeight(gfx::Font::Weight::BOLD, highlight_range_);
+    for (const gfx::Range& range : highlight_ranges_) {
+      render_text->ApplyWeight(gfx::Font::Weight::BOLD, range);
+    }
     render_text->Draw(canvas);
     return;
   }
@@ -1878,7 +1903,7 @@ int MenuItemView::GetLabelStartForThisItem() const {
   const SubmenuView* const submenu = GetContainingSubmenu();
   if (!icon_view_ ||
       (!icons_in_label && type_ != Type::kCheckbox && type_ != Type::kRadio)) {
-    return submenu->label_start();
+    return submenu->label_start() + GetExtraIconLabelSpacing();
   }
 
   // The icon will be drawn starting where the label normally starts, so indent
@@ -1887,8 +1912,20 @@ int MenuItemView::GetLabelStartForThisItem() const {
                              ? submenu->icon_area_width()
                              : icon_view_->GetPreferredSize({}).width();
   return submenu->label_start() + icon_width +
-         LayoutProvider::Get()->GetDistanceMetric(
-             DISTANCE_RELATED_LABEL_HORIZONTAL);
+         icon_label_spacing_.value_or(LayoutProvider::Get()->GetDistanceMetric(
+             DISTANCE_RELATED_LABEL_HORIZONTAL));
+}
+
+int MenuItemView::GetExtraIconLabelSpacing() const {
+  // The menu only leaves a gap before `label_start()` when it has a leading
+  // icon or check/radio column before `label_start()`.
+  const SubmenuView* const submenu = GetContainingSubmenu();
+  if (!icon_label_spacing_.has_value() ||
+      submenu->label_start() == submenu->content_start()) {
+    return 0;
+  }
+  // The shared label start already includes the default spacing.
+  return icon_label_spacing_.value() - GetDefaultIconLabelSpacing();
 }
 
 std::u16string MenuItemView::GetMinorText() const {
@@ -1949,6 +1986,14 @@ void MenuItemView::UpdateSelectionBasedStateIfChanged(PaintMode mode) {
   const bool paint_as_selected = ShouldPaintAsSelected(mode);
   if (paint_as_selected != last_paint_as_selected_) {
     UpdateSelectionBasedState(paint_as_selected);
+  }
+}
+
+void MenuItemView::RefreshSelectionBasedState() {
+  if (GetWidget() && !IsScheduledForDeletion()) {
+    UpdateSelectionBasedState(parent_menu_item_
+                                  ? ShouldPaintAsSelected(PaintMode::kNormal)
+                                  : last_paint_as_selected_);
   }
 }
 
@@ -2085,6 +2130,19 @@ int MenuItemView::CalculateIconX(const ImageView* icon_view) const {
   const int centering_offset = (icon_area_width - icon_width) / 2;
 
   return icon_area_start_x + centering_offset;
+}
+
+int MenuItemView::CalculateIconY(const gfx::Rect& row, int icon_height) const {
+  return CalculateTitleY(row) + (GetFontList().GetHeight() - icon_height) / 2;
+}
+
+int MenuItemView::CalculateTitleY(const gfx::Rect& row) const {
+  // The title, and the secondary title below it if there is one, are centered
+  // between the row's margins.
+  const int available_height =
+      row.height() - GetTopMargin() - GetBottomMargin();
+  return row.y() + GetTopMargin() +
+         (available_height - GetLabelTextHeight()) / 2;
 }
 
 int MenuItemView::GetVerticalMargin() const {
@@ -2290,6 +2348,7 @@ void MenuItemActionViewInterface::ActionItemChangedImpl(
 }
 
 BEGIN_METADATA(MenuItemView)
+ADD_PROPERTY_METADATA(std::optional<int>, IconLabelSpacing)
 END_METADATA
 
 // EmptyMenuMenuItem ----------------------------------------------------------
@@ -2305,6 +2364,7 @@ END_METADATA
 
 DEFINE_UI_CLASS_PROPERTY_KEY(MenuItemView*, kSubmenuItemKey, nullptr)
 DEFINE_UI_CLASS_PROPERTY_KEY(char16_t, kMenuMnemonicKey, 0)
+DEFINE_OWNED_UI_CLASS_PROPERTY_KEY(std::u16string, kMenuPrefixTextKey)
 
 }  // namespace views
 

@@ -994,12 +994,18 @@ void FillUploadField(AutofillUploadContents::Field* field,
                      unsigned autofill_type) {
   field->set_signature(signature);
   field->add_autofill_type(autofill_type);
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+  field->mutable_traits()->set_triggers_javascript_autofill(false);
+#endif
 }
 
 void FillUploadField(AutofillUploadContents::Field* field,
                      unsigned signature,
                      const std::vector<unsigned>& autofill_types) {
   field->set_signature(signature);
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+  field->mutable_traits()->set_triggers_javascript_autofill(false);
+#endif
 
   for (unsigned i = 0; i < autofill_types.size(); ++i) {
     field->add_autofill_type(autofill_types[i]);
@@ -1024,8 +1030,7 @@ void GenerateTestAutofillPopup(
   std::vector<Suggestion> suggestions;
   suggestions.emplace_back(u"Test suggestion",
                            SuggestionType::kAutocompleteEntry);
-  autofill_external_delegate->OnSuggestionsReturned(field, suggestions,
-                                                    /*prefilled_query=*/{});
+  autofill_external_delegate->OnSuggestionsReturned(field, suggestions);
 }
 
 std::string ObfuscatedCardDigitsAsUTF8(const std::string& str,

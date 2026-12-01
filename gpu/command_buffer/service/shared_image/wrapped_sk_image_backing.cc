@@ -20,6 +20,7 @@
 #include "gpu/command_buffer/service/skia_utils.h"
 #include "gpu/config/gpu_finch_features.h"
 #include "gpu/ipc/common/gpu_client_ids.h"
+#include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
 #include "third_party/skia/include/core/SkAlphaType.h"
 #include "third_party/skia/include/core/SkCanvas.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -260,9 +261,6 @@ bool WrappedSkImageBacking::Initialize(const std::string& debug_label) {
   }
   context_state_->set_need_context_state_reset(true);
 
-  auto mipmap = usage().Has(SHARED_IMAGE_USAGE_MIPMAP) ? skgpu::Mipmapped::kYes
-                                                       : skgpu::Mipmapped::kNo;
-
   int num_planes = format().NumberOfPlanes();
   textures_.resize(num_planes);
   for (int plane = 0; plane < num_planes; ++plane) {
@@ -286,8 +284,8 @@ bool WrappedSkImageBacking::Initialize(const std::string& debug_label) {
     texture.backend_texture =
         context_state_->gr_context()->createBackendTexture(
             plane_size.width(), plane_size.height(), GetSkColorType(plane),
-            fallback_color, mipmap, is_renderable, is_protected, nullptr,
-            nullptr, GetLabel(debug_label));
+            fallback_color, skgpu::Mipmapped::kNo, is_renderable, is_protected,
+            nullptr, nullptr, GetLabel(debug_label));
 
     // Call above has write operation to clear the texture, so it requires the
     // submit before texture can be accessed on the different thread.
@@ -300,7 +298,8 @@ bool WrappedSkImageBacking::Initialize(const std::string& debug_label) {
     texture.backend_texture =
         context_state_->gr_context()->createBackendTexture(
             plane_size.width(), plane_size.height(), GetSkColorType(plane),
-            mipmap, is_renderable, is_protected, GetLabel(debug_label));
+            skgpu::Mipmapped::kNo, is_renderable, is_protected,
+            GetLabel(debug_label));
 #endif
 
     if (!texture.backend_texture.isValid()) {
@@ -415,6 +414,11 @@ bool WrappedSkImageBacking::UploadFromMemory(
   }
   context_state->set_need_context_state_reset(true);
 
+  if (!BeginAccess(/*readonly=*/false)) {
+    return false;
+  }
+  absl::Cleanup end_access = [this]() { EndAccess(/*readonly=*/false); };
+
   bool updated = true;
   for (size_t i = 0; i < textures_.size(); ++i) {
     updated = updated && context_state->gr_context()->updateBackendTexture(
@@ -448,6 +452,10 @@ bool WrappedSkImageBacking::ReadbackToMemory(
   }
   context_state->set_need_context_state_reset(true);
 
+  if (!BeginAccess(/*readonly=*/true)) {
+    return false;
+  }
+
   bool read = true;
   for (size_t i = 0; i < textures_.size(); ++i) {
     auto sk_image = SkImages::BorrowTextureFrom(
@@ -464,22 +472,21 @@ bool WrappedSkImageBacking::ReadbackToMemory(
     }
   }
 
+  EndAccess(/*readonly=*/true);
   return read;
 }
 
 bool WrappedSkImageBacking::CheckSupportForAccessStream(
     SharedImageAccessStream stream,
     const AccessParams& params) {
-  if (base::FeatureList::IsEnabled(features::kUseDynamicBackingAllocations)) {
-    // WrappedSkImageBacking only produces SkiaGaneshImageRepresentation.
-    // Reject non-Skia streams and non-Ganesh contexts so
-    // CompoundImageBacking allocates a compatible backing instead.
-    if (stream != SharedImageAccessStream::kSkia) {
-      return false;
-    }
-    if (params.context_state && !params.context_state->gr_context()) {
-      return false;
-    }
+  // WrappedSkImageBacking only produces SkiaGaneshImageRepresentation. Reject
+  // non-Skia streams and non-Ganesh contexts so CompoundImageBacking allocates
+  // a compatible backing instead.
+  if (stream != SharedImageAccessStream::kSkia) {
+    return false;
+  }
+  if (params.context_state && !params.context_state->gr_context()) {
+    return false;
   }
   return true;
 }

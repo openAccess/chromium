@@ -8,6 +8,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include "base/command_line.h"
 #include "base/debug/dump_without_crashing.h"
@@ -20,8 +22,11 @@
 #include "base/memory/weak_ptr.h"
 #include "base/nix/xdg_util.h"
 #include "base/notimplemented.h"
+#include "base/strings/cstring_view.h"
+#include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_offset_string_conversions.h"
+#include "base/strings/utf_string_conversion_utils.h"
 #include "base/strings/utf_string_conversions.h"
 #include "ui/base/ime/composition_text.h"
 #include "ui/base/ime/ime_text_span.h"
@@ -36,6 +41,7 @@
 #include "ui/events/types/event_type.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/range/range.h"
+#include "ui/ozone/common/features.h"
 #include "ui/ozone/platform/wayland/common/wayland_util.h"
 #include "ui/ozone/platform/wayland/host/span_style.h"
 #include "ui/ozone/platform/wayland/host/wayland_connection.h"
@@ -44,6 +50,8 @@
 #include "ui/ozone/public/ozone_switches.h"
 
 #if BUILDFLAG(USE_XKBCOMMON)
+#include <xkbcommon/xkbcommon-keysyms.h>
+
 #include "ui/events/ozone/layout/keyboard_layout_engine_manager.h"
 #include "ui/events/ozone/layout/xkb/xkb_keyboard_layout_engine.h"
 #endif
@@ -62,8 +70,9 @@ std::optional<size_t> OffsetFromUTF8Offset(std::string_view text,
     return std::nullopt;
 
   std::u16string converted;
-  if (!base::UTF8ToUTF16(text.data(), offset, &converted))
+  if (!base::UTF8ToUTF16(text.substr(0, offset), &converted)) {
     return std::nullopt;
+  }
 
   return converted.size();
 }
@@ -250,6 +259,39 @@ class WaylandInputmethodContextV3Client : public ZwpTextInputV3Client {
 
 }  // namespace
 
+bool ShouldComposeCedillaForDeadAcuteC(base::Environment& env) {
+  if (!base::FeatureList::IsEnabled(kWaylandCedillaCompose)) {
+    return false;
+  }
+
+  // GTK_IM_MODULE and QT_IM_MODULE may list several modules separated by
+  // colons; the first available one is used.
+  static constexpr base::cstring_view kImModuleVars[] = {"GTK_IM_MODULE",
+                                                         "QT_IM_MODULE"};
+  for (base::cstring_view var : kImModuleVars) {
+    std::string value = env.GetVar(var).value_or(std::string());
+    std::vector<std::string_view> modules = base::SplitStringPiece(
+        value, ":", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+    if (!modules.empty() && modules.front() == "cedilla") {
+      return true;
+    }
+  }
+
+  // GTK uses the pt_BR Compose table, which maps Dead<acute> + c to c with
+  // cedilla, for pt_BR locales. Use the same precedence as setlocale() for
+  // LC_CTYPE.
+  static constexpr base::cstring_view kLocaleVars[] = {"LC_ALL", "LC_CTYPE",
+                                                       "LANG"};
+  for (base::cstring_view var : kLocaleVars) {
+    std::optional<std::string> locale = env.GetVar(var);
+    if (locale && !locale->empty()) {
+      return base::StartsWith(*locale, "pt_BR",
+                              base::CompareCase::INSENSITIVE_ASCII);
+    }
+  }
+  return false;
+}
+
 WaylandInputMethodContext::WaylandInputMethodContext(
     WaylandConnection* connection,
     WaylandKeyboard::Delegate* key_delegate,
@@ -262,8 +304,19 @@ WaylandInputMethodContext::WaylandInputMethodContext(
                   ->AsWeakPtr()),
       text_input_v1_(nullptr),
       character_composer_(kPreeditStringMode) {
+  const bool cedilla =
+      ShouldComposeCedillaForDeadAcuteC(*base::Environment::Create());
+  character_composer_.set_dead_acute_c_produces_cedilla(cedilla);
+#if BUILDFLAG(USE_XKBCOMMON)
+  xkb_composer_.set_dead_acute_c_produces_cedilla(cedilla);
+#endif
   window_->set_focus_client(this);
   Init();
+#if BUILDFLAG(USE_XKBCOMMON)
+  if (IsWaylandXkbComposeEnabled()) {
+    XkbComposer::LoadDefaultComposeTable();
+  }
+#endif
 }
 
 WaylandInputMethodContext::~WaylandInputMethodContext() {
@@ -360,14 +413,76 @@ bool WaylandInputMethodContext::DispatchKeyEvent(const KeyEvent& key_event) {
 
   // This is the fallback key event which was not consumed by IME.
   // So, process it inside Chrome.
-  if (!character_composer_.FilterKeyPress(key_event))
-    return false;
+#if BUILDFLAG(USE_XKBCOMMON)
+  // CharacterComposer keeps handling Ctrl+Shift+U hex input, sequences it
+  // already started, and keys until the XKB compose table has loaded.
+  if (IsWaylandXkbComposeEnabled() &&
+      character_composer_.preedit_string().empty() &&
+      (xkb_composer_.is_composing() ||
+       !CharacterComposer::IsHexModeStartKey(key_event)) &&
+      xkb_composer_.EnsureInitialized()) {
+    const KeyboardLayoutEngine* layout_engine =
+        KeyboardLayoutEngineManager::GetKeyboardLayoutEngine();
+    std::optional<uint32_t> keysym =
+        layout_engine
+            ? layout_engine->LookupKeysym(key_event.code(), key_event.flags())
+            : std::nullopt;
+    if (keysym.has_value() || xkb_composer_.is_composing()) {
+      const bool had_preedit = !xkb_composer_.preedit_string().empty();
+      if (!xkb_composer_.FilterKeyPress(keysym.value_or(XKB_KEY_NoSymbol),
+                                        key_event.flags())) {
+        return MaybeCommitNonBmpCharacter(key_event);
+      }
+      const std::u16string& composed = xkb_composer_.composed_character();
+      if (!composed.empty()) {
+        surrounding_text_tracker_.OnInsertText(
+            composed,
+            TextInputClient::InsertTextCursorBehavior::kMoveCursorAfterText);
+        ime_delegate_->OnCommit(composed);
+      }
+      const std::u16string& preedit = xkb_composer_.preedit_string();
+      if (had_preedit || !preedit.empty()) {
+        UpdatePreeditText(preedit);
+      }
+      return true;
+    }
+  }
+#endif
+
+  if (!character_composer_.FilterKeyPress(key_event)) {
+    return MaybeCommitNonBmpCharacter(key_event);
+  }
 
   // CharacterComposer consumed the key event. Update the composition text.
   UpdatePreeditText(character_composer_.preedit_string());
   auto composed = character_composer_.composed_character();
   if (!composed.empty())
     ime_delegate_->OnCommit(composed);
+  return true;
+}
+
+bool WaylandInputMethodContext::MaybeCommitNonBmpCharacter(
+    const KeyEvent& key_event) {
+  // A keysym may map to a character outside the BMP (e.g. an XKB layout with
+  // U1F642). KeyEvent can only carry BMP characters, so commit such a
+  // character as text, like GtkIMContextSimple does on X11. Leave key
+  // combinations with Ctrl, Alt or Meta to accelerators.
+  if (key_event.flags() & (EF_CONTROL_DOWN | EF_ALT_DOWN | EF_COMMAND_DOWN)) {
+    return false;
+  }
+  const DomKey dom_key = key_event.GetDomKey();
+  if (!dom_key.IsCharacter()) {
+    return false;
+  }
+  const base_icu::UChar32 character = dom_key.ToCharacter();
+  if (character <= 0xFFFF || !base::IsValidCodepoint(character)) {
+    return false;
+  }
+  std::u16string text;
+  base::WriteUnicodeCharacter(character, &text);
+  surrounding_text_tracker_.OnInsertText(
+      text, TextInputClient::InsertTextCursorBehavior::kMoveCursorAfterText);
+  ime_delegate_->OnCommit(text);
   return true;
 }
 
@@ -391,6 +506,9 @@ void WaylandInputMethodContext::UpdatePreeditText(
 
 void WaylandInputMethodContext::Reset() {
   character_composer_.Reset();
+#if BUILDFLAG(USE_XKBCOMMON)
+  xkb_composer_.Reset();
+#endif
   // TODO(b/269964109): In ChromeOS, 'reset' means to reset the composition
   // only, excluding surrounding text etc. In Wayland, text-input-v1 doesn't
   // define what state is reset in a 'reset' call. However, based on the
@@ -444,6 +562,7 @@ void WaylandInputMethodContext::Focus(bool skip_virtual_keyboard_update) {
 
 void WaylandInputMethodContext::Blur(bool skip_virtual_keyboard_update) {
   focused_ = false;
+  pending_display_virtual_keyboard_ = false;
   MaybeUpdateActivated(skip_virtual_keyboard_update);
 }
 
@@ -608,9 +727,15 @@ bool WaylandInputMethodContext::DisplayVirtualKeyboard() {
     return false;
   }
 
-  // Text-input-v3 does not support input panel show/hide yet.
   if (text_input_v1_) {
     text_input_v1_->ShowInputPanel();
+  } else if (activated_) {
+    text_input_v3_->ShowInputPanel();
+  } else if (focused_) {
+    // Show the input panel once zwp_text_input_v3.enter arrives.
+    pending_display_virtual_keyboard_ = true;
+  } else {
+    return false;
   }
   return true;
 }
@@ -620,7 +745,9 @@ void WaylandInputMethodContext::DismissVirtualKeyboard() {
     return;
   }
 
-  // Text-input-v3 does not support input panel show/hide yet.
+  pending_display_virtual_keyboard_ = false;
+  // text-input-v3 version 1 has no request to hide the input panel; it is
+  // hidden when text input is disabled.
   if (text_input_v1_) {
     text_input_v1_->HideInputPanel();
   }
@@ -884,8 +1011,8 @@ void WaylandInputMethodContext::OnKeysym(uint32_t keysym,
                        ? EventType::kKeyPressed
                        : EventType::kKeyReleased;
   key_delegate_->OnKeyboardKeyEvent(
-      type, dom_code, /*repeat=*/false, std::nullopt,
-      wl::EventMillisecondsToTimeTicks(time), device_id,
+      type, dom_code, /*xkb_keycode=*/std::nullopt, /*repeat=*/false,
+      std::nullopt, wl::EventMillisecondsToTimeTicks(time), device_id,
       WaylandKeyboard::KeyEventKind::kKey);
 #else
   NOTIMPLEMENTED();
@@ -907,7 +1034,6 @@ void WaylandInputMethodContext::OnModifiersMap(
 
 void WaylandInputMethodContext::OnTextInputFocusChanged(bool focused) {
   CHECK(text_input_v3_);
-  window_focused_ = focused;
   MaybeUpdateActivated(false);
 }
 
@@ -918,6 +1044,20 @@ void WaylandInputMethodContext::OnKeyboardFocusChanged(bool focused) {
   }
   window_focused_ = focused;
   MaybeUpdateActivated(false);
+}
+
+bool WaylandInputMethodContext::WindowHasTextInputFocusForTextInputV3() const {
+  if (!text_input_v3_ || !window_) {
+    return false;
+  }
+  // Bubbles are wl_subsurfaces, so zwp_text_input_v3.enter is received for the
+  // surface of their closest xdg_toplevel or xdg_popup ancestor instead.
+  WaylandWindow* target = window_->AsWaylandBubble()
+                              ? window_->GetXdgParentWindow()
+                              : window_.get();
+  auto* focused_window =
+      connection_->window_manager()->GetCurrentTextInputFocusedWindow();
+  return focused_window && focused_window == target;
 }
 
 bool WaylandInputMethodContext::WindowIsActiveForTextInputV1() const {
@@ -941,10 +1081,11 @@ void WaylandInputMethodContext::MaybeUpdateActivated(
 
   // Activate Wayland IME only if the following conditions are met:
   // 1) InputMethod has some TextInputClient connected.
-  // 2) The associated window for this context is focused, or there is an
-  //    active window for text-input-v1.
-  bool activated =
-      focused_ && (window_focused_ || WindowIsActiveForTextInputV1());
+  // 2) The associated window for this context (or, for text-input-v3 in a
+  //    bubble, its xdg parent window) is focused, or there is an active window
+  //    for text-input-v1.
+  bool activated = focused_ && (WindowHasTextInputFocusForTextInputV3() ||
+                                WindowIsActiveForTextInputV1());
   if (activated_ == activated)
     return;
 
@@ -954,20 +1095,28 @@ void WaylandInputMethodContext::MaybeUpdateActivated(
       text_input_v3_->SetClient(text_input_v3_client_.get());
       text_input_v3_->Enable(attributes_.input_type, attributes_.flags,
                              attributes_.should_do_learning);
+      // For text-input-v3, the input panel is shown only on explicit requests
+      // (e.g. a click or tap in the text field), as enabling again would show
+      // it on every focus change.
+      if (std::exchange(pending_display_virtual_keyboard_, false)) {
+        text_input_v3_->ShowInputPanel();
+      }
     } else {
       text_input_v1_->SetClient(text_input_v1_client_.get());
       text_input_v1_->Activate(window_.get());
       text_input_v1_->SetContentType(attributes_.input_type, attributes_.flags,
                                      attributes_.should_do_learning);
+      if (!skip_virtual_keyboard_update) {
+        DisplayVirtualKeyboard();
+      }
     }
-    if (!skip_virtual_keyboard_update)
-      DisplayVirtualKeyboard();
   } else {
-    if (!skip_virtual_keyboard_update)
-      DismissVirtualKeyboard();
     if (text_input_v3_) {
       text_input_v3_->Disable();
     } else {
+      if (!skip_virtual_keyboard_update) {
+        DismissVirtualKeyboard();
+      }
       text_input_v1_->Deactivate();
     }
   }

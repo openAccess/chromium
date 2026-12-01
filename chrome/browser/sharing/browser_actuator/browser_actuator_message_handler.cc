@@ -65,7 +65,7 @@ void BrowserActuatorMessageHandler::OnMessage(
       const browser_actuator::ActuatorDownstreamMessage& bundled_message =
           message.actuator_downstream_message();
       const std::string& session_id = bundled_message.session_id();
-      if (session_id.empty()) {
+      if (session_id.empty() || bundled_message.sequence_number() != 0) {
         // TODO(crbug.com/538161953): Handle invalid/empty session_id (e.g. via
         // UMA metrics).
         break;
@@ -111,7 +111,17 @@ void BrowserActuatorMessageHandler::OnMessage(
           // that Chrome is alive.
           break;
         }
-        session->OnMessage(*payload_type, payload_bytes);
+        session->OnWakeMessage(*payload_type, payload_bytes);
+        if (is_start_session &&
+            base::FeatureList::IsEnabled(
+                browser_actuator::
+                    kEnableBrowserActuatorForGlicExperimentalTriggering)) {
+          // Dispatch an empty payload on session start so the handler
+          // immediately reports live `DeviceCapabilities` upstream on wake-up.
+          session->OnWakeMessage(
+              stream_transport::PayloadType::kExperimentalTriggering,
+              /*serialized_payload=*/"");
+        }
       }
       break;
     }

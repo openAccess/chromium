@@ -30,6 +30,7 @@ import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.Callback;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
@@ -74,6 +75,7 @@ public class BrowserCommandDelegateUnitTest {
     @Mock private ModalDialogProperties.Controller mDialogController;
 
     private boolean mIsCurrentTabVisible = true;
+    private boolean mIsFullscreen;
     private ModalDialogManager mModalDialogManager;
     private PropertyModel mDialogModel;
     private BrowserCommandDelegate mTabbedDelegate;
@@ -100,7 +102,7 @@ public class BrowserCommandDelegateUnitTest {
         mTabbedDelegate =
                 new BrowserCommandDelegate(
                         () -> mIsCurrentTabVisible,
-                        /* isFullscreenSupplier= */ () -> false,
+                        () -> mIsFullscreen,
                         /* tabbedBrowserCommandsSupported= */ true,
                         () -> mTabModelSelector,
                         () -> mModalDialogManager,
@@ -108,7 +110,7 @@ public class BrowserCommandDelegateUnitTest {
         mCustomTabDelegate =
                 new BrowserCommandDelegate(
                         () -> mIsCurrentTabVisible,
-                        /* isFullscreenSupplier= */ () -> false,
+                        () -> mIsFullscreen,
                         /* tabbedBrowserCommandsSupported= */ false,
                         () -> mTabModelSelector,
                         () -> mModalDialogManager,
@@ -237,5 +239,87 @@ public class BrowserCommandDelegateUnitTest {
         mModalDialogManager.dismissAllDialogs(DialogDismissalCause.UNKNOWN);
         assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.SHOW_APP_MENU));
         assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.FIND));
+    }
+
+    @Test
+    public void testFocusPaneCommands() {
+        assertTrue(mTabbedDelegate.executeCommand(ChromeCommandIds.FOCUS_NEXT_PANE));
+        verify(mController).onMenuOrKeyboardAction(eq(R.id.switch_keyboard_focus_row), eq(false));
+        assertTrue(mTabbedDelegate.executeCommand(ChromeCommandIds.FOCUS_PREVIOUS_PANE));
+        verify(mController)
+                .onMenuOrKeyboardAction(eq(R.id.switch_keyboard_focus_row_reverse), eq(false));
+        assertTrue(mTabbedDelegate.executeCommand(ChromeCommandIds.FOCUS_WEB_CONTENTS_PANE));
+        verify(mController).onMenuOrKeyboardAction(eq(R.id.focus_web_contents_pane), eq(false));
+
+        int[] paneCommands = {
+            ChromeCommandIds.FOCUS_NEXT_PANE,
+            ChromeCommandIds.FOCUS_PREVIOUS_PANE,
+            ChromeCommandIds.FOCUS_WEB_CONTENTS_PANE
+        };
+        for (int command : paneCommands) {
+            assertFalse(mCustomTabDelegate.isCommandEnabled(command));
+        }
+        mIsCurrentTabVisible = false;
+        for (int command : paneCommands) {
+            assertFalse(mTabbedDelegate.isCommandEnabled(command));
+        }
+    }
+
+    @Test
+    public void testFullscreen_DisablesTopChromeCommands_KeepsTabAndPageCommands() {
+        mIsFullscreen = true;
+
+        // One representative command per fullscreen-disabled category:
+        assertFalse(mTabbedDelegate.executeCommand(ChromeCommandIds.SHOW_APP_MENU));
+        assertFalse(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.FEEDBACK));
+        assertFalse(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.SHOW_BOOKMARK_BAR));
+        assertFalse(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.FOCUS_LOCATION));
+        assertFalse(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.FOCUS_MENU_BAR));
+        assertFalse(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.FOCUS_TOOLBAR));
+        verify(mController, never()).onMenuOrKeyboardAction(anyInt(), anyBoolean());
+
+        // Representative window, tab, and page commands remain enabled:
+        assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.CLOSE_FIND_OR_STOP));
+        assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.NEW_TAB));
+        assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.TAB_SEARCH));
+        assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.FIND));
+
+        mIsFullscreen = false;
+        assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.SHOW_APP_MENU));
+        assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.FOCUS_LOCATION));
+    }
+
+    @Test
+    public void testToggleVerticalTabsCollapse() {
+        assertTrue(mTabbedDelegate.executeCommand(ChromeCommandIds.TOGGLE_VERTICAL_TABS_COLLAPSE));
+        verify(mController)
+                .onMenuOrKeyboardAction(eq(R.id.toggle_vertical_tabs_collapse), eq(false));
+
+        assertFalse(
+                mCustomTabDelegate.isCommandEnabled(
+                        ChromeCommandIds.TOGGLE_VERTICAL_TABS_COLLAPSE));
+        mIsCurrentTabVisible = false;
+        assertFalse(
+                mTabbedDelegate.isCommandEnabled(ChromeCommandIds.TOGGLE_VERTICAL_TABS_COLLAPSE));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_ZOOM_IMMERSIVE)
+    public void testFullscreen_EnabledWhenFeatureOnAndTabVisible() {
+        assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.FULLSCREEN));
+        assertTrue(mTabbedDelegate.executeCommand(ChromeCommandIds.FULLSCREEN));
+        verify(mController).onMenuOrKeyboardAction(eq(R.id.fullscreen_button), eq(false));
+
+        assertFalse(mCustomTabDelegate.isCommandEnabled(ChromeCommandIds.FULLSCREEN));
+        mIsCurrentTabVisible = false;
+        assertFalse(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.FULLSCREEN));
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.ANDROID_ZOOM_IMMERSIVE)
+    public void testFullscreen_DisabledWhenFeatureOff() {
+        assertFalse(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.FULLSCREEN));
+        assertFalse(mTabbedDelegate.executeCommand(ChromeCommandIds.FULLSCREEN));
+        verify(mController, never()).onMenuOrKeyboardAction(anyInt(), anyBoolean());
     }
 }

@@ -22,7 +22,6 @@
 #include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/trace_event/trace_event.h"
 #include "base/types/pass_key.h"
-#include "build/branding_buildflags.h"
 #include "components/policy/core/common/cloud/cloud_policy_refresh_scheduler.h"
 #include "components/policy/core/common/cloud/cloud_policy_util.h"
 #include "components/policy/core/common/cloud/device_management_service.h"
@@ -34,15 +33,21 @@
 #include "components/policy/policy_constants.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/signin/public/identity_manager/account_managed_status_finder.h"
+#include "google_apis/gcm/engine/gservices_switches.h"
 
 namespace policy {
 
 namespace {
 
-#if !BUILDFLAG(GOOGLE_CHROME_BRANDING)
 const char kDefaultFakeDmserverUrl[] =
     "http://127.0.0.1:6112/device_management";
-#endif
+constexpr char kDefaultFakeDmserverRealtimeReportingUrl[] =
+    "http://127.0.0.1:6112/realtime_reporting";
+const char kDefaultFakeDmserverGcmMcsEndpointUrl[] = "http://127.0.0.1:6113";
+const char kDefaultFakeDmserverGcmCheckinUrl[] =
+    "http://127.0.0.1:6112/gcm_checkin";
+const char kDefaultFakeDmserverGcmRegistrationUrl[] =
+    "http://127.0.0.1:6112/gcm_register";
 
 // The URL for the device management server.
 const char kDefaultDeviceManagementServerUrl[] =
@@ -65,7 +70,23 @@ DeviceManagementService* g_device_management_service_for_testing = nullptr;
 
 BrowserPolicyConnector::BrowserPolicyConnector(
     const HandlerListFactory& handler_list_factory)
-    : BrowserPolicyConnectorBase(handler_list_factory) {}
+    : BrowserPolicyConnectorBase(handler_list_factory) {
+  if (IsFakeDmserverEnabled()) {
+    base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+    if (!command_line->HasSwitch(::switches::kGCMMCSEndpoint)) {
+      command_line->AppendSwitchASCII(::switches::kGCMMCSEndpoint,
+                                      kDefaultFakeDmserverGcmMcsEndpointUrl);
+    }
+    if (!command_line->HasSwitch(::switches::kGCMCheckinURL)) {
+      command_line->AppendSwitchASCII(::switches::kGCMCheckinURL,
+                                      kDefaultFakeDmserverGcmCheckinUrl);
+    }
+    if (!command_line->HasSwitch(::switches::kGCMRegistrationURL)) {
+      command_line->AppendSwitchASCII(::switches::kGCMRegistrationURL,
+                                      kDefaultFakeDmserverGcmRegistrationUrl);
+    }
+  }
+}
 
 BrowserPolicyConnector::~BrowserPolicyConnector() = default;
 
@@ -129,20 +150,17 @@ bool BrowserPolicyConnector::ProviderHasPolicies(
 }
 
 std::string BrowserPolicyConnector::GetDeviceManagementUrl() const {
-#if !BUILDFLAG(GOOGLE_CHROME_BRANDING)
-  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
-          switches::kUseFakeDmserver)) {
-    return GetUrlOverride(switches::kDeviceManagementUrl,
-                          kDefaultFakeDmserverUrl);
-  }
-#endif
   return GetUrlOverride(switches::kDeviceManagementUrl,
-                        kDefaultDeviceManagementServerUrl);
+                        IsFakeDmserverEnabled()
+                            ? kDefaultFakeDmserverUrl
+                            : kDefaultDeviceManagementServerUrl);
 }
 
 std::string BrowserPolicyConnector::GetRealtimeReportingUrl() const {
   return GetUrlOverride(switches::kRealtimeReportingUrl,
-                        kDefaultRealtimeReportingServerUrl);
+                        IsFakeDmserverEnabled()
+                            ? kDefaultFakeDmserverRealtimeReportingUrl
+                            : kDefaultRealtimeReportingServerUrl);
 }
 
 std::string BrowserPolicyConnector::GetEncryptedReportingUrl() const {

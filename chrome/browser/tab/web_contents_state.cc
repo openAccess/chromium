@@ -22,6 +22,7 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/pickle.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/search/search.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/sessions/content/content_serialized_navigation_builder.h"
 #include "components/sessions/core/serialized_navigation_entry.h"
@@ -85,7 +86,7 @@ bool ReadStateHeaderFromPickle(base::PickleIterator* iter,
 // deep-copy it.
 void WriteSerializedNavigationsIntoPickle(
     bool is_off_the_record,
-    const std::vector<sessions::SerializedNavigationEntry>& navigations,
+    base::span<const sessions::SerializedNavigationEntry> navigations,
     int current_entry,
     base::Pickle& pickle) {
   WriteStateHeaderToPickle({.is_off_the_record = is_off_the_record,
@@ -107,7 +108,7 @@ void WriteSerializedNavigationsIntoPickle(
 ScopedJavaLocalRef<jobject> WriteSerializedNavigationsAsByteBuffer(
     JNIEnv* env,
     bool is_off_the_record,
-    const std::vector<sessions::SerializedNavigationEntry>& navigations,
+    base::span<const sessions::SerializedNavigationEntry> navigations,
     int current_entry) {
   base::Pickle pickle;
   WriteSerializedNavigationsIntoPickle(is_off_the_record, navigations,
@@ -251,6 +252,20 @@ ScopedJavaLocalRef<jobject> WebContentsState::GetContentsStateAsByteBuffer(
     buffer_span.copy_from(pickle);
   }
   return buffer;
+}
+
+// static
+ScopedJavaLocalRef<jobject> WebContentsState::CreateContentsStateAsByteBuffer(
+    JNIEnv* env,
+    bool is_off_the_record,
+    base::span<const sessions::SerializedNavigationEntry> navigations,
+    int current_entry) {
+  if (navigations.empty() || current_entry < 0 ||
+      static_cast<size_t>(current_entry) >= navigations.size()) {
+    return nullptr;
+  }
+  return WriteSerializedNavigationsAsByteBuffer(env, is_off_the_record,
+                                                navigations, current_entry);
 }
 
 ScopedJavaLocalRef<jobject>
@@ -443,13 +458,15 @@ bool WebContentsState::ExtractMetadata(base::span<const uint8_t> buffer,
   }
 
   // To match the sanitization in ChromeSerializedNavigationDriver::Sanitize.
-  std::string_view newtab_no_slash = chrome::kChromeUINewTabURL;
-  if (!newtab_no_slash.empty() && newtab_no_slash.back() == '/') {
-    newtab_no_slash.remove_suffix(1);
-  }
-  if (*virtual_url == chrome::kChromeUINewTabURL ||
-      *virtual_url == newtab_no_slash) {
-    *virtual_url = chrome::kChromeUINativeNewTabURL;
+  if (!search::IsWebUiNtpEnabledForDesktopAndroid()) {
+    std::string_view newtab_no_slash = chrome::kChromeUINewTabURL;
+    if (!newtab_no_slash.empty() && newtab_no_slash.back() == '/') {
+      newtab_no_slash.remove_suffix(1);
+    }
+    if (*virtual_url == chrome::kChromeUINewTabURL ||
+        *virtual_url == newtab_no_slash) {
+      *virtual_url = chrome::kChromeUINativeNewTabURL;
+    }
   }
 
   return true;

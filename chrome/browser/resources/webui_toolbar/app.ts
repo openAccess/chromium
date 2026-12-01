@@ -2,12 +2,30 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+// Register every toolbar iconset before any control is defined. Icon names
+// come from icon_table.cc and can be handed to any <icon-from-table>, so a
+// consuming element cannot know in advance which iconset it needs.
+import './icons.js';
+// <if expr="_google_chrome">
+import './internal/icons.js';
+// </if>
+import '/shared/icon_from_table.js';
+import '/shared/icon_table.js';
+import './app_menu_button.js';
+import './avatar_button.js';
 import './back_forward_button.js';
+import './battery_saver_button.js';
+import './extensions.js';
+import './glic_actor_task_icon.js';
+import './glic_button.js';
+import './home_button.js';
+import './location_bar.js';
+import './media_button.js';
+import './overflow_button.js';
+import './performance_intervention_button.js';
+import './pinned_toolbar_actions.js';
 import './reload_button.js';
 import './split_tabs_button.js';
-import './home_button.js';
-import '/shared/icon_table.js';
-import './icons.js';
 import './tab_focus_disabler.js';
 
 import {assert} from '//resources/js/assert.js';
@@ -19,16 +37,15 @@ import type {IconUpdate} from '/shared/icon_handle.mojom-webui.js';
 import {IconTable} from '/shared/icon_table.js';
 import {HighlightTracker, setHasHelpBubble} from '/shared/toolbar_button.js';
 import type {OverflowMenuItem} from '/shared/toolbar_ui_api.mojom-webui.js';
-import {AppMenuIconType, AppMenuSeverity, AvatarToolbarButtonState, SplitTabActiveLocation} from '/shared/toolbar_ui_api_data_model.mojom-webui.js';
+import {AppMenuIconType, AppMenuSeverity, AvatarToolbarButtonState, FocusRequestTarget, SplitTabActiveLocation} from '/shared/toolbar_ui_api_data_model.mojom-webui.js';
 import type {ToolbarState} from '/shared/toolbar_ui_api_data_model.mojom-webui.js';
 import {COLOR_PROVIDER_CHANGED, ColorChangeUpdater} from 'chrome://resources/cr_components/color_change_listener/colors_css_updater.js';
 import {HelpBubbleMixinLit} from 'chrome://resources/cr_components/help_bubble/help_bubble_mixin_lit.js';
 
 import {getCss} from './app.css.js';
 import {getHtml} from './app.html.js';
-import {BrowserProxyImpl, createDefaultLocationBarState, INVALID_TOOLBAR_STATE_LISTENER_HANDLE, ToolbarStateKey} from './browser_proxy.js';
-import type {BoundProfileState, BrowserProxy, InitialStateReader, ToolbarStateListenerHandle} from './browser_proxy.js';
-import {ensureLazyLoaded} from './ensure_lazy_loaded.js';
+import {BrowserProxyImpl, createDefaultLocationBarState, INVALID_FOCUS_REQUEST_HANDLE, INVALID_TOOLBAR_STATE_LISTENER_HANDLE, ToolbarStateKey} from './browser_proxy.js';
+import type {BoundProfileState, BrowserProxy, FocusRequestHandle, InitialStateReader, ToolbarStateListenerHandle} from './browser_proxy.js';
 import type {ExtensionsElement} from './extensions.js';
 import type {LocationBarElement} from './location_bar.js';
 import type {OverflowButtonElement} from './overflow_button.js';
@@ -49,6 +66,9 @@ function clearBoundColorsCss() {
   }
   boundColorsCss = '';
 }
+
+// Set on `toolbar-app` while it shows an unbound spare's template state.
+const AWAITING_BIND_ATTRIBUTE = 'awaiting-bind';
 
 // Adopts `colorsCss` until the next `COLOR_PROVIDER_CHANGED` event. Returns
 // false if `colorsCss` is empty or already applied.
@@ -102,15 +122,16 @@ const TRACKED_ELEMENTS: Array<{selector: string, id: string}> = [
   {selector: '#app-menu', id: 'kToolbarAppMenuButtonElementId'},
 ];
 
-// Resolves once `el` is upgraded and has completed its initial render.
-async function whenUpgraded(el: CrLitElement): Promise<void> {
-  await customElements.whenDefined(el.localName);
-  await el.updateComplete;
-}
-
 const AppElementBase = HelpBubbleMixinLit(CrLitElement);
 
 export class ToolbarAppElement extends AppElementBase {
+  // Tolerance used when comparing the toolbar's width to the window's, both to
+  // decide whether controls fit and whether a new layout is needed, to allow
+  // for sub-pixel roundoff (layout rounds widths to a fraction of a pixel, e.g.
+  // 1/64 in Blink, and zoom can add more error). Small enough not to be
+  // visible.
+  static readonly LAYOUT_TOLERANCE_PX = 0.05;
+
   static get is() {
     return 'toolbar-app';
   }
@@ -133,45 +154,31 @@ export class ToolbarAppElement extends AppElementBase {
 
   static override get properties() {
     return {
-      isReloadButtonEnabled_: {type: Boolean},
-      isAppMenuButtonEnabled_: {type: Boolean},
-      isSplitTabsButtonEnabled_: {type: Boolean},
-      isHomeButtonEnabled_: {type: Boolean},
-      isBatterySaverButtonEnabled_: {type: Boolean},
-      isLocationBarEnabled_: {type: Boolean},
       toolbarState_: {type: Object},
-      isBackForwardButtonEnabled_: {type: Boolean},
-      isPinnedToolbarActionsEnabled_: {type: Boolean},
-      isExtensionsContainerEnabled_: {type: Boolean},
       isGlicButtonEnabled_: {type: Boolean},
       isAvatarButtonEnabled_: {type: Boolean},
-      isPerformanceInterventionButtonEnabled_: {type: Boolean},
-      // <if expr="is_win or is_macosx or is_linux">
-      isMediaButtonEnabled_: {type: Boolean},
-      // </if>
       isInitialized_: {type: Boolean},
       hasReceivedToolbarState_: {type: Boolean},
-      webUIToolbarFullyEnabled_: {type: Boolean},
     };
   }
 
-  protected accessor isReloadButtonEnabled_: boolean =
+  protected readonly isReloadButtonEnabled_: boolean =
       loadTimeData.getBoolean('enableReloadButton');
-  protected accessor isAppMenuButtonEnabled_: boolean =
+  protected readonly isAppMenuButtonEnabled_: boolean =
       loadTimeData.getBoolean('enableAppMenuButton');
-  protected accessor isSplitTabsButtonEnabled_: boolean =
+  protected readonly isSplitTabsButtonEnabled_: boolean =
       loadTimeData.getBoolean('enableSplitTabsButton');
-  protected accessor isHomeButtonEnabled_: boolean =
+  protected readonly isHomeButtonEnabled_: boolean =
       loadTimeData.getBoolean('enableHomeButton');
-  protected accessor isBatterySaverButtonEnabled_: boolean =
+  protected readonly isBatterySaverButtonEnabled_: boolean =
       loadTimeData.getBoolean('enableBatterySaverButton');
-  protected accessor isLocationBarEnabled_: boolean =
+  protected readonly isLocationBarEnabled_: boolean =
       loadTimeData.getBoolean('enableLocationBar');
-  protected accessor isBackForwardButtonEnabled_: boolean =
+  protected readonly isBackForwardButtonEnabled_: boolean =
       loadTimeData.getBoolean('enableBackForwardButtons');
-  protected accessor isPinnedToolbarActionsEnabled_: boolean =
+  protected readonly isPinnedToolbarActionsEnabled_: boolean =
       loadTimeData.getBoolean('enablePinnedToolbarActions');
-  protected accessor isExtensionsContainerEnabled_: boolean =
+  protected readonly isExtensionsContainerEnabled_: boolean =
       loadTimeData.getBoolean('enableExtensionsContainer');
   private browserProxy_: BrowserProxy = BrowserProxyImpl.getInstance();
   private initialState_: InitialStateReader =
@@ -184,10 +191,10 @@ export class ToolbarAppElement extends AppElementBase {
       loadTimeData.getBoolean('enableAvatarButton') &&
       this.initialState_.getBoolean(
           ToolbarStateKey.CAN_SHOW_AVATAR_FOR_PROFILE);
-  protected accessor isPerformanceInterventionButtonEnabled_: boolean =
+  protected readonly isPerformanceInterventionButtonEnabled_: boolean =
       loadTimeData.getBoolean('enablePerformanceInterventionButton');
   // <if expr="is_win or is_macosx or is_linux">
-  protected accessor isMediaButtonEnabled_: boolean =
+  protected readonly isMediaButtonEnabled_: boolean =
       loadTimeData.getBoolean('enableMediaButton');
   // </if>
   /**
@@ -204,7 +211,7 @@ export class ToolbarAppElement extends AppElementBase {
       loadTimeData.getBoolean('toolbarAppMenuLabelResizingEnabled');
   private toolbarGlicButtonResizingEnabled_: boolean =
       loadTimeData.getBoolean('toolbarGlicButtonResizingEnabled');
-  protected accessor webUIToolbarFullyEnabled_: boolean =
+  protected readonly webUIToolbarFullyEnabled_: boolean =
       loadTimeData.getBoolean('webUIToolbarFullyEnabled');
   protected accessor toolbarState_: ToolbarState = {
     reloadControlState: {
@@ -212,9 +219,10 @@ export class ToolbarAppElement extends AppElementBase {
       // on some platforms.
       doubleClickInterval: {microseconds: BigInt(500 * 1000)},
 
-      canShowMenu: this.initialState_.getBoolean(ToolbarStateKey.RELOAD_CAN_SHOW_MENU),
-      isNavigationLoading:
-          this.initialState_.getBoolean(ToolbarStateKey.IS_NAVIGATION_LOADING),
+      canShowMenu: this.initialState_.getBoolean(
+          ToolbarStateKey.RELOAD_CAN_SHOW_MENU),
+      isNavigationLoading: this.initialState_.getBoolean(
+          ToolbarStateKey.IS_NAVIGATION_LOADING),
       isContextMenuVisible: false,
       stateToken: 0,
     },
@@ -227,20 +235,22 @@ export class ToolbarAppElement extends AppElementBase {
     },
     backForwardControlState: {
       backButtonState: {
-        enabled: this.initialState_.getBoolean(ToolbarStateKey.BACK_BUTTON_ENABLED),
+        enabled: this.initialState_.getBoolean(
+            ToolbarStateKey.BACK_BUTTON_ENABLED),
         shouldBeShown: true,
         isContextMenuVisible: false,
       },
       forwardButtonState: {
-        enabled: this.initialState_.getBoolean(ToolbarStateKey.FORWARD_BUTTON_ENABLED),
+        enabled: this.initialState_.getBoolean(
+            ToolbarStateKey.FORWARD_BUTTON_ENABLED),
         shouldBeShown: true,
         isContextMenuVisible: false,
       },
       windowIsMaximizedOrFullscreen: false,
     },
     homeControlState: {
-      shouldBeShown:
-          this.initialState_.getBoolean(ToolbarStateKey.HOME_BUTTON_SHOULD_BE_SHOWN),
+      shouldBeShown: this.initialState_.getBoolean(
+          ToolbarStateKey.HOME_BUTTON_SHOULD_BE_SHOWN),
       isContextMenuVisible: false,
     },
     performanceInterventionControlState: {
@@ -257,8 +267,8 @@ export class ToolbarAppElement extends AppElementBase {
     },
 
     batterySaverControlState: {
-      shouldBeShown:
-          this.initialState_.getBoolean(ToolbarStateKey.BATTERY_SAVER_BUTTON_VISIBLE),
+      shouldBeShown: this.initialState_.getBoolean(
+          ToolbarStateKey.BATTERY_SAVER_BUTTON_VISIBLE),
       preventOverflow: false,
     },
     locationBarState: createDefaultLocationBarState(),
@@ -297,20 +307,25 @@ export class ToolbarAppElement extends AppElementBase {
       tooltip: '',
       isPressed: false,
     },
-    layoutConstantsVersion:
-        this.initialState_.getInteger(ToolbarStateKey.LAYOUT_CONSTANTS_VERSION),
+    layoutConstantsVersion: this.initialState_.getInteger(
+        ToolbarStateKey.LAYOUT_CONSTANTS_VERSION),
     touchUi: this.initialState_.getBoolean(ToolbarStateKey.TOUCH_UI),
     pinnedToolbarActionsState: [],
     extensionsState: [],
     controlsAppearInactive: false,
+    keyboardNavigable: this.initialState_.getBoolean(
+        ToolbarStateKey.KEYBOARD_NAVIGABLE),
   };
   private toolbarStateListenerHandle_: ToolbarStateListenerHandle =
       INVALID_TOOLBAR_STATE_LISTENER_HANDLE;
+  private focusRequestHandle_: FocusRequestHandle =
+      INVALID_FOCUS_REQUEST_HANDLE;
   private iconTable_: IconTable;
   private isPageInitialized_: boolean = false;
   private registeredTrackedElements_ = new Map<string, HTMLElement>();
   private hasStartedRegisteringTrackedElements_ = false;
   private isColorChangeUpdaterStarted_ = false;
+  private isBoundProfileApplied_ = false;
   private hasReadState_ = false;
   // Set when the browser's first ToolbarState (the
   // ToolbarUIService.getInitialState() answer) arrives, and reset when this
@@ -340,20 +355,6 @@ export class ToolbarAppElement extends AppElementBase {
       () => void = () => this.layoutResponsiveControls();
 
   private isRtl_: boolean = loadTimeData.getString('textdirection') === 'rtl';
-
-  // Whether controls on the toolbar other than those inside the location bar
-  // should be navigable by keyboard. The expected value per platform:
-  // 1) On Mac, it should match the platform keyboard navigable setting.
-  //    (Keyboard shortcut that activates VoiceOver activates that setting as
-  //     well by default, but it is actually an independent toggle).
-  //
-  // 2) On other platforms, it should depend on pane_has_focus() of
-  //    ToolbarView's AccessiblePaneView base, which basically gets enabled
-  //    short-term if focus toolbar or focus menu shortcuts are used (but not
-  //    the focus location bar shortcuts).
-  //
-  //    TODO(crbug.com/567215920): Send proper value over Mojo.
-  private keyboardNavigable_: boolean = true;
 
   get browserProxyForTesting(): BrowserProxy {
     return this.browserProxy_;
@@ -399,7 +400,10 @@ export class ToolbarAppElement extends AppElementBase {
       e.preventDefault();
     });
     this.iconTable_ = IconTable.getInstance();
-    if (!this.initialState_.getBoolean(ToolbarStateKey.IS_UNBOUND)) {
+    // An unbound spare, or a spare bound before commit with `colorsCss`,
+    // starts this when it applies the bound state.
+    if (!this.initialState_.getBoolean(ToolbarStateKey.IS_UNBOUND) &&
+        !this.initialState_.getString(ToolbarStateKey.COLORS_CSS)) {
       this.startColorChangeUpdater_();
     }
     MetricsReporterImpl.getInstance().mark(MARK_JS_RESOURCES_LOADED);
@@ -465,11 +469,13 @@ export class ToolbarAppElement extends AppElementBase {
       };
       controlsChanged = true;
     }
+    // Show the content now that the bound state is applied. Lit renders the
+    // changes above in a microtask, before the next frame.
+    this.isBoundProfileApplied_ = true;
+    this.removeAttribute(AWAITING_BIND_ATTRIBUTE);
+    this.inert = false;
     if (!controlsChanged) {
       return;
-    }
-    if (this.hasNonNavigationControlsEnabled_() && this.isConnected) {
-      ensureLazyLoaded().then(() => this.scheduleLayoutResponsiveControls_());
     }
     this.scheduleLayoutResponsiveControls_();
     if (this.hasStartedRegisteringTrackedElements_) {
@@ -485,7 +491,7 @@ export class ToolbarAppElement extends AppElementBase {
     if (!avatar) {
       return;
     }
-    await whenUpgraded(avatar);
+    await avatar.updateComplete;
     requestAnimationFrame(() => {
       avatar.classList.remove('initial-load');
     });
@@ -501,23 +507,6 @@ export class ToolbarAppElement extends AppElementBase {
     if (this.webUIToolbarFullyEnabled_) {
       this.setAttribute('webui-toolbar-fully-enabled', '');
     }
-    // An unbound spare may enable the Glic or avatar button when a window
-    // adopts it, so it also preloads lazy_load.js for them.
-    const mayEnableBoundControls =
-        this.initialState_.getBoolean(ToolbarStateKey.IS_UNBOUND) &&
-        (loadTimeData.getBoolean('enableGlicButton') ||
-         loadTimeData.getBoolean('enableAvatarButton'));
-    if (this.hasNonNavigationControlsEnabled_() || mayEnableBoundControls) {
-      // Request loading of the lazy loaded module within an idle callback.
-      // Pass a timeout because untimed idle callbacks only run during Blink
-      // idle periods, which never start while the toolbar has a zero-width
-      // viewport (e.g. when only hidden controls are enabled).
-      requestIdleCallback(async () => {
-        await ensureLazyLoaded();
-        this.scheduleLayoutResponsiveControls_();
-      }, {timeout: 500});
-    }
-
     const sessionId = ++this.initializeSessionId_;
 
     this.setAttribute('role', 'toolbar');
@@ -569,9 +558,6 @@ export class ToolbarAppElement extends AppElementBase {
               const isFirstToolbarState = !this.hasReceivedToolbarState_;
               if (isFirstToolbarState) {
                 this.hasReceivedToolbarState_ = true;
-                // An unbound spare adopted with no bound-state diff starts
-                // `colors.css` updates here.
-                this.startColorChangeUpdater_();
                 this.updateComplete.then(async () => {
                   const extensions =
                       this.shadowRoot.querySelector<ExtensionsElement>(
@@ -580,7 +566,7 @@ export class ToolbarAppElement extends AppElementBase {
                     this.clearAvatarInitialLoad_(),
                     (async () => {
                       if (extensions) {
-                        await whenUpgraded(extensions);
+                        await extensions.updateComplete;
                         requestAnimationFrame(() => {
                           extensions.markInitialStateRendered();
                         });
@@ -588,6 +574,10 @@ export class ToolbarAppElement extends AppElementBase {
                     })(),
                   ]);
                 });
+
+                this.focusRequestHandle_ =
+                    this.browserProxy_.addFocusRequestListener(
+                        this.onFocusRequest_.bind(this));
               }
 
               // Defer notifying the browser that the page is ready until after
@@ -619,11 +609,11 @@ export class ToolbarAppElement extends AppElementBase {
     }
 
     if (this.initialState_.getBoolean(ToolbarStateKey.IS_UNBOUND)) {
-      // A window that adopted this spare before commit overwrote
-      // `initialState`, adding `colorsCss` if its colors differ.
-      if (applyBoundColorsCss(
-              this.initialState_.getString(ToolbarStateKey.COLORS_CSS))) {
-        this.startColorChangeUpdater_();
+      // Keep the template profile's state off screen and non-interactive
+      // until the adopting window's bind message is applied.
+      if (!this.isBoundProfileApplied_) {
+        this.setAttribute(AWAITING_BIND_ATTRIBUTE, '');
+        this.inert = true;
       }
       window.__webuiToolbarApplyBoundProfile = (state: BoundProfileState) =>
           this.applyBoundProfile(state);
@@ -634,38 +624,29 @@ export class ToolbarAppElement extends AppElementBase {
         delete window.__webuiToolbarBoundProfile;
         this.applyBoundProfile(stashedState);
       }
-    }
-  }
-
-  // Returns whether any control other than the navigation buttons (back,
-  // forward, reload, home and split tabs) is enabled. Only the navigation
-  // buttons are in the main webui_toolbar.js bundle; all other controls are
-  // defined by lazy_load.js, which is only loaded if this returns true.
-  private hasNonNavigationControlsEnabled_(): boolean {
-    return this.webUIToolbarFullyEnabled_ || this.isLocationBarEnabled_ ||
-        this.isExtensionsContainerEnabled_ ||
-        this.isPinnedToolbarActionsEnabled_ ||
-        this.isBatterySaverButtonEnabled_ ||
-        this.isPerformanceInterventionButtonEnabled_ ||
-        this.isGlicButtonEnabled_ || this.isAvatarButtonEnabled_ ||
-        // <if expr="is_win or is_macosx or is_linux">
-        this.isMediaButtonEnabled_ ||
-        // </if>
-        this.isAppMenuButtonEnabled_;
-  }
-
-  private async registerTrackedElements_(sessionId: number): Promise<boolean> {
-    if (sessionId !== this.initializeSessionId_ || !this.isConnected) {
-      return false;
-    }
-    const undefinedElements =
-        this.shadowRoot.querySelectorAll(':not(:defined)');
-    if (undefinedElements.length > 0) {
-      await Promise.all(Array.from(
-          undefinedElements, el => customElements.whenDefined(el.localName)));
-      if (sessionId !== this.initializeSessionId_ || !this.isConnected) {
-        return false;
+    } else {
+      // A window that adopted this spare before commit overwrote
+      // `initialState`, adding `colorsCss` if its colors differ.
+      const colorsCss =
+          this.initialState_.getString(ToolbarStateKey.COLORS_CSS);
+      if (colorsCss && !this.isBoundProfileApplied_) {
+        this.applyBoundProfile({colorsCss});
       }
+      if (colorsCss ||
+          this.initialState_.getBoolean(
+              ToolbarStateKey.IS_FALLBACK_PREWARMING)) {
+        // `DidFinishNavigation()` still sends the bound diff at commit in
+        // case the page read the unbound `initialState` before the
+        // overwrite landed; ignore it here without stashing it on `window`.
+        delete window.__webuiToolbarBoundProfile;
+        window.__webuiToolbarApplyBoundProfile = () => {};
+      }
+    }
+  }
+
+  private registerTrackedElements_(sessionId: number): void {
+    if (sessionId !== this.initializeSessionId_ || !this.isConnected) {
+      return;
     }
 
     for (const {selector, id} of TRACKED_ELEMENTS) {
@@ -695,7 +676,6 @@ export class ToolbarAppElement extends AppElementBase {
         });
       }
     }
-    return true;
   }
 
   private async initializePage_(sessionId: number) {
@@ -705,10 +685,7 @@ export class ToolbarAppElement extends AppElementBase {
     }
 
     this.hasStartedRegisteringTrackedElements_ = true;
-    if (!await this.registerTrackedElements_(sessionId) ||
-        this.isPageInitialized_) {
-      return;
-    }
+    this.registerTrackedElements_(sessionId);
     this.isPageInitialized_ = true;
 
     const waitSelectors = [
@@ -762,6 +739,9 @@ export class ToolbarAppElement extends AppElementBase {
 
     this.browserProxy_.removeToolbarStateListener(
         this.toolbarStateListenerHandle_);
+    if (this.focusRequestHandle_ !== INVALID_FOCUS_REQUEST_HANDLE) {
+      this.browserProxy_.removeFocusRequestListener(this.focusRequestHandle_);
+    }
 
     this.initialState_ = this.browserProxy_.getInitialState();
     this.isInitialized_ =
@@ -789,6 +769,13 @@ export class ToolbarAppElement extends AppElementBase {
     return active;
   }
 
+  private isNonFocusable_(el: Element) {
+    // Note: we need to check tabindex as attribute and not property
+    // here since a missing tabindex for things that aren't inherently
+    // tabbable returns -1 for property, but can behave differently.
+    return el.getAttribute('tabindex') === '-1';
+  }
+
   // Recursively find all focusable elements
   private getDeepFocusableElements(root: Element|Document|ShadowRoot):
       HTMLElement[] {
@@ -802,13 +789,21 @@ export class ToolbarAppElement extends AppElementBase {
         const el = node as HTMLElement;
         const isDisabled = el.hasAttribute('disabled');
         const isHidden = el.closest('[hidden]') !== null;
-        const isVisible = el.offsetWidth > 0 || el.offsetHeight > 0;
+        const isVisible = el.offsetWidth > 0 && el.offsetHeight > 0;
+        const nonFocusable = this.isNonFocusable_(el);
 
-        if (!isDisabled && !isHidden && isVisible) {
+        if (!isDisabled && !isHidden && !nonFocusable && isVisible) {
           focusable.push(el);
         }
 
         // Don't bother digging into cr-buttons etc.
+        continue;
+      }
+
+      if (node.localName === 'tab-focus-disabler' &&
+          this.isNonFocusable_(node)) {
+        // If we group disabled tab navigation for a portion of toolbar,
+        // don't recurse there.
         continue;
       }
 
@@ -891,6 +886,23 @@ export class ToolbarAppElement extends AppElementBase {
     focusableElements[nextIndex]!.focus();
   }
 
+  private onFocusRequest_(target: FocusRequestTarget) {
+    if (target === FocusRequestTarget.kFirstFocusable) {
+      // updateComplete won't catch the update of tabIndex of
+      // location bar chips.
+      requestAnimationFrame(() => this.focusFirst_());
+    }
+  }
+
+  private focusFirst_() {
+    const focusableElements = this.getDeepFocusableElements(this.shadowRoot);
+    if (focusableElements.length) {
+      focusableElements[0]!.focus({focusVisible: true});
+    } else {
+      this.browserProxy_.toolbarUIHandler.focusOut(/*reverse=*/ false);
+    }
+  }
+
   override firstUpdated(changedProperties: PropertyValues<this>) {
     super.firstUpdated(changedProperties);
     const entry = performance.getEntriesByType('navigation')[0] as
@@ -916,9 +928,8 @@ export class ToolbarAppElement extends AppElementBase {
   /**
    * Schedules a layoutIfNeeded_() on the next animation frame, if one isn't
    * already scheduled. layoutIfNeeded_() will layout the ResponsiveControls if
-   * getAvailableWidth() is non-zero, meaning the window and toolbar have
-   * different widths so a new layout is needed, or if `pendingLayout_` is
-   * true.
+   * toolbarWidthMatchesWindowWidth() is false (so a new layout is needed), or
+   * if `pendingLayout_` is true.
    *
    * The scheduled task should be fast if no layout is actually needed.
    *
@@ -964,35 +975,48 @@ export class ToolbarAppElement extends AppElementBase {
       return;
     }
 
-    if (this.pendingLayout_ || this.getAvailableWidth() !== 0) {
+    if (this.pendingLayout_ || !this.toolbarWidthMatchesWindowWidth()) {
       // Note that this will set `pendingLayout_` to false.
       this.layoutResponsiveControls();
     }
   }
 
   /**
-   * Returns the amount of available width for the toolbar, in pixels, which is
-   * the difference between the window inner width and the current width of this
-   * element (`window.innerWidth - this.clientWidth`). This is intended to be
-   * used during layout, which attempts to size controls so that there's exactly
-   * 0 available width.
+   * Returns the amount of available width for the toolbar, in (possibly
+   * fractional) pixels, which is the difference between the window inner width
+   * and the current width of this element. This is intended to be used during
+   * layout, which attempts to size controls so that there's no available width.
    *
-   * Note that this value can be negative if the toolbar element's client width
-   * exceeds the window's inner width.
+   * Note that this value can be negative if the toolbar element's width exceeds
+   * the window's inner width.
+   *
+   * Since the result is fractional, it should generally not be compared
+   * directly against 0. Use toolbarWidthFitsInWindow() or
+   * toolbarWidthMatchesWindowWidth() instead.
    */
   getAvailableWidth(): number {
-    return window.innerWidth - this.clientWidth;
+    return window.innerWidth - this.getBoundingClientRect().width;
   }
 
   /**
-   * Like getAvailableWidth(), but uses the toolbar's fractional width, rather
-   * than its `clientWidth`, which is rounded to an integer. Useful for
-   * controls that size themselves to fill the available width, as using the
-   * rounded value may leave them up to a pixel narrower or wider than they
-   * should be.
+   * Returns true if the toolbar, at its current width, fits in the window,
+   * allowing it to be up to LAYOUT_TOLERANCE_PX wider than the window. The
+   * toolbar's width depends on the current state of all controls, so this is
+   * used during layout to check whether the controls sized so far fit.
    */
-  getExactAvailableWidth(): number {
-    return window.innerWidth - this.getBoundingClientRect().width;
+  toolbarWidthFitsInWindow(): boolean {
+    return this.getAvailableWidth() >= -ToolbarAppElement.LAYOUT_TOLERANCE_PX;
+  }
+
+  /**
+   * Returns true if the toolbar's current width matches the window's, to
+   * within LAYOUT_TOLERANCE_PX. Like toolbarWidthFitsInWindow(), this depends
+   * on the current state of all controls. If false when we're not actively
+   * performing a layout, the toolbar needs to be laid out again.
+   */
+  toolbarWidthMatchesWindowWidth(): boolean {
+    return Math.abs(this.getAvailableWidth()) <=
+        ToolbarAppElement.LAYOUT_TOLERANCE_PX;
   }
 
   /**
@@ -1104,6 +1128,19 @@ export class ToolbarAppElement extends AppElementBase {
   }
 
   /**
+   * Returns the name of the ui::ElementIdentifier of `element`, if it's one of
+   * the controls in TRACKED_ELEMENTS. Unlike
+   * TrackedElementManager.getElementId(), this works before `element` has been
+   * registered with the TrackedElementManager.
+   */
+  getElementIdentifier(element: HTMLElement): string|undefined {
+    return TRACKED_ELEMENTS
+        .find(
+            ({selector}) => this.shadowRoot.querySelector(selector) === element)
+        ?.id;
+  }
+
+  /**
    * Resizes / shows / hides responsive controls based on available space in the
    * toolbar.
    *
@@ -1125,9 +1162,8 @@ export class ToolbarAppElement extends AppElementBase {
     }
 
     // Wait until the initial template has rendered (#location-bar and
-    // #overflow exist in shadowRoot) and lazy_load.js has upgraded the
-    // ResponsiveControl elements (so methods like shouldBeShown() exist).
-    if (!this.isInitialized_ || !customElements.get('overflow-button')) {
+    // #overflow exist in shadowRoot).
+    if (!this.isInitialized_) {
       return;
     }
 
@@ -1151,7 +1187,7 @@ export class ToolbarAppElement extends AppElementBase {
           control.setToPreferredWidth();
         }
       }
-      if (this.getAvailableWidth() >= 0) {
+      if (this.toolbarWidthFitsInWindow()) {
         if (locationBar.shouldBeShown()) {
           locationBar.setToMaxAvailableWidth();
         }
@@ -1171,7 +1207,7 @@ export class ToolbarAppElement extends AppElementBase {
     }
   }
 
-  protected onDragOver_(e: DragEvent) {
+  private onDragOver_(e: DragEvent) {
     if (e.dataTransfer &&
         (e.dataTransfer.types.includes('text/uri-list') ||
          e.dataTransfer.types.includes('text/plain') ||
@@ -1184,7 +1220,7 @@ export class ToolbarAppElement extends AppElementBase {
     }
   }
 
-  protected onDrop_(e: DragEvent) {
+  private onDrop_(e: DragEvent) {
     if (e.defaultPrevented) {
       return;
     }
@@ -1211,7 +1247,21 @@ export class ToolbarAppElement extends AppElementBase {
   }
 
   protected keyboardNavigable(): boolean {
-    return this.keyboardNavigable_;
+    return this.toolbarState_.keyboardNavigable;
+  }
+
+  protected locationBarChipsKeyboardNavigable(): boolean {
+    // <if expr="not is_macosx">
+    // On non-Mac, location bar chips are almost always tab-focusable
+    // (except location icon isn't in some cases).
+    return true;
+    // </if>
+
+    // <if expr="is_macosx">
+    // On Mac, location bar chips follow the system tab navigability
+    // settings (except the AIM button is always focusable).
+    return this.toolbarState_.keyboardNavigable;
+    // </if>
   }
 }
 

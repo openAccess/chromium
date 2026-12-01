@@ -35,6 +35,7 @@
 #include "components/trusted_vault/trusted_vault_client.h"
 #include "components/trusted_vault/trusted_vault_connection.h"
 #include "components/trusted_vault/trusted_vault_histograms.h"
+#include "components/trusted_vault/trusted_vault_key_and_version.h"
 #include "components/trusted_vault/trusted_vault_server_constants.h"
 #include "components/trusted_vault/trusted_vault_throttling_connection_impl.h"
 #include "google_apis/gaia/gaia_auth_util.h"
@@ -503,10 +504,11 @@ bool StandaloneTrustedVaultBackend::MarkLocalKeysAsStale(
     const CoreAccountInfo& account_info,
     SecurityDomainId security_domain) {
   CHECK(GetSupportedSecurityDomainIdValues().contains(security_domain));
-  if (storage_->GetVaultKeys(account_info.gaia, security_domain).empty() ||
+  if (!storage_->HasNonConstantKey(account_info.gaia, security_domain) ||
       storage_->GetKeysMarkedAsStaleByConsumer(account_info.gaia,
                                                security_domain)) {
-    // No keys available for |account_info| or they are already marked as stale.
+    // No non-constant keys available for `account_info` or they are already
+    // marked as stale.
     return false;
   }
 
@@ -730,14 +732,19 @@ void StandaloneTrustedVaultBackend::OnEnrolled(
 }
 
 void StandaloneTrustedVaultBackend::ClearLocalDataForAccount(
-    const CoreAccountInfo& account_info) {
-  storage_->ClearDataForUser(account_info.gaia);
+    const CoreAccountInfo& account_info,
+    SecurityDomainId security_domain) {
+  CHECK(GetSupportedSecurityDomainIdValues().contains(security_domain));
+  storage_->ClearDomainDataForUser(account_info.gaia, security_domain);
 
-  // This codepath invoked as part of sync reset. While sync reset can cause
-  // resetting primary account, this is not the case for Chrome OS and Butter
-  // mode. Trigger recovery factor registration attempt immediately as it can
-  // succeed in these cases.
-  MaybeRegisterLocalRecoveryFactorsForAllDomains();
+  // This codepath is invoked as part of sync reset. While sync reset can cause
+  // resetting the primary account, this is not the case for ChromeOS and Butter
+  // mode. Trigger recovery factor registration immediately for the primary
+  // account as it can succeed in these cases.
+  if (primary_account_.has_value() &&
+      primary_account_->gaia == account_info.gaia) {
+    MaybeRegisterLocalRecoveryFactors(security_domain);
+  }
   NotifyIdleForTestingIfNecessary();
 }
 
@@ -750,13 +757,6 @@ std::vector<uint8_t>
 StandaloneTrustedVaultBackend::GetLastAddedRecoveryMethodPublicKeyForTesting()
     const {
   return last_added_recovery_method_public_key_for_testing_;
-}
-
-int StandaloneTrustedVaultBackend::GetLastKeyVersionForTesting(
-    const GaiaId& gaia_id,
-    SecurityDomainId security_domain) {
-  CHECK(GetSupportedSecurityDomainIdValues().contains(security_domain));
-  return storage_->GetLastKeyVersion(gaia_id, security_domain);
 }
 
 bool StandaloneTrustedVaultBackend::HasPendingTrustedRecoveryMethodForTesting()
@@ -1039,8 +1039,11 @@ void StandaloneTrustedVaultBackend::FulfillFetchKeys(
       vault_keys.front() == GetConstantTrustedVaultKey()) {
     vault_keys.erase(vault_keys.begin());
   }
+  const int last_key_version =
+      storage_->GetLastKeyVersion(gaia_id, security_domain);
 
-  std::move(callback).Run(vault_keys);
+  std::move(callback).Run(
+      GetTrustedVaultKeysWithVersions(vault_keys, last_key_version));
   NotifyIdleForTestingIfNecessary();
 }
 

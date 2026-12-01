@@ -55,6 +55,10 @@ source_set("lifetime") {
     ]
   }
 
+  if (is_linux) {
+    public += [ "xsmp_api_linux.h" ]
+  }
+
   if (is_linux && use_dbus) {
     public += [ "session_end_listener_linux.h" ]
     public_deps += [
@@ -201,6 +205,10 @@ source_set("impl") {
     ]
   }
 
+  if (is_linux) {
+    sources += [ "xsmp_api_linux.cc" ]
+  }
+
   if (is_linux && use_dbus) {
     sources += [ "session_end_listener_linux.cc" ]
     deps += [
@@ -265,6 +273,9 @@ if (!is_android) {
         "//components/policy/core/common:test_support",
       ]
     }
+    if (is_linux) {
+      sources += [ "xsmp_api_linux_unittest.cc" ]
+    }
     if (is_linux && use_dbus) {
       sources += [ "session_end_listener_linux_unittest.cc" ]
       deps += [
@@ -314,6 +325,7 @@ if (!is_android) {
       "//chrome/browser/ui/tabs:tab_strip",
       "//chrome/browser/user_education",
       "//chrome/test:test_support",
+      "//chrome/test/base:scoped_browser_test_keep_alive",
       "//chrome/test/base:testing_browser_process",
       "//components/javascript_dialogs",
       "//content/test:test_support",

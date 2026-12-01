@@ -260,6 +260,9 @@ ServiceWorkerDevToolsAgentHost::~ServiceWorkerDevToolsAgentHost() {
 }
 
 bool ServiceWorkerDevToolsAgentHost::AttachSession(DevToolsSession* session) {
+  if (!session->GetClient()->MayAttachToWorker(this)) {
+    return false;
+  }
   session->CreateAndAddHandler<protocol::IOHandler>(GetIOContext());
   session->CreateAndAddHandler<protocol::InspectorHandler>();
   session->CreateAndAddHandler<protocol::NetworkHandler>(
@@ -364,6 +367,17 @@ void ServiceWorkerDevToolsAgentHost::WorkerStarted(
   worker_process_id_ = worker_process_id;
   worker_route_id_ = worker_route_id;
   UpdateProcessHost();
+
+  scoped_refptr<ServiceWorkerDevToolsAgentHost> retain_this(this);
+  std::vector<DevToolsSession*> restricted_sessions;
+  for (DevToolsSession* session : sessions()) {
+    if (!session->GetClient()->MayAttachToWorker(this)) {
+      restricted_sessions.push_back(session);
+    }
+  }
+  if (!restricted_sessions.empty()) {
+    ForceDetachRestrictedSessions(restricted_sessions);
+  }
 }
 
 void ServiceWorkerDevToolsAgentHost::WorkerStopped() {
@@ -507,6 +521,10 @@ RenderProcessHost* ServiceWorkerDevToolsAgentHost::GetProcessHost() {
   return RenderProcessHost::FromID(worker_process_id_);
 }
 
+StoragePartition* ServiceWorkerDevToolsAgentHost::GetStoragePartition() {
+  return context_wrapper_ ? context_wrapper_->storage_partition() : nullptr;
+}
+
 std::optional<network::CrossOriginEmbedderPolicy>
 ServiceWorkerDevToolsAgentHost::cross_origin_embedder_policy(
     const std::string&) {
@@ -514,6 +532,10 @@ ServiceWorkerDevToolsAgentHost::cross_origin_embedder_policy(
     return std::nullopt;
   }
   return client_security_state_->cross_origin_embedder_policy;
+}
+
+bool ServiceWorkerDevToolsAgentHost::should_pause_on_start() {
+  return should_pause_on_start_ && IsAttached();
 }
 
 void ServiceWorkerDevToolsAgentHost::set_should_pause_on_start(

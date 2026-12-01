@@ -81,7 +81,6 @@
 #include "device/fido/enclave/constants.h"
 #include "device/fido/enclave/metrics.h"
 #include "device/fido/fido_authenticator.h"
-#include "device/fido/fido_discovery_factory.h"
 #include "device/fido/fido_request_handler_base.h"
 #include "device/fido/pin.h"
 #include "device/fido/public/features.h"
@@ -1716,17 +1715,10 @@ void AuthenticatorRequestDialogController::SetUIPresentation(
 }
 
 void AuthenticatorRequestDialogController::ConfigureEnclaveForUpgrade(
-    device::FidoDiscoveryFactory* discovery_factory,
+    PasskeyUpgradeRequestController::EnclaveRequestCallback
+        enclave_request_callback,
     bool cmtg_key_requested) {
   CHECK(!passkey_upgrade_request_controller_);
-
-  using EnclaveEventStream = device::FidoDiscoveryBase::EventStream<
-      std::unique_ptr<device::enclave::CredentialRequest>>;
-  std::unique_ptr<EnclaveEventStream> event_stream;
-  PasskeyUpgradeRequestController::EnclaveRequestCallback
-      enclave_request_callback;
-  std::tie(enclave_request_callback, event_stream) = EnclaveEventStream::New();
-  discovery_factory->set_enclave_ui_request_stream(std::move(event_stream));
 
   content::RenderFrameHost* render_frame_host = MaybeGetRenderFrameHost();
   if (!render_frame_host) {
@@ -2013,7 +2005,7 @@ void AuthenticatorRequestDialogController::PopulateMechanisms() {
     }
   }
   if (!did_enumerate_local_passkeys &&
-      transport_availability_.available_transports.contains(
+      transport_availability_.available_transports.Has(
           AuthenticatorTransport::kInternal)) {
     transports_to_list_if_active.push_back(AuthenticatorTransport::kInternal);
   }
@@ -2023,7 +2015,7 @@ void AuthenticatorRequestDialogController::PopulateMechanisms() {
   bool include_add_phone_option = false;
 
   if (model_->cable_qr_string.has_value() &&
-      transport_availability_.available_transports.contains(kCable)) {
+      transport_availability_.available_transports.Has(kCable)) {
     include_add_phone_option = !windows_handles_hybrid;
   }
 
@@ -2095,7 +2087,7 @@ void AuthenticatorRequestDialogController::PopulateMechanisms() {
   // not available, if tapping it would trigger a prompt to enable BLE, or if
   // hints suggest that hybrid and USB should be separate options.
   const bool include_usb_option =
-      transport_availability_.available_transports.contains(
+      transport_availability_.available_transports.Has(
           AuthenticatorTransport::kUsbHumanInterfaceDevice) &&
       (!include_add_phone_option ||
        transport_availability_.ble_status != BleStatus::kOn ||
@@ -2104,7 +2096,7 @@ void AuthenticatorRequestDialogController::PopulateMechanisms() {
 
   if (include_add_phone_option) {
     model_->show_security_key_on_qr_sheet =
-        transport_availability_.available_transports.contains(
+        transport_availability_.available_transports.Has(
             AuthenticatorTransport::kUsbHumanInterfaceDevice) &&
         !include_usb_option;
     std::u16string label = l10n_util::GetStringUTF16(
@@ -2123,7 +2115,7 @@ void AuthenticatorRequestDialogController::PopulateMechanisms() {
   }
 
   for (const auto transport : transports_to_list_if_active) {
-    if (!transport_availability_.available_transports.contains(transport)) {
+    if (!transport_availability_.available_transports.Has(transport)) {
       continue;
     }
 
@@ -2412,9 +2404,11 @@ void AuthenticatorRequestDialogController::PopulatePasswords() {
             &AuthenticatorRequestDialogModel::OnPasswordCredentialSelected,
             base::Unretained(model_.get()),
             std::make_pair(password->username_value,
-                           password->password_value.value())));
+                           password->password_value)));
     mechanism.description = l10n_util::GetStringUTF16(
-        IDS_PASSWORD_MANAGER_PASSWORD_FROM_GOOGLE_PASSWORD_MANAGER);
+        ui_presentation() == UIPresentation::kModalImmediate
+            ? IDS_PASSWORD_MANAGER_PASSWORD_FROM_GOOGLE_PASSWORD_MANAGER
+            : IDS_WEBAUTHN_SOURCE_GOOGLE_PASSWORD_MANAGER);
 
     model_->mechanisms.emplace_back(std::move(mechanism));
   }

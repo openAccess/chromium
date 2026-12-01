@@ -287,7 +287,6 @@ String ErrorCodeToString(MediaStreamRequestResult result) {
     case MediaStreamRequestResult::CAPTURE_NOT_ALLOWED_BY_POLICY:
     case MediaStreamRequestResult::PERMISSION_DENIED_BY_EMBEDDER_CONTEXT:
     case MediaStreamRequestResult::DLP_PERMISSION_DENIED:
-    case MediaStreamRequestResult::SAFE_BROWSING_OBSERVER:
     case MediaStreamRequestResult::PERMISSION_DENIED_BY_CONTROLLER:
       return "Permission denied";
     case MediaStreamRequestResult::PERMISSION_DISMISSED:
@@ -343,7 +342,7 @@ String ErrorCodeToString(MediaStreamRequestResult result) {
       return "Device in use";
     case MediaStreamRequestResult::DEVICE_REMOVED:
       return "Device was removed";
-    case MediaStreamRequestResult::START_TIMEOUT:
+    case MediaStreamRequestResult::START_VIDEO_SOURCE_TIMEOUT:
       return "Timeout starting video source";
     case MediaStreamRequestResult::CONSTRAINT_NOT_SATISFIED:
       return "Constraint not satisfied";

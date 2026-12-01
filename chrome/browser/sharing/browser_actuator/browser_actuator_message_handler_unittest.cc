@@ -43,7 +43,6 @@
 #include "components/stream_transport/public/transport_session_registry.h"
 #include "components/stream_transport/test_support/mock_transport_service.h"
 #include "components/stream_transport/test_support/proto_stream/wait_for.h"
-#include "components/sync_device_info/fake_device_info_tracker.h"
 #include "content/public/test/browser_task_environment.h"
 #include "net/http/http_status_code.h"
 #include "services/network/public/cpp/data_element.h"
@@ -87,7 +86,7 @@ class MockTransportSession : public stream_transport::TransportSession {
        const google::protobuf::MessageLite& message),
       (override));
   MOCK_METHOD(void,
-              OnMessage,
+              OnWakeMessage,
               (stream_transport::PayloadType payload_type,
                std::string_view serialized_payload),
               (override));
@@ -134,8 +133,16 @@ TEST_F(BrowserActuatorMessageHandlerTest,
                             stream_transport::InitIngressSource::kFcmPush))
       .WillOnce(testing::Return(
           static_cast<stream_transport::TransportSession*>(&mock_session)));
-  EXPECT_CALL(mock_session, OnMessage(stream_transport::PayloadType::kControl,
-                                      serialized_command));
+  {
+    testing::InSequence seq;
+    EXPECT_CALL(mock_session,
+                OnWakeMessage(stream_transport::PayloadType::kControl,
+                              serialized_command));
+    EXPECT_CALL(
+        mock_session,
+        OnWakeMessage(stream_transport::PayloadType::kExperimentalTriggering,
+                      ""));
+  }
 
   base::test::TestFuture<
       std::unique_ptr<components_sharing_message::ResponseMessage>>
@@ -169,9 +176,10 @@ TEST_F(BrowserActuatorMessageHandlerTest,
   EXPECT_CALL(*mock_service_, GetSession("bundled_session_123"))
       .WillOnce(testing::Return(
           static_cast<stream_transport::TransportSession*>(&mock_session)));
-  EXPECT_CALL(mock_session,
-              OnMessage(stream_transport::PayloadType::kExperimentalTriggering,
-                        serialized_triggering));
+  EXPECT_CALL(
+      mock_session,
+      OnWakeMessage(stream_transport::PayloadType::kExperimentalTriggering,
+                    serialized_triggering));
 
   base::test::TestFuture<
       std::unique_ptr<components_sharing_message::ResponseMessage>>
@@ -273,15 +281,25 @@ TEST_F(BrowserActuatorMessageHandlerTest,
       .WillOnce(testing::Return(nullptr));
   EXPECT_CALL(*mock_service_, GetSession("bundled_session_123"))
       .WillOnce(testing::Return(session));
-  EXPECT_CALL(mock_session, OnMessage(stream_transport::PayloadType::kControl,
-                                      serialized_start))
-      .Times(1);
-  EXPECT_CALL(mock_session,
-              OnMessage(stream_transport::PayloadType::kExperimentalTriggering,
-                        serialized_opt_in))
-      .Times(1);
-  EXPECT_CALL(mock_session,
-              OnMessage(stream_transport::PayloadType::kActuation, testing::_))
+  {
+    testing::InSequence seq;
+    EXPECT_CALL(mock_session,
+                OnWakeMessage(stream_transport::PayloadType::kControl,
+                              serialized_start))
+        .Times(1);
+    EXPECT_CALL(mock_session,
+                OnWakeMessage(
+                    stream_transport::PayloadType::kExperimentalTriggering, ""))
+        .Times(1);
+    EXPECT_CALL(
+        mock_session,
+        OnWakeMessage(stream_transport::PayloadType::kExperimentalTriggering,
+                      serialized_opt_in))
+        .Times(1);
+  }
+  EXPECT_CALL(
+      mock_session,
+      OnWakeMessage(stream_transport::PayloadType::kActuation, testing::_))
       .Times(0);
 
   base::test::TestFuture<
@@ -303,6 +321,11 @@ TEST_F(BrowserActuatorMessageHandlerTest,
       message.mutable_actuator_downstream_message();
   bundled->set_session_id("bundled_session_123");
 
+  browser_actuator::ControlCommand start_command;
+  start_command.mutable_start_session();
+  const std::string serialized_start = start_command.SerializeAsString();
+  AddControlPayload(bundled, start_command);
+
   components_sharing_message::GlicExperimentalTriggering opt_in_triggering;
   opt_in_triggering.mutable_request()->mutable_device_opt_in_request();
   auto* triggering_payload = bundled->add_typed_payloads();
@@ -312,8 +335,43 @@ TEST_F(BrowserActuatorMessageHandlerTest,
   triggering_payload->mutable_proto_payload()->set_value(
       opt_in_triggering.SerializeAsString());
 
+  MockTransportSession mock_session;
+  EXPECT_CALL(*mock_service_,
+              CreateSession("bundled_session_123",
+                            stream_transport::InitIngressSource::kFcmPush))
+      .WillOnce(testing::Return(
+          static_cast<stream_transport::TransportSession*>(&mock_session)));
+  EXPECT_CALL(*mock_service_, GetSession(testing::_)).Times(0);
+  EXPECT_CALL(
+      mock_session,
+      OnWakeMessage(stream_transport::PayloadType::kControl, serialized_start))
+      .Times(1);
+  EXPECT_CALL(
+      mock_session,
+      OnWakeMessage(stream_transport::PayloadType::kExperimentalTriggering,
+                    testing::_))
+      .Times(0);
+
+  base::test::TestFuture<
+      std::unique_ptr<components_sharing_message::ResponseMessage>>
+      done_future;
+  handler_->OnMessage(std::move(message), done_future.GetCallback());
+  EXPECT_TRUE(done_future.Wait());
+  EXPECT_EQ(done_future.Get(), nullptr);
+}
+
+TEST_F(BrowserActuatorMessageHandlerTest, IgnoresNonZeroSequenceNumber) {
   EXPECT_CALL(*mock_service_, CreateSession(testing::_, testing::_)).Times(0);
   EXPECT_CALL(*mock_service_, GetSession(testing::_)).Times(0);
+
+  components_sharing_message::SharingMessage message;
+  browser_actuator::ActuatorDownstreamMessage* bundled =
+      message.mutable_actuator_downstream_message();
+  bundled->set_session_id("bundled_session_123");
+  bundled->set_sequence_number(1);
+  browser_actuator::ControlCommand start_command;
+  start_command.mutable_start_session();
+  AddControlPayload(bundled, start_command);
 
   base::test::TestFuture<
       std::unique_ptr<components_sharing_message::ResponseMessage>>
@@ -359,8 +417,7 @@ class BrowserActuatorFcmIntegrationTest : public testing::Test {
         components_sharing_message::SharingMessage::kActuatorDownstreamMessage,
         handler_.get());
     fcm_handler_ = std::make_unique<SharingFCMHandler>(
-        /*gcm_driver=*/nullptr, &device_info_tracker_,
-        /*sharing_channel_sender=*/nullptr, &handler_registry_);
+        /*gcm_driver=*/nullptr, /*message_sender=*/nullptr, &handler_registry_);
   }
 
   void TearDown() override {
@@ -416,7 +473,6 @@ class BrowserActuatorFcmIntegrationTest : public testing::Test {
   network::TestURLLoaderFactory test_url_loader_factory_;
   std::unique_ptr<TestingProfile> profile_;
   std::unique_ptr<IdentityTestEnvironmentProfileAdaptor> identity_adaptor_;
-  syncer::FakeDeviceInfoTracker device_info_tracker_;
   FakeSharingHandlerRegistry handler_registry_;
   std::unique_ptr<BrowserActuatorMessageHandler> handler_;
   std::unique_ptr<SharingFCMHandler> fcm_handler_;
@@ -482,15 +538,18 @@ TEST_F(BrowserActuatorFcmIntegrationTest,
   std::optional<stream_transport::SessionSnapshot> recorded =
       GetRecordedSession("fcm-session-1");
   ASSERT_TRUE(recorded.has_value());
-  EXPECT_EQ(recorded->total_downstream_messages, 1u);
+  EXPECT_EQ(recorded->total_downstream_messages, 2u);
   EXPECT_EQ(recorded->total_upstream_messages, 1u);
-  ASSERT_EQ(recorded->events.size(), 2u);
+  ASSERT_EQ(recorded->events.size(), 3u);
   EXPECT_TRUE(recorded->events[0].is_downstream);
   EXPECT_THAT(recorded->events[0].payload_types,
               testing::ElementsAre("Control"));
   EXPECT_FALSE(recorded->events[1].is_downstream);
   EXPECT_THAT(recorded->events[1].payload_types,
               testing::ElementsAre("Control"));
+  EXPECT_TRUE(recorded->events[2].is_downstream);
+  EXPECT_THAT(recorded->events[2].payload_types,
+              testing::ElementsAre("ExperimentalTriggering"));
 
   // 3. Verify the started stream delivers subsequent downstream CloseSession.
   browser_actuator::ActuatorDownstreamMessage close_msg;
@@ -610,7 +669,22 @@ TEST_F(BrowserActuatorFcmIntegrationTest,
   EXPECT_EQ(ack_req.actuator_upstream_message().session_id(),
             "glic-fcm-optin-1");
 
-  // 2. Wait for the `DeviceOptInRequest` reply triggered from the FCM message.
+  // 2. Wait for the wake-up `ExperimentalTriggering` reply triggered by
+  // `StartSession`.
+  browser_actuator::SendSessionMessageRequest wake_reply_req =
+      WaitForUpstreamRequest();
+  const auto& wake_msg = wake_reply_req.actuator_upstream_message();
+  EXPECT_EQ(wake_msg.session_id(), "glic-fcm-optin-1");
+  ASSERT_EQ(wake_msg.typed_payloads_size(), 1);
+  EXPECT_EQ(
+      wake_msg.typed_payloads(0).payload_type(),
+      browser_actuator::ACTUATOR_UPSTREAM_PAYLOAD_TYPE_EXPERIMENTAL_TRIGGERING);
+  components_sharing_message::GlicExperimentalTriggering wake_reply;
+  ASSERT_TRUE(wake_reply.ParseFromString(
+      wake_msg.typed_payloads(0).proto_payload().value()));
+  EXPECT_EQ(wake_reply.context_id(), "ack:");
+
+  // 3. Wait for the `DeviceOptInRequest` reply triggered from the FCM message.
   browser_actuator::SendSessionMessageRequest upstream_req =
       WaitForUpstreamRequest();
   const auto& upstream_msg = upstream_req.actuator_upstream_message();
@@ -684,19 +758,23 @@ TEST_F(BrowserActuatorFcmIntegrationTest,
   EXPECT_EQ(stream_server.last_watch_request().sessions(0).session_id(),
             "glic-fcm-session-1");
 
-  // 1. Wait for `StartSessionAck` from the `StartSession` control payload, and
-  // verify that the bundled `TriggerActuationRequest` payload in the FCM
-  // message was ignored.
+  // 1. Wait for `StartSessionAck` and the wake-up `ExperimentalTriggering`
+  // reply from the `StartSession` control payload, and verify that the bundled
+  // `TriggerActuationRequest` payload in the FCM message was ignored.
   browser_actuator::SendSessionMessageRequest ack_req =
       WaitForUpstreamRequest();
   EXPECT_EQ(ack_req.actuator_upstream_message().session_id(),
+            "glic-fcm-session-1");
+  browser_actuator::SendSessionMessageRequest wake_reply_req =
+      WaitForUpstreamRequest();
+  EXPECT_EQ(wake_reply_req.actuator_upstream_message().session_id(),
             "glic-fcm-session-1");
 
   std::optional<stream_transport::SessionSnapshot> recorded_wake =
       GetRecordedSession("glic-fcm-session-1");
   ASSERT_TRUE(recorded_wake.has_value());
-  EXPECT_EQ(recorded_wake->total_downstream_messages, 1u);
-  EXPECT_EQ(recorded_wake->total_upstream_messages, 1u);
+  EXPECT_EQ(recorded_wake->total_downstream_messages, 2u);
+  EXPECT_EQ(recorded_wake->total_upstream_messages, 2u);
 
   // 2. Deliver the `TriggerActuationRequest` payload over the One Platform
   // `WatchSessions` stream (`sequence_number = 1`) and verify the upstream
@@ -726,9 +804,9 @@ TEST_F(BrowserActuatorFcmIntegrationTest,
   std::optional<stream_transport::SessionSnapshot> recorded =
       GetRecordedSession("glic-fcm-session-1");
   ASSERT_TRUE(recorded.has_value());
-  EXPECT_EQ(recorded->total_downstream_messages, 2u);
-  EXPECT_EQ(recorded->total_upstream_messages, 2u);
-  ASSERT_EQ(recorded->events.size(), 4u);
+  EXPECT_EQ(recorded->total_downstream_messages, 3u);
+  EXPECT_EQ(recorded->total_upstream_messages, 3u);
+  ASSERT_EQ(recorded->events.size(), 6u);
   EXPECT_TRUE(recorded->events[0].is_downstream);
   EXPECT_THAT(recorded->events[0].payload_types,
               testing::ElementsAre("Control"));
@@ -740,6 +818,12 @@ TEST_F(BrowserActuatorFcmIntegrationTest,
               testing::ElementsAre("ExperimentalTriggering"));
   EXPECT_FALSE(recorded->events[3].is_downstream);
   EXPECT_THAT(recorded->events[3].payload_types,
+              testing::ElementsAre("ExperimentalTriggering"));
+  EXPECT_TRUE(recorded->events[4].is_downstream);
+  EXPECT_THAT(recorded->events[4].payload_types,
+              testing::ElementsAre("ExperimentalTriggering"));
+  EXPECT_FALSE(recorded->events[5].is_downstream);
+  EXPECT_THAT(recorded->events[5].payload_types,
               testing::ElementsAre("ExperimentalTriggering"));
 }
 

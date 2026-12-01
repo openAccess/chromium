@@ -4,6 +4,7 @@
 
 #import "ios/chrome/browser/composebox/coordinator/composebox_input_state_manager.h"
 
+#import "base/test/metrics/histogram_tester.h"
 #import "base/test/scoped_feature_list.h"
 #import "base/test/task_environment.h"
 #import "components/contextual_search/contextual_search_metrics_recorder.h"
@@ -12,10 +13,11 @@
 #import "components/contextual_search/mock_contextual_search_session_handle.h"
 #import "components/omnibox/browser/aim_eligibility_service.h"
 #import "components/omnibox/browser/mock_aim_eligibility_service.h"
+#import "components/omnibox/common/composebox_features.h"
 #import "components/omnibox/common/omnibox_features.h"
 #import "components/prefs/testing_pref_service.h"
 #import "components/signin/public/identity_manager/identity_test_environment.h"
-#import "ios/chrome/browser/composebox/coordinator/composebox_mode_holder.h"
+#import "ios/chrome/browser/composebox/shared/metrics/composebox_metrics_recorder.h"
 #import "ios/chrome/browser/composebox/ui/composebox_input_item.h"
 #import "ios/chrome/browser/composebox/ui/composebox_input_item_collection.h"
 #import "ios/chrome/browser/composebox/ui/composebox_model_item.h"
@@ -34,7 +36,6 @@
 
 @interface ComposeboxInputStateManager (Testing)
 - (void)didUpdateInputState:(const contextual_search::InputState&)inputState;
-- (ComposeboxMode)defaultTool;
 - (omnibox::ModelMode)defaultModel;
 - (BOOL)isAttachmentAllowed:(ComposeboxAttachmentOption)attachmentOption;
 @end
@@ -46,6 +47,8 @@
 @property(nonatomic, assign) ComposeboxMode lastMode;
 @property(nonatomic, strong)
     NSArray<ComposeboxInputItem*>* lastInvalidatedItems;
+@property(nonatomic, copy) void (^onDidChangeMode)
+    (ComposeboxMode, NSArray<ComposeboxInputItem*>*);
 @end
 
 @implementation FakeComposeboxInputStateManagerDelegate
@@ -61,6 +64,9 @@
   self.didChangeModeCalled = YES;
   self.lastMode = mode;
   self.lastInvalidatedItems = invalidatedItems;
+  if (self.onDidChangeMode) {
+    self.onDidChangeMode(mode, invalidatedItems);
+  }
 }
 
 @end
@@ -77,7 +83,6 @@ class ComposeboxInputStateManagerTest : public PlatformTest {
 
     session_handle_ = std::make_unique<
         contextual_search::MockContextualSearchSessionHandle>();
-    mode_holder_ = [[ComposeboxModeHolder alloc] init];
     mock_aim_service_ = std::make_unique<MockAimEligibilityService>(
         pref_service_, nullptr, nullptr, identity_test_env_.identity_manager());
 
@@ -89,7 +94,6 @@ class ComposeboxInputStateManagerTest : public PlatformTest {
 
     manager_ = [[ComposeboxInputStateManager alloc]
          initWithWebStateList:&web_state_list_
-                   modeHolder:mode_holder_
                   prefService:&pref_service_
         aimEligibilityService:mock_aim_service_.get()
               identityManager:identity_test_env_.identity_manager()
@@ -114,7 +118,6 @@ class ComposeboxInputStateManagerTest : public PlatformTest {
   signin::IdentityTestEnvironment identity_test_env_;
 
   std::unique_ptr<MockAimEligibilityService> mock_aim_service_;
-  ComposeboxModeHolder* mode_holder_;
   ComposeboxInputStateManager* manager_;
   base::RepeatingClosure aim_eligibility_callback_;
 };
@@ -123,8 +126,8 @@ class ComposeboxInputStateManagerTest : public PlatformTest {
 TEST_F(ComposeboxInputStateManagerTest, Initialization) {
   // Expect manager to be created.
   EXPECT_NE(manager_, nil);
-  // Expect default active mode to be regular search.
-  EXPECT_EQ(mode_holder_.mode, ComposeboxMode::kRegularSearch);
+  // Expect default active tool mode to be none.
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_UNSPECIFIED);
   // Expect default active model to be none.
   EXPECT_EQ(manager_.activeModel, omnibox::ModelMode::MODEL_MODE_UNSPECIFIED);
 }
@@ -159,13 +162,13 @@ TEST_F(ComposeboxInputStateManagerTest, StateObservation) {
   delegate.didUpdateUIStateCalled = NO;  // Reset flag
 
   // Changing active mode should trigger another state update.
-  mode_holder_.mode = ComposeboxMode::kCanvas;
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_CANVAS];
 
   // Verify delegate was notified and state was updated.
   EXPECT_TRUE(delegate.didUpdateUIStateCalled);
   EXPECT_TRUE(delegate.didChangeModeCalled);
   EXPECT_EQ(delegate.lastMode, ComposeboxMode::kCanvas);
-  EXPECT_EQ(mode_holder_.mode, ComposeboxMode::kCanvas);
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_CANVAS);
 }
 
 // Tests that the manager correctly notifies its delegate when the searchbox
@@ -228,8 +231,8 @@ TEST_F(ComposeboxInputStateManagerTest, Preselection) {
   delegate.didUpdateUIStateCalled = NO;  // Reset flag
 
   // User selects a tool.
-  mode_holder_.mode = ComposeboxMode::kCanvas;
-  EXPECT_EQ(mode_holder_.mode, ComposeboxMode::kCanvas);
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_CANVAS];
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_CANVAS);
   delegate.didUpdateUIStateCalled = NO;  // Reset flag
 
   // Reload same config.
@@ -239,11 +242,10 @@ TEST_F(ComposeboxInputStateManagerTest, Preselection) {
     aim_eligibility_callback_.Run();
   }
 
-  // Verify that the user's choice is preserved (preselected).
-  EXPECT_EQ(mode_holder_.mode, ComposeboxMode::kCanvas);
-  // Verify delegate was notified and state was updated.
+  // Verify that the user's choice is preserved (preselected) and the delegate
+  // was notified.
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_CANVAS);
   EXPECT_TRUE(delegate.didUpdateUIStateCalled);
-  EXPECT_EQ(mode_holder_.mode, ComposeboxMode::kCanvas);
 }
 
 // Tests that the manager falls back to default state when a previously
@@ -271,7 +273,7 @@ TEST_F(ComposeboxInputStateManagerTest, PreselectionRestricted) {
   delegate.didUpdateUIStateCalled = NO;  // Reset flag
 
   // User selects Canvas.
-  mode_holder_.mode = ComposeboxMode::kCanvas;
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_CANVAS];
   EXPECT_EQ(manager_.inputState->active_tool,
             omnibox::ToolMode::TOOL_MODE_CANVAS);
   delegate.didUpdateUIStateCalled = NO;  // Reset flag
@@ -286,7 +288,7 @@ TEST_F(ComposeboxInputStateManagerTest, PreselectionRestricted) {
 
   // Verify that the tool falls back to regular search because it's no longer
   // allowed.
-  EXPECT_EQ(mode_holder_.mode, ComposeboxMode::kRegularSearch);
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_UNSPECIFIED);
   // Verify delegate was notified with the correct state.
   EXPECT_TRUE(delegate.didUpdateUIStateCalled);
   EXPECT_TRUE(delegate.didChangeModeCalled);
@@ -360,7 +362,7 @@ TEST_F(ComposeboxInputStateManagerTest,
       .WillRepeatedly(testing::Return(&config));
   ASSERT_TRUE(aim_eligibility_callback_);
   aim_eligibility_callback_.Run();
-  mode_holder_.mode = ComposeboxMode::kImageGeneration;
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_IMAGE_GEN];
   ASSERT_TRUE(manager_.inputState.has_value());
   ASSERT_EQ(manager_.inputState->active_tool,
             omnibox::ToolMode::TOOL_MODE_IMAGE_GEN);
@@ -441,8 +443,8 @@ TEST_F(ComposeboxInputStateManagerTest, RemainingAttachmentCapacity_WithItems) {
   EXPECT_EQ([manager_ remainingAttachmentCapacity], 3u);
 }
 
-// Tests that the remaining attachment capacity is reduced to 0 in image
-// generation mode if an image is already attached.
+// Tests that the remaining attachment capacity in image generation mode uses
+// the server limit without a hardcoded single-image cap.
 TEST_F(ComposeboxInputStateManagerTest,
        RemainingAttachmentCapacity_ImageGenerationMode) {
   // Set a max total inputs limit in the config.
@@ -452,6 +454,7 @@ TEST_F(ComposeboxInputStateManagerTest,
       omnibox::ToolMode::TOOL_MODE_IMAGE_GEN);
   omnibox::ToolConfig* tool_config = config.add_tool_configs();
   tool_config->set_tool(omnibox::ToolMode::TOOL_MODE_IMAGE_GEN);
+  tool_config->mutable_rule()->set_allow_all_input_types(true);
   EXPECT_CALL(*mock_aim_service_, GetSearchboxConfig())
       .WillRepeatedly(testing::Return(&config));
   if (aim_eligibility_callback_) {
@@ -459,7 +462,7 @@ TEST_F(ComposeboxInputStateManagerTest,
   }
 
   // Set active mode to image generation.
-  mode_holder_.mode = ComposeboxMode::kImageGeneration;
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_IMAGE_GEN];
 
   // Add an image to the collection.
   ComposeboxInputItemCollection* collection =
@@ -473,8 +476,9 @@ TEST_F(ComposeboxInputStateManagerTest,
 
   manager_.items = collection;
 
-  // Verify that capacity is 0 because an image is already present.
-  EXPECT_EQ([manager_ remainingAttachmentCapacity], 0u);
+  // Verify that capacity uses the server limit (5 - 1 = 4) rather than a
+  // hardcoded image-generation cap.
+  EXPECT_EQ([manager_ remainingAttachmentCapacity], 4u);
 }
 
 #pragma mark - Image Limits
@@ -643,6 +647,31 @@ TEST_F(ComposeboxInputStateManagerTest, ComputeUIInputState) {
   EXPECT_EQ(state.remainingAttachmentCapacity, 5u);
 }
 
+// Tests that the UI state reports whether attachments are present.
+TEST_F(ComposeboxInputStateManagerTest, ComputeUIInputState_HasAttachments) {
+  std::set<web::WebStateID> attached_ids;
+
+  ComposeboxUIInputState* empty_state =
+      [manager_ computeUIInputStateWithFavicon:nil
+                           attachedWebStateIDs:attached_ids];
+  EXPECT_FALSE(empty_state.hasAttachments);
+
+  ComposeboxInputItemCollection* collection =
+      [[ComposeboxInputItemCollection alloc] init];
+  [collection
+      addItem:[[ComposeboxInputItem alloc]
+                  initWithComposeboxInputItemType:
+                      ComposeboxInputItemType::kComposeboxInputItemTypeImage
+                                           source:ComposeboxInputItemSource::
+                                                      kGalleryPicker]];
+  manager_.items = collection;
+
+  ComposeboxUIInputState* attachment_state =
+      [manager_ computeUIInputStateWithFavicon:nil
+                           attachedWebStateIDs:attached_ids];
+  EXPECT_TRUE(attachment_state.hasAttachments);
+}
+
 // Tests that setting a mode results in that mode being active in the UI
 // state.
 TEST_F(ComposeboxInputStateManagerTest,
@@ -652,13 +681,14 @@ TEST_F(ComposeboxInputStateManagerTest,
       omnibox::ToolMode::TOOL_MODE_CANVAS);
   omnibox::ToolConfig* tool_config = config.add_tool_configs();
   tool_config->set_tool(omnibox::ToolMode::TOOL_MODE_CANVAS);
+  tool_config->mutable_rule()->set_allow_all_input_types(true);
   EXPECT_CALL(*mock_aim_service_, GetSearchboxConfig())
       .WillRepeatedly(testing::Return(&config));
   if (aim_eligibility_callback_) {
     aim_eligibility_callback_.Run();
   }
 
-  mode_holder_.mode = ComposeboxMode::kCanvas;
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_CANVAS];
 
   ComposeboxUIInputState* state = [manager_ computeUIInputStateWithFavicon:nil
                                                        attachedWebStateIDs:{}];
@@ -682,11 +712,12 @@ TEST_F(ComposeboxInputStateManagerTest,
       omnibox::ToolMode::TOOL_MODE_GEMINI_PRO);
   omnibox::ToolConfig* tool_config = config.add_tool_configs();
   tool_config->set_tool(omnibox::ToolMode::TOOL_MODE_GEMINI_PRO);
+  tool_config->mutable_rule()->set_allow_all_input_types(true);
   EXPECT_CALL(*mock_aim_service_, GetSearchboxConfig())
       .WillRepeatedly(testing::Return(&config));
   ASSERT_TRUE(aim_eligibility_callback_);
   aim_eligibility_callback_.Run();
-  mode_holder_.mode = ComposeboxMode::kPTM;
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_GEMINI_PRO];
 
   ComposeboxUIInputState* updated_state =
       [manager_ computeUIInputStateWithFavicon:nil attachedWebStateIDs:{}];
@@ -713,7 +744,7 @@ TEST_F(ComposeboxInputStateManagerTest,
     aim_eligibility_callback_.Run();
   }
 
-  mode_holder_.mode = ComposeboxMode::kAIM;
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_AIM];
   [manager_ setActiveModel:omnibox::ModelMode::MODEL_MODE_GEMINI_PRO
         explicitUserAction:YES];
 
@@ -797,7 +828,7 @@ TEST_F(ComposeboxInputStateManagerTest, ComputeUIInputState_ModelItems) {
     aim_eligibility_callback_.Run();
   }
 
-  mode_holder_.mode = ComposeboxMode::kAIM;
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_AIM];
   [manager_ setActiveModel:omnibox::ModelMode::MODEL_MODE_GEMINI_PRO
         explicitUserAction:YES];
 
@@ -1051,7 +1082,6 @@ TEST_F(ComposeboxInputStateManagerTest,
   [manager_ disconnect];
   manager_ = [[ComposeboxInputStateManager alloc]
        initWithWebStateList:&web_state_list_
-                 modeHolder:mode_holder_
                 prefService:&pref_service_
       aimEligibilityService:mock_aim_service_.get()
             identityManager:identity_test_env_.identity_manager()
@@ -1110,12 +1140,12 @@ TEST_F(ComposeboxInputStateManagerTest, SetActiveModel_SwitchesToAIM) {
     aim_eligibility_callback_.Run();
   }
 
-  mode_holder_.mode = ComposeboxMode::kRegularSearch;
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_UNSPECIFIED];
 
   [manager_ setActiveModel:omnibox::ModelMode::MODEL_MODE_GEMINI_PRO
         explicitUserAction:YES];
 
-  EXPECT_EQ(mode_holder_.mode, ComposeboxMode::kAIM);
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_AIM);
 }
 
 // Tests that the manager falls back to the default model when attempting
@@ -1133,7 +1163,7 @@ TEST_F(ComposeboxInputStateManagerTest, SetActiveModel_FallbackToDefault) {
     aim_eligibility_callback_.Run();
   }
 
-  mode_holder_.mode = ComposeboxMode::kAIM;
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_AIM];
 
   [manager_ setActiveModel:omnibox::ModelMode::MODEL_MODE_GEMINI_PRO
         explicitUserAction:YES];
@@ -1151,6 +1181,7 @@ TEST_F(ComposeboxInputStateManagerTest, Reconcile_NoOpWhenMatching) {
       omnibox::ToolMode::TOOL_MODE_CANVAS);
   omnibox::ToolConfig* tool_config = config.add_tool_configs();
   tool_config->set_tool(omnibox::ToolMode::TOOL_MODE_CANVAS);
+  tool_config->mutable_rule()->set_allow_all_input_types(true);
   EXPECT_CALL(*mock_aim_service_, GetSearchboxConfig())
       .WillRepeatedly(testing::Return(&config));
   if (aim_eligibility_callback_) {
@@ -1158,8 +1189,8 @@ TEST_F(ComposeboxInputStateManagerTest, Reconcile_NoOpWhenMatching) {
   }
 
   // Set mode to Canvas, which sets tool to Canvas.
-  mode_holder_.mode = ComposeboxMode::kCanvas;
-  EXPECT_EQ(mode_holder_.mode, ComposeboxMode::kCanvas);
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_CANVAS];
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_CANVAS);
 
   FakeComposeboxInputStateManagerDelegate* delegate =
       [[FakeComposeboxInputStateManagerDelegate alloc] init];
@@ -1188,14 +1219,15 @@ TEST_F(ComposeboxInputStateManagerTest,
       omnibox::ToolMode::TOOL_MODE_CANVAS);
   omnibox::ToolConfig* tool_config = config.add_tool_configs();
   tool_config->set_tool(omnibox::ToolMode::TOOL_MODE_CANVAS);
+  tool_config->mutable_rule()->set_allow_all_input_types(true);
   EXPECT_CALL(*mock_aim_service_, GetSearchboxConfig())
       .WillRepeatedly(testing::Return(&config));
   if (aim_eligibility_callback_) {
     aim_eligibility_callback_.Run();
   }
 
-  mode_holder_.mode = ComposeboxMode::kCanvas;
-  EXPECT_EQ(mode_holder_.mode, ComposeboxMode::kCanvas);
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_CANVAS];
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_CANVAS);
 
   FakeComposeboxInputStateManagerDelegate* delegate =
       [[FakeComposeboxInputStateManagerDelegate alloc] init];
@@ -1211,7 +1243,7 @@ TEST_F(ComposeboxInputStateManagerTest,
 
   // Reconciliation should have updated the mode to Canvas,
   // which triggers another update.
-  EXPECT_EQ(mode_holder_.mode, ComposeboxMode::kCanvas);
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_CANVAS);
 }
 
 // Tests that reconciliation resets internal mode to default when tool
@@ -1224,14 +1256,15 @@ TEST_F(ComposeboxInputStateManagerTest,
       omnibox::ToolMode::TOOL_MODE_CANVAS);
   omnibox::ToolConfig* tool_config = allow_config.add_tool_configs();
   tool_config->set_tool(omnibox::ToolMode::TOOL_MODE_CANVAS);
+  tool_config->mutable_rule()->set_allow_all_input_types(true);
   EXPECT_CALL(*mock_aim_service_, GetSearchboxConfig())
       .WillRepeatedly(testing::Return(&allow_config));
   if (aim_eligibility_callback_) {
     aim_eligibility_callback_.Run();
   }
 
-  mode_holder_.mode = ComposeboxMode::kCanvas;
-  EXPECT_EQ(mode_holder_.mode, ComposeboxMode::kCanvas);
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_CANVAS];
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_CANVAS);
 
   // 2. Load config that DOES NOT allow Canvas.
   omnibox::SearchboxConfig deny_config;
@@ -1246,7 +1279,7 @@ TEST_F(ComposeboxInputStateManagerTest,
   // TOOL_MODE_UNSPECIFIED. Reconciliation should see mismatch and invalid
   // state, and fallback to default mode!
 
-  EXPECT_EQ(mode_holder_.mode, [manager_ defaultTool]);
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_UNSPECIFIED);
 }
 // Tests that reconciliation updates external state when model mismatches but
 // internal state is valid.
@@ -1263,7 +1296,7 @@ TEST_F(ComposeboxInputStateManagerTest,
     aim_eligibility_callback_.Run();
   }
 
-  mode_holder_.mode = ComposeboxMode::kAIM;
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_AIM];
   [manager_ setActiveModel:omnibox::ModelMode::MODEL_MODE_GEMINI_PRO
         explicitUserAction:YES];
   EXPECT_EQ(manager_.activeModel, omnibox::ModelMode::MODEL_MODE_GEMINI_PRO);
@@ -1301,7 +1334,7 @@ TEST_F(ComposeboxInputStateManagerTest,
     aim_eligibility_callback_.Run();
   }
 
-  mode_holder_.mode = ComposeboxMode::kAIM;
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_AIM];
   [manager_ setActiveModel:omnibox::ModelMode::MODEL_MODE_GEMINI_PRO
         explicitUserAction:YES];
   EXPECT_EQ(manager_.activeModel, omnibox::ModelMode::MODEL_MODE_GEMINI_PRO);
@@ -1331,7 +1364,7 @@ TEST_F(ComposeboxInputStateManagerTest,
     aim_eligibility_callback_.Run();
   }
 
-  mode_holder_.mode = ComposeboxMode::kRegularSearch;
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_UNSPECIFIED];
   EXPECT_EQ(manager_.activeModel, omnibox::ModelMode::MODEL_MODE_UNSPECIFIED);
 
   FakeComposeboxInputStateManagerDelegate* delegate =
@@ -1362,7 +1395,6 @@ TEST_F(ComposeboxInputStateManagerTest, TestDriveNotAllowedInIncognito) {
   ComposeboxInputStateManager* incognitoManager =
       [[ComposeboxInputStateManager alloc]
            initWithWebStateList:&web_state_list_
-                     modeHolder:mode_holder_
                     prefService:&pref_service_
           aimEligibilityService:mock_aim_service_.get()
                 identityManager:nullptr
@@ -1476,8 +1508,547 @@ TEST_F(ComposeboxInputStateManagerTest,
   aim_eligibility_callback_.Run();
 
   [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_AIM];
-  EXPECT_EQ(mode_holder_.mode, ComposeboxMode::kAIM);
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_AIM);
 
   [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_UNSPECIFIED];
-  EXPECT_EQ(mode_holder_.mode, ComposeboxMode::kRegularSearch);
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_UNSPECIFIED);
+}
+
+// Tests that `toggleToolMode:activationSource:` activates an eligible tool,
+// records selection metrics, and toggles back to regular search when tapped
+// again.
+TEST_F(ComposeboxInputStateManagerTest,
+       ToggleToolModeActivatesRecordsMetricsAndTogglesOff) {
+  base::HistogramTester histogram_tester;
+  contextual_search::ContextualSearchMetricsRecorder contextual_recorder(
+      contextual_search::ContextualSearchSource::kOmnibox);
+  ComposeboxMetricsRecorder* recorder = [[ComposeboxMetricsRecorder alloc]
+      initWithEntrypoint:ComposeboxEntrypoint::kOther];
+  recorder.contextualSearchMetricsRecorder = &contextual_recorder;
+  manager_.metricsRecorder = recorder;
+
+  omnibox::SearchboxConfig config;
+  config.mutable_rule_set();
+  omnibox::ToolConfig* canvas_config = config.add_tool_configs();
+  canvas_config->set_tool(omnibox::ToolMode::TOOL_MODE_CANVAS);
+  canvas_config->mutable_rule()->set_allow_all_input_types(true);
+  EXPECT_CALL(*mock_aim_service_, GetSearchboxConfig())
+      .WillRepeatedly(testing::Return(&config));
+  ASSERT_TRUE(aim_eligibility_callback_);
+  aim_eligibility_callback_.Run();
+
+  [manager_ toggleToolMode:omnibox::ToolMode::TOOL_MODE_AIM
+          activationSource:AiModeActivationSource::kDedicatedButton];
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_AIM);
+  histogram_tester.ExpectUniqueSample(
+      "Omnibox.MobileFusebox.AiModeActivationSource",
+      static_cast<int>(AiModeActivationSource::kDedicatedButton), 1);
+  histogram_tester.ExpectBucketCount(
+      "ContextualSearch.Tools.Selected.Omnibox",
+      static_cast<int>(omnibox::ToolMode::TOOL_MODE_AIM), 1);
+
+  [manager_ toggleToolMode:omnibox::ToolMode::TOOL_MODE_CANVAS
+          activationSource:AiModeActivationSource::kToolMenu];
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_CANVAS);
+  histogram_tester.ExpectBucketCount(
+      "ContextualSearch.Tools.Selected.Omnibox",
+      static_cast<int>(omnibox::ToolMode::TOOL_MODE_CANVAS), 1);
+
+  [manager_ toggleToolMode:omnibox::ToolMode::TOOL_MODE_CANVAS
+          activationSource:AiModeActivationSource::kToolMenu];
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_UNSPECIFIED);
+
+  recorder.contextualSearchMetricsRecorder = nullptr;
+}
+
+// Tests that initializing `ComposeboxInputStateManager` for the Cobrowse
+// entrypoint sets the initial mode to AI Mode (`TOOL_MODE_AIM`).
+TEST_F(ComposeboxInputStateManagerTest,
+       CobrowseInitializesActiveToolModeToAIM) {
+  [manager_ disconnect];
+  manager_ = [[ComposeboxInputStateManager alloc]
+       initWithWebStateList:&web_state_list_
+                prefService:&pref_service_
+      aimEligibilityService:mock_aim_service_.get()
+            identityManager:identity_test_env_.identity_manager()
+         templateURLService:nullptr
+              sessionHandle:session_handle_.get()
+                 entrypoint:ComposeboxEntrypoint::kCobrowse
+                isIncognito:NO];
+
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_AIM);
+}
+
+// Tests that toggling off an active tool in Cobrowse returns to plain AI Mode
+// (`TOOL_MODE_AIM`) rather than regular search.
+TEST_F(ComposeboxInputStateManagerTest,
+       ToggleToolModeOffInCobrowseReturnsToAIMode) {
+  [manager_ disconnect];
+  manager_ = [[ComposeboxInputStateManager alloc]
+       initWithWebStateList:&web_state_list_
+                prefService:&pref_service_
+      aimEligibilityService:mock_aim_service_.get()
+            identityManager:identity_test_env_.identity_manager()
+         templateURLService:nullptr
+              sessionHandle:session_handle_.get()
+                 entrypoint:ComposeboxEntrypoint::kCobrowse
+                isIncognito:NO];
+
+  omnibox::SearchboxConfig config;
+  config.mutable_rule_set();
+  omnibox::ToolConfig* canvas_config = config.add_tool_configs();
+  canvas_config->set_tool(omnibox::ToolMode::TOOL_MODE_CANVAS);
+  canvas_config->mutable_rule()->set_allow_all_input_types(true);
+  EXPECT_CALL(*mock_aim_service_, GetSearchboxConfig())
+      .WillRepeatedly(testing::Return(&config));
+  ASSERT_TRUE(aim_eligibility_callback_);
+  aim_eligibility_callback_.Run();
+
+  [manager_ toggleToolMode:omnibox::ToolMode::TOOL_MODE_CANVAS
+          activationSource:AiModeActivationSource::kToolMenu];
+  ASSERT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_CANVAS);
+
+  [manager_ toggleToolMode:omnibox::ToolMode::TOOL_MODE_CANVAS
+          activationSource:AiModeActivationSource::kToolMenu];
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_AIM);
+}
+
+// Tests that `setActiveToolMode:` selects an unmapped server tool mode, enters
+// AI Mode, and resets when the tool is removed on config reload.
+TEST_F(ComposeboxInputStateManagerTest,
+       SetActiveToolModeAndReconcileServerTool) {
+  omnibox::SearchboxConfig config;
+  config.mutable_rule_set();
+  omnibox::ToolConfig* deep_browse_config = config.add_tool_configs();
+  deep_browse_config->set_tool(omnibox::ToolMode::TOOL_MODE_DEEP_BROWSE);
+  deep_browse_config->set_menu_label("Browse deeply");
+  omnibox::ToolRule* rule = deep_browse_config->mutable_rule();
+  rule->set_tool(omnibox::ToolMode::TOOL_MODE_DEEP_BROWSE);
+  rule->set_allow_all_input_types(true);
+  rule->set_allow_all_models(true);
+  EXPECT_CALL(*mock_aim_service_, GetSearchboxConfig())
+      .WillRepeatedly(testing::Return(&config));
+  ASSERT_TRUE(aim_eligibility_callback_);
+  aim_eligibility_callback_.Run();
+
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_DEEP_BROWSE];
+
+  ASSERT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_DEEP_BROWSE);
+  ComposeboxUIInputState* state = [manager_ computeUIInputStateWithFavicon:nil
+                                                       attachedWebStateIDs:{}];
+  ASSERT_EQ(state.activeTool, ComposeboxMode::kAIM);
+  ASSERT_TRUE(manager_.inputState.has_value());
+  ASSERT_EQ(manager_.inputState->active_tool,
+            omnibox::ToolMode::TOOL_MODE_DEEP_BROWSE);
+
+  omnibox::SearchboxConfig empty_config;
+  empty_config.mutable_rule_set();
+  EXPECT_CALL(*mock_aim_service_, GetSearchboxConfig())
+      .WillRepeatedly(testing::Return(&empty_config));
+  aim_eligibility_callback_.Run();
+
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_UNSPECIFIED);
+}
+
+// Tests that `setActiveToolMode:` with `TOOL_MODE_AIM` clears the active server
+// tool while staying in AI Mode (`TOOL_MODE_AIM` on the manager and
+// `TOOL_MODE_UNSPECIFIED` in `InputStateModel`).
+TEST_F(ComposeboxInputStateManagerTest,
+       SetActiveToolModeAIMClearsServerToolWhileStayingInAIMode) {
+  omnibox::SearchboxConfig config;
+  config.mutable_rule_set();
+  omnibox::ToolConfig* canvas_config = config.add_tool_configs();
+  canvas_config->set_tool(omnibox::ToolMode::TOOL_MODE_CANVAS);
+  canvas_config->set_menu_label("Canvas");
+  omnibox::ToolRule* rule = canvas_config->mutable_rule();
+  rule->set_tool(omnibox::ToolMode::TOOL_MODE_CANVAS);
+  rule->set_allow_all_input_types(true);
+  rule->set_allow_all_models(true);
+  EXPECT_CALL(*mock_aim_service_, GetSearchboxConfig())
+      .WillRepeatedly(testing::Return(&config));
+  ASSERT_TRUE(aim_eligibility_callback_);
+  aim_eligibility_callback_.Run();
+
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_CANVAS];
+  ASSERT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_CANVAS);
+
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_AIM];
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_AIM);
+  ASSERT_TRUE(manager_.inputState.has_value());
+  EXPECT_EQ(manager_.inputState->active_tool,
+            omnibox::ToolMode::TOOL_MODE_UNSPECIFIED);
+}
+
+// Tests that `setActiveToolMode:` invalidates attached items whose input types
+// are disallowed by the selected tool's server `ToolRule`.
+TEST_F(ComposeboxInputStateManagerTest,
+       SetActiveToolModeInvalidatesAttachmentsDisallowedByToolRule) {
+  omnibox::SearchboxConfig config;
+  config.mutable_rule_set()->set_max_total_inputs(5);
+  omnibox::ToolConfig* deep_browse_config = config.add_tool_configs();
+  deep_browse_config->set_tool(omnibox::ToolMode::TOOL_MODE_DEEP_BROWSE);
+  deep_browse_config->set_menu_label("Browse deeply");
+  omnibox::ToolRule* tool_rule = deep_browse_config->mutable_rule();
+  tool_rule->set_tool(omnibox::ToolMode::TOOL_MODE_DEEP_BROWSE);
+  tool_rule->set_allow_all_input_types(false);
+  tool_rule->add_allowed_input_types(omnibox::INPUT_TYPE_LENS_IMAGE);
+  tool_rule->set_allow_all_models(true);
+  EXPECT_CALL(*mock_aim_service_, GetSearchboxConfig())
+      .WillRepeatedly(testing::Return(&config));
+  ASSERT_TRUE(aim_eligibility_callback_);
+  aim_eligibility_callback_.Run();
+
+  ComposeboxInputItem* image_item = [[ComposeboxInputItem alloc]
+      initWithComposeboxInputItemType:ComposeboxInputItemType::
+                                          kComposeboxInputItemTypeImage
+                               source:ComposeboxInputItemSource::
+                                          kGalleryPicker];
+  ComposeboxInputItem* pdf_item = [[ComposeboxInputItem alloc]
+      initWithComposeboxInputItemType:ComposeboxInputItemType::
+                                          kComposeboxInputItemTypePDF
+                               source:ComposeboxInputItemSource::kFilePicker];
+  ComposeboxInputItemCollection* collection =
+      [[ComposeboxInputItemCollection alloc] init];
+  [collection addItem:image_item];
+  [collection addItem:pdf_item];
+  manager_.items = collection;
+
+  FakeComposeboxInputStateManagerDelegate* delegate =
+      [[FakeComposeboxInputStateManagerDelegate alloc] init];
+  manager_.delegate = delegate;
+
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_DEEP_BROWSE];
+
+  EXPECT_TRUE(delegate.didChangeModeCalled);
+  ASSERT_EQ(delegate.lastInvalidatedItems.count, 1u);
+  EXPECT_EQ(delegate.lastInvalidatedItems[0], pdf_item);
+}
+
+// Tests that `modelItems` disables models and hides the active model
+// checkmark when the active tool's `ToolConfig` specifies
+// `disable_active_model_selection`, then restores them on tool exit.
+TEST_F(ComposeboxInputStateManagerTest,
+       DisableActiveModelSelectionDisablesAndPreservesModel) {
+  omnibox::SearchboxConfig config;
+  config.mutable_rule_set();
+  omnibox::ModelConfig* regular_config = config.add_model_configs();
+  regular_config->set_model(omnibox::ModelMode::MODEL_MODE_GEMINI_REGULAR);
+  regular_config->set_menu_label("Regular");
+  regular_config->mutable_rule()->set_allow_all_input_types(true);
+  regular_config->mutable_rule()->set_allow_all_tools(true);
+
+  omnibox::ModelConfig* pro_config = config.add_model_configs();
+  pro_config->set_model(omnibox::ModelMode::MODEL_MODE_GEMINI_PRO);
+  pro_config->set_menu_label("Thinking");
+  pro_config->mutable_rule()->set_allow_all_input_types(true);
+  pro_config->mutable_rule()->set_allow_all_tools(true);
+
+  omnibox::ToolConfig* deep_browse_config = config.add_tool_configs();
+  deep_browse_config->set_tool(omnibox::ToolMode::TOOL_MODE_DEEP_BROWSE);
+  deep_browse_config->set_menu_label("Browse deeply");
+  deep_browse_config->set_disable_active_model_selection(true);
+  omnibox::ToolRule* tool_rule = deep_browse_config->mutable_rule();
+  tool_rule->set_tool(omnibox::ToolMode::TOOL_MODE_DEEP_BROWSE);
+  tool_rule->set_allow_all_input_types(true);
+  tool_rule->set_allow_all_models(true);
+
+  EXPECT_CALL(*mock_aim_service_, GetSearchboxConfig())
+      .WillRepeatedly(testing::Return(&config));
+  ASSERT_TRUE(aim_eligibility_callback_);
+  aim_eligibility_callback_.Run();
+
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_AIM];
+  [manager_ setActiveModel:omnibox::ModelMode::MODEL_MODE_GEMINI_PRO
+        explicitUserAction:YES];
+  ASSERT_EQ(manager_.activeModel, omnibox::ModelMode::MODEL_MODE_GEMINI_PRO);
+
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_DEEP_BROWSE];
+
+  ComposeboxUIInputState* disabledState =
+      [manager_ computeUIInputStateWithFavicon:nil attachedWebStateIDs:{}];
+  ASSERT_EQ(disabledState.modelItems.count, 2u);
+  EXPECT_FALSE(disabledState.modelItems[0].selected);
+  EXPECT_TRUE(disabledState.modelItems[0].disabled);
+  EXPECT_FALSE(disabledState.modelItems[1].selected);
+  EXPECT_TRUE(disabledState.modelItems[1].disabled);
+
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_AIM];
+  ComposeboxUIInputState* restoredState =
+      [manager_ computeUIInputStateWithFavicon:nil attachedWebStateIDs:{}];
+  ASSERT_EQ(restoredState.modelItems.count, 2u);
+  EXPECT_FALSE(restoredState.modelItems[0].selected);
+  EXPECT_FALSE(restoredState.modelItems[0].disabled);
+  EXPECT_TRUE(restoredState.modelItems[1].selected);
+  EXPECT_FALSE(restoredState.modelItems[1].disabled);
+}
+
+// Tests that the UI input state reports the default tool as active only in
+// regular search outside the Cobrowse entrypoint.
+TEST_F(ComposeboxInputStateManagerTest,
+       DefaultToolActiveOnlyInRegularSearchOutsideCobrowse) {
+  EXPECT_CALL(*mock_aim_service_, IsFuseboxEligible())
+      .WillRepeatedly(testing::Return(true));
+  omnibox::SearchboxConfig config;
+  config.mutable_rule_set();
+  EXPECT_CALL(*mock_aim_service_, GetSearchboxConfig())
+      .WillRepeatedly(testing::Return(&config));
+  ASSERT_TRUE(aim_eligibility_callback_);
+  aim_eligibility_callback_.Run();
+  ASSERT_TRUE([manager_ computeUIInputStateWithFavicon:nil
+                                   attachedWebStateIDs:{}]
+                  .defaultToolActive);
+
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_AIM];
+
+  EXPECT_FALSE([manager_ computeUIInputStateWithFavicon:nil
+                                    attachedWebStateIDs:{}]
+                   .defaultToolActive);
+}
+
+// Tests that the UI input state reports plain AI Mode as the default tool for
+// the Cobrowse entrypoint, and that selecting a server tool without a
+// `ComposeboxMode` makes it inactive.
+TEST_F(ComposeboxInputStateManagerTest,
+       DefaultToolActiveInCobrowseUntilServerToolSelected) {
+  [manager_ disconnect];
+  manager_ = [[ComposeboxInputStateManager alloc]
+       initWithWebStateList:&web_state_list_
+                prefService:&pref_service_
+      aimEligibilityService:mock_aim_service_.get()
+            identityManager:identity_test_env_.identity_manager()
+         templateURLService:nullptr
+              sessionHandle:session_handle_.get()
+                 entrypoint:ComposeboxEntrypoint::kCobrowse
+                isIncognito:NO];
+  EXPECT_CALL(*mock_aim_service_, IsFuseboxEligible())
+      .WillRepeatedly(testing::Return(true));
+  omnibox::SearchboxConfig config;
+  config.mutable_rule_set();
+  omnibox::ToolConfig* deep_browse_config = config.add_tool_configs();
+  deep_browse_config->set_tool(omnibox::ToolMode::TOOL_MODE_DEEP_BROWSE);
+  omnibox::ToolRule* rule = deep_browse_config->mutable_rule();
+  rule->set_tool(omnibox::ToolMode::TOOL_MODE_DEEP_BROWSE);
+  rule->set_allow_all_input_types(true);
+  rule->set_allow_all_models(true);
+  EXPECT_CALL(*mock_aim_service_, GetSearchboxConfig())
+      .WillRepeatedly(testing::Return(&config));
+  ASSERT_TRUE(aim_eligibility_callback_);
+  aim_eligibility_callback_.Run();
+  ASSERT_TRUE([manager_ computeUIInputStateWithFavicon:nil
+                                   attachedWebStateIDs:{}]
+                  .defaultToolActive);
+
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_DEEP_BROWSE];
+
+  ComposeboxUIInputState* state = [manager_ computeUIInputStateWithFavicon:nil
+                                                       attachedWebStateIDs:{}];
+  ASSERT_EQ(state.activeTool, ComposeboxMode::kAIM);
+  EXPECT_FALSE(state.defaultToolActive);
+}
+
+#pragma mark - Dynamic AIM fulfillment
+
+// Fixture with dynamic AIM fulfillment enabled and a server config whose
+// default model allows images and files, plus `Create Images` (`imgn=1`).
+class ComposeboxInputStateManagerDynamicAimFulfillmentTest
+    : public ComposeboxInputStateManagerTest {
+ protected:
+  void SetUp() override {
+    scoped_feature_list_.InitWithFeatures({omnibox::kDynamicAimFulfillment},
+                                          {});
+    ComposeboxInputStateManagerTest::SetUp();
+    EXPECT_CALL(*mock_aim_service_, IsFuseboxEligible())
+        .WillRepeatedly(testing::Return(true));
+    ON_CALL(*session_handle_, GetUploadedContextFileInfos())
+        .WillByDefault(
+            testing::Return(std::vector<contextual_search::FileInfo>()));
+
+    omnibox::ModelConfig* model_config = config_.add_model_configs();
+    model_config->set_model(omnibox::ModelMode::MODEL_MODE_GEMINI_REGULAR);
+    model_config->mutable_rule()->set_allow_all_input_types(true);
+    model_config->mutable_rule()->set_allow_all_tools(true);
+    config_.mutable_rule_set()->add_allowed_models(
+        omnibox::ModelMode::MODEL_MODE_GEMINI_REGULAR);
+
+    omnibox::ToolConfig* image_gen_config = config_.add_tool_configs();
+    image_gen_config->set_tool(omnibox::ToolMode::TOOL_MODE_IMAGE_GEN);
+    image_gen_config->mutable_rule()->set_allow_all_input_types(true);
+    omnibox::UrlParam* imgn = image_gen_config->add_aim_url_params();
+    imgn->set_param_key("imgn");
+    imgn->set_param_value("1");
+    config_.mutable_rule_set()->add_allowed_tools(
+        omnibox::ToolMode::TOOL_MODE_IMAGE_GEN);
+  }
+
+  // Sends `config_` to the manager as the server config.
+  void LoadServerConfig() {
+    EXPECT_CALL(*mock_aim_service_, GetSearchboxConfig())
+        .WillRepeatedly(testing::Return(&config_));
+    aim_eligibility_callback_.Run();
+  }
+
+  // Attaches `image_count` images and `pdf_count` PDFs, as both the UI items
+  // and the uploaded session files, and notifies the manager.
+  void Attach(size_t image_count, size_t pdf_count) {
+    ComposeboxInputItemCollection* collection =
+        [[ComposeboxInputItemCollection alloc] init];
+    std::vector<contextual_search::FileInfo> file_infos;
+    for (size_t i = 0; i < image_count + pdf_count; ++i) {
+      BOOL is_image = i < image_count;
+      [collection
+          addItem:
+              [[ComposeboxInputItem alloc]
+                  initWithComposeboxInputItemType:
+                      is_image
+                          ? ComposeboxInputItemType::
+                                kComposeboxInputItemTypeImage
+                          : ComposeboxInputItemType::kComposeboxInputItemTypePDF
+                                           source:ComposeboxInputItemSource::
+                                                      kGalleryPicker]];
+      contextual_search::FileInfo file_info;
+      file_info.mime_type =
+          is_image ? lens::MimeType::kImage : lens::MimeType::kPdf;
+      file_infos.push_back(std::move(file_info));
+    }
+    items_ = collection;
+    manager_.items = items_;
+    ON_CALL(*session_handle_, GetUploadedContextFileInfos())
+        .WillByDefault(testing::Return(file_infos));
+    [manager_ onItemsUpdated];
+    [manager_ onContextChanged];
+  }
+
+  // Returns the UI state computed by the manager.
+  ComposeboxUIInputState* UIState() {
+    return [manager_ computeUIInputStateWithFavicon:nil attachedWebStateIDs:{}];
+  }
+
+  omnibox::SearchboxConfig config_;
+  ComposeboxInputItemCollection* items_;
+};
+
+// Tests that one image in regular search stays in regular search without
+// switching to AI Mode or showing a model.
+TEST_F(ComposeboxInputStateManagerDynamicAimFulfillmentTest,
+       OneImageStaysInRegularSearch) {
+  LoadServerConfig();
+
+  Attach(/*image_count=*/1, /*pdf_count=*/0);
+
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_UNSPECIFIED);
+  EXPECT_FALSE([manager_ willFulfillInAIM]);
+  EXPECT_EQ(UIState().activeTool, ComposeboxMode::kRegularSearch);
+  EXPECT_EQ(manager_.activeModel, omnibox::ModelMode::MODEL_MODE_UNSPECIFIED);
+}
+
+// Tests that attaching a PDF switches to AI Mode with the default model, and
+// AI Mode stays active after the PDF is removed via the carousel.
+TEST_F(ComposeboxInputStateManagerDynamicAimFulfillmentTest,
+       PDFSwitchesToAIModeAndStaysSticky) {
+  LoadServerConfig();
+
+  Attach(/*image_count=*/1, /*pdf_count=*/1);
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_AIM);
+  EXPECT_TRUE([manager_ willFulfillInAIM]);
+  EXPECT_EQ(manager_.activeModel,
+            omnibox::ModelMode::MODEL_MODE_GEMINI_REGULAR);
+
+  Attach(/*image_count=*/1, /*pdf_count=*/0);
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_AIM);
+  EXPECT_TRUE([manager_ willFulfillInAIM]);
+}
+
+// Tests that entering AI Mode from regular search activates AI Mode with the
+// default model, and toggling it off clears sticky AI Mode.
+TEST_F(ComposeboxInputStateManagerDynamicAimFulfillmentTest,
+       EnteringAndLeavingAIModeWithoutAttachments) {
+  LoadServerConfig();
+
+  [manager_ toggleToolMode:omnibox::ToolMode::TOOL_MODE_AIM
+          activationSource:AiModeActivationSource::kToolMenu];
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_AIM);
+  EXPECT_TRUE([manager_ willFulfillInAIM]);
+  EXPECT_EQ(manager_.activeModel,
+            omnibox::ModelMode::MODEL_MODE_GEMINI_REGULAR);
+
+  [manager_ toggleToolMode:omnibox::ToolMode::TOOL_MODE_AIM
+          activationSource:AiModeActivationSource::kToolMenu];
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_UNSPECIFIED);
+  EXPECT_FALSE([manager_ willFulfillInAIM]);
+  EXPECT_EQ(manager_.activeModel, omnibox::ModelMode::MODEL_MODE_UNSPECIFIED);
+
+  Attach(/*image_count=*/1, /*pdf_count=*/0);
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_UNSPECIFIED);
+  EXPECT_FALSE([manager_ willFulfillInAIM]);
+}
+
+// Tests that toggling AI Mode off removes attachments, clears sticky AI Mode,
+// and lets a subsequent single image stay in regular search.
+TEST_F(ComposeboxInputStateManagerDynamicAimFulfillmentTest,
+       LeavingAIModeClearsAttachmentsAndStickyState) {
+  FakeComposeboxInputStateManagerDelegate* delegate =
+      [[FakeComposeboxInputStateManagerDelegate alloc] init];
+  delegate.onDidChangeMode =
+      ^(ComposeboxMode mode, NSArray<ComposeboxInputItem*>* invalidated) {
+        if (invalidated.count > 0) {
+          Attach(/*image_count=*/0, /*pdf_count=*/0);
+        }
+      };
+  manager_.delegate = delegate;
+  LoadServerConfig();
+  Attach(/*image_count=*/1, /*pdf_count=*/1);
+  ASSERT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_AIM);
+
+  [manager_ toggleToolMode:omnibox::ToolMode::TOOL_MODE_AIM
+          activationSource:AiModeActivationSource::kToolMenu];
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_UNSPECIFIED);
+  EXPECT_EQ(delegate.lastInvalidatedItems.count, 2u);
+  EXPECT_FALSE([manager_ willFulfillInAIM]);
+
+  // A subsequent single image stays in regular search (sticky AIM was cleared).
+  Attach(/*image_count=*/1, /*pdf_count=*/0);
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_UNSPECIFIED);
+  EXPECT_FALSE([manager_ willFulfillInAIM]);
+}
+
+// Tests that Create Images follows the SRP input mode (`single_image`): with
+// no attachments or one image it fulfills on the Search results page with no
+// model, and with two images it switches to AI Mode fulfillment.
+TEST_F(ComposeboxInputStateManagerDynamicAimFulfillmentTest,
+       CreateImagesRoutesByAttachments) {
+  LoadServerConfig();
+
+  [manager_ setActiveToolMode:omnibox::ToolMode::TOOL_MODE_IMAGE_GEN];
+  EXPECT_FALSE([manager_ willFulfillInAIM]);
+  EXPECT_EQ(manager_.activeModel, omnibox::ModelMode::MODEL_MODE_UNSPECIFIED);
+
+  Attach(/*image_count=*/1, /*pdf_count=*/0);
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_IMAGE_GEN);
+  EXPECT_FALSE([manager_ willFulfillInAIM]);
+  EXPECT_EQ(manager_.activeModel, omnibox::ModelMode::MODEL_MODE_UNSPECIFIED);
+
+  Attach(/*image_count=*/2, /*pdf_count=*/0);
+  EXPECT_EQ(manager_.activeToolMode, omnibox::ToolMode::TOOL_MODE_IMAGE_GEN);
+  EXPECT_TRUE([manager_ willFulfillInAIM]);
+  EXPECT_EQ(manager_.activeModel,
+            omnibox::ModelMode::MODEL_MODE_GEMINI_REGULAR);
+}
+
+// Tests that the in-sheet Cobrowse composebox keeps using AI Mode.
+TEST_F(ComposeboxInputStateManagerDynamicAimFulfillmentTest,
+       CobrowseAlwaysUsesAIMode) {
+  ComposeboxInputStateManager* cobrowse_manager =
+      [[ComposeboxInputStateManager alloc]
+           initWithWebStateList:&web_state_list_
+                    prefService:&pref_service_
+          aimEligibilityService:mock_aim_service_.get()
+                identityManager:identity_test_env_.identity_manager()
+             templateURLService:nullptr
+                  sessionHandle:session_handle_.get()
+                     entrypoint:ComposeboxEntrypoint::kCobrowse
+                    isIncognito:NO];
+  LoadServerConfig();
+
+  EXPECT_TRUE([cobrowse_manager willFulfillInAIM]);
+  [cobrowse_manager disconnect];
 }

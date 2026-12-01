@@ -76,9 +76,7 @@ using ::one_time_tokens::OneTimeTokenRetrievalError;
 using ::one_time_tokens::OneTimeTokenType;
 using ::testing::ElementsAre;
 using ::testing::IsEmpty;
-using ::testing::NiceMock;
 using ::testing::Property;
-using ::testing::Return;
 using ::testing::Test;
 
 constexpr char kTestUrl[] = "https://example.test";
@@ -93,9 +91,8 @@ auto HasValue(std::string_view code) {
 
 class FakeOtpPhishGuardDelegate : public OtpPhishGuardDelegate {
  public:
-  void StartOtpPhishGuardCheck(
-      LocalFrameToken,
-      base::OnceCallback<void(bool is_phishing)> callback) override {
+  void StartOtpPhishGuardCheck(LocalFrameToken,
+                               VerdictCallback callback) override {
     if (hold_callbacks_) {
       held_callbacks_.push_back(std::move(callback));
       if (on_check_) {
@@ -103,7 +100,7 @@ class FakeOtpPhishGuardDelegate : public OtpPhishGuardDelegate {
       }
       return;
     }
-    std::move(callback).Run(/*is_phishing=*/false);
+    std::move(callback).Run(OneTimeTokensPhishGuardVerdict::kNotPhishing);
     ++completed_checks_;
     if (on_check_) {
       std::move(on_check_).Run();
@@ -131,15 +128,13 @@ class FakeOtpPhishGuardDelegate : public OtpPhishGuardDelegate {
     ASSERT_EQ(held_callbacks_.size(), expected_count);
   }
 
-  std::vector<base::OnceCallback<void(bool)>>& held_callbacks() {
-    return held_callbacks_;
-  }
+  std::vector<VerdictCallback>& held_callbacks() { return held_callbacks_; }
 
  private:
   bool hold_callbacks_ = false;
   size_t completed_checks_ = 0;
   size_t last_observed_checks_ = 0;
-  std::vector<base::OnceCallback<void(bool)>> held_callbacks_;
+  std::vector<VerdictCallback> held_callbacks_;
   base::OnceClosure on_check_;
 };
 
@@ -192,24 +187,9 @@ class TestFrameObserver : public OtpCoordinator::Observer {
   base::OnceClosure on_otp_available_;
 };
 
-class MockAutofillDriver : public TestAutofillDriver {
- public:
-  using TestAutofillDriver::TestAutofillDriver;
-  MOCK_METHOD(bool, DocumentUsedWebOtp, (), (const, override));
-};
-
-class CoordinatorTestAutofillClient : public TestAutofillClient {
- public:
-  AutofillManager* GetAutofillManagerForPrimaryMainFrame() override {
-    TestAutofillDriver* driver = GetAutofillDriverFactory().driver();
-    return driver ? &driver->GetAutofillManager() : nullptr;
-  }
-};
-
 class OtpCoordinatorTest
     : public Test,
-      public WithTestAutofillClientDriverManager<CoordinatorTestAutofillClient,
-                                                 NiceMock<MockAutofillDriver>> {
+      public WithTestAutofillClientDriverManager<TestAutofillClient> {
  protected:
   void SetUp() override {
     InitAutofillClient();
@@ -230,7 +210,7 @@ class OtpCoordinatorTest
     gmail_service_ = gmail_service.get();
     autofill_client().set_gmail_otp_service(std::move(gmail_service));
 
-    CreateAutofillDriver();
+    CreateAndActivateAutofillDriver();
     coordinator_ = std::make_unique<OtpCoordinator>(&autofill_client());
     frame_observer_ = std::make_unique<TestFrameObserver>(&autofill_manager(),
                                                           coordinator_.get());
@@ -468,12 +448,12 @@ TEST_F(OtpCoordinatorTest,
 
   SendGmailOtp("222222", t0 + base::Seconds(20));
   std::move(phish_guard_delegate_->held_callbacks()[0])
-      .Run(/*is_phishing=*/false);
+      .Run(OneTimeTokensPhishGuardVerdict::kNotPhishing);
   frame_observer_->WaitForNotifications(1u);
   phish_guard_delegate_->WaitForHeldCallbacks(2u);
 
   std::move(phish_guard_delegate_->held_callbacks()[1])
-      .Run(/*is_phishing=*/false);
+      .Run(OneTimeTokensPhishGuardVerdict::kNotPhishing);
   EXPECT_EQ(frame_observer_->otp_available_notifications(), 2u);
   EXPECT_THAT(
       coordinator_->RenewSubscriptionsAndRetrieveAvailableTokens(targets[0]),
@@ -497,7 +477,7 @@ TEST_F(OtpCoordinatorTest, PhishingVerdictBlocksSiteFrameAndClearsOriginCache) {
   SendGmailOtp("333333", t0 + base::Seconds(30));
   phish_guard_delegate_->WaitForHeldCallbacks(1u);
   std::move(phish_guard_delegate_->held_callbacks()[0])
-      .Run(/*is_phishing=*/true);
+      .Run(OneTimeTokensPhishGuardVerdict::kPhishing);
   EXPECT_THAT(
       coordinator_->RenewSubscriptionsAndRetrieveAvailableTokens(targets[0]),
       IsEmpty());
@@ -521,7 +501,7 @@ TEST_F(OtpCoordinatorTest, PhishingVerdictBlocksSiteFrameAndClearsOriginCache) {
                   post_phishing_target),
               IsEmpty());
   std::move(phish_guard_delegate_->held_callbacks()[1])
-      .Run(/*is_phishing=*/false);
+      .Run(OneTimeTokensPhishGuardVerdict::kNotPhishing);
   EXPECT_THAT(coordinator_->RenewSubscriptionsAndRetrieveAvailableTokens(
                   other_site_target),
               HasValue("444444"));
@@ -547,7 +527,7 @@ TEST_F(OtpCoordinatorTest,
   SendGmailOtp("222222", base::Time::Now());
   phish_guard_delegate_->WaitForHeldCallbacks(2u);
   std::move(phish_guard_delegate_->held_callbacks()[1])
-      .Run(/*is_phishing=*/false);
+      .Run(OneTimeTokensPhishGuardVerdict::kNotPhishing);
   EXPECT_THAT(frame_observer_->triggered_fields(), ElementsAre(target.field));
   EXPECT_THAT(
       coordinator_->RenewSubscriptionsAndRetrieveAvailableTokens(target),
@@ -695,10 +675,10 @@ TEST_F(OtpCoordinatorTest,
   coordinator_->StopListeningForForm(site2_targets[0].form,
                                      /*except=*/{site2_targets[1].field});
   std::move(phish_guard_delegate_->held_callbacks()[0])
-      .Run(/*is_phishing=*/false);
+      .Run(OneTimeTokensPhishGuardVerdict::kNotPhishing);
   phish_guard_delegate_->WaitForHeldCallbacks(2u);
   std::move(phish_guard_delegate_->held_callbacks()[1])
-      .Run(/*is_phishing=*/false);
+      .Run(OneTimeTokensPhishGuardVerdict::kNotPhishing);
   EXPECT_THAT(coordinator_->RenewSubscriptionsAndRetrieveAvailableTokens(
                   site2_targets[0]),
               IsEmpty());
@@ -1057,7 +1037,7 @@ TEST_F(OtpCoordinatorTest,
   histogram_tester_.ExpectTotalCount(kProactiveTriggerOutcomeHistogram, 0);
 
   // WebOTP becomes active before the tab becomes visible again.
-  ON_CALL(autofill_driver(), DocumentUsedWebOtp).WillByDefault(Return(true));
+  autofill_manager().OnDocumentUsedWebOtp();
   coordinator_->OnTabVisibilityChanged(true);
   EXPECT_THAT(frame_observer_->triggered_fields(), IsEmpty());
   histogram_tester_.ExpectUniqueSample(kProactiveTriggerOutcomeHistogram,
@@ -1378,7 +1358,9 @@ TEST_F(OtpCoordinatorTest, OnFrameBecameInactiveDropsDeliveries) {
       coordinator_->RenewSubscriptionsAndRetrieveAvailableTokens(target),
       HasValue("111111"));
 
-  autofill_driver().SetIsActive(false);
+  // Deactivating the sole driver leaves no active primary main frame.
+  autofill_client().GetAutofillDriverFactory().RequirePrimaryMainFrame(false);
+  DeactivateAutofillDriver(autofill_driver());
   coordinator_->OnFrameBecameInactive(autofill_driver().GetFrameToken());
   EXPECT_THAT(test_api_coordinator().deliveries(), IsEmpty());
   EXPECT_THAT(
@@ -1399,7 +1381,9 @@ TEST_F(OtpCoordinatorTest, OnFrameBecameInactiveDropsLoggedProactiveOutcomes) {
   ASSERT_FALSE(
       test_api_coordinator().logged_proactive_outcomes_by_field().empty());
 
-  autofill_driver().SetIsActive(false);
+  // Deactivating the sole driver leaves no active primary main frame.
+  autofill_client().GetAutofillDriverFactory().RequirePrimaryMainFrame(false);
+  DeactivateAutofillDriver(autofill_driver());
   coordinator_->OnFrameBecameInactive(autofill_driver().GetFrameToken());
   EXPECT_THAT(test_api_coordinator().logged_proactive_outcomes_by_field(),
               IsEmpty());

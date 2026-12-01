@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -16,6 +17,7 @@
 #include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/run_loop.h"
@@ -29,7 +31,9 @@
 #include "base/test/test_future.h"
 #include "base/test/values_test_util.h"
 #include "components/unexportable_keys/background_task_origin.h"
+#include "components/unexportable_keys/background_task_priority.h"
 #include "components/unexportable_keys/mock_unexportable_key_service.h"
+#include "components/unexportable_keys/service_error.h"
 #include "components/unexportable_keys/unexportable_key_id.h"
 #include "components/unexportable_keys/unexportable_key_service.h"
 #include "components/unexportable_keys/unexportable_key_service_impl.h"
@@ -37,6 +41,7 @@
 #include "crypto/scoped_fake_unexportable_key_provider.h"
 #include "crypto/sign.h"
 #include "net/base/features.h"
+#include "net/base/host_port_pair.h"
 #include "net/base/network_anonymization_key.h"
 #include "net/base/schemeful_site.h"
 #include "net/cookies/cookie_access_result.h"
@@ -46,6 +51,9 @@
 #include "net/device_bound_sessions/mock_session_service.h"
 #include "net/device_bound_sessions/proto/storage.pb.h"
 #include "net/device_bound_sessions/registration_request_param.h"
+#include "net/device_bound_sessions/registration_result.h"
+#include "net/device_bound_sessions/session_error.h"
+#include "net/device_bound_sessions/session_key.h"
 #include "net/device_bound_sessions/session_params.h"
 #include "net/device_bound_sessions/session_service.h"
 #include "net/device_bound_sessions/test_support.h"
@@ -98,7 +106,7 @@ using ::testing::Return;
 using ::testing::WithArg;
 using ::unexportable_keys::UnexportableSigningKeyId;
 
-constexpr char kBasicValidJson[] =
+constexpr char kSiteScopedValidJson[] =
     R"({
   "session_identifier": "session_id",
   "refresh_url": "/refresh",
@@ -112,6 +120,20 @@ constexpr char kBasicValidJson[] =
         "path": "/only_trusted_path"
       }
     ]
+  },
+  "credentials": [{
+    "type": "cookie",
+    "name": "auth_cookie",
+    "attributes": "Domain=a.test; Path=/; Secure; SameSite=None"
+  }]
+})";
+
+constexpr char kOriginScopedValidJson[] =
+    R"({
+  "session_identifier": "session_id",
+  "refresh_url": "/refresh",
+  "scope": {
+    "include_site": false
   },
   "credentials": [{
     "type": "cookie",
@@ -325,19 +347,26 @@ class RegistrationTest : public TestWithTaskEnvironment {
     return std::get<1>(future.Take());
   }
 
-  std::unique_ptr<Session> CreateTestSession(std::string session_identifier) {
+  // Creates a session with `refresh_url` as the refresh endpoint and the origin
+  // of `scope_url` as the scope origin. Both default to `GetBaseURL()`.
+  std::unique_ptr<Session> CreateTestSession(
+      std::string session_identifier,
+      std::optional<GURL> refresh_url = std::nullopt,
+      std::optional<GURL> scope_url = std::nullopt,
+      bool include_site = false) {
+    GURL scope = scope_url.value_or(GetBaseURL());
     return std::move(*Session::CreateIfValid(SessionParams{
         .session_id = std::move(session_identifier),
-        .fetcher_url = GetBaseURL(),
-        .refresh_url = GetBaseURL().spec(),
-        .scope = {.origin = url::Origin::Create(GetBaseURL()).Serialize()},
+        .fetcher_url = scope,
+        .refresh_url = refresh_url.value_or(GetBaseURL()).spec(),
+        .scope = {.include_site = include_site,
+                  .origin = url::Origin::Create(scope).Serialize()},
     }));
   }
 
   void VerifyRegistrationSigningQuotaExceeded(
       AttestationMode attestation_mode,
       SigningQuotaOperation expected_operation) {
-    crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
     server_.RegisterRequestHandler(
         base::BindRepeating([](const test_server::HttpRequest& request)
                                 -> std::unique_ptr<test_server::HttpResponse> {
@@ -383,6 +412,7 @@ class RegistrationTest : public TestWithTaskEnvironment {
   raw_ptr<TestNetworkDelegate> network_delegate_;
 
   const url::Origin kOrigin = url::Origin::Create(GURL("https://origin/"));
+  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider_;
   unexportable_keys::UnexportableKeyTaskManager task_manager_;
   unexportable_keys::UnexportableKeyServiceImpl unexportable_key_service_{
       task_manager_, kTaskOrigin, crypto::UnexportableKeyProvider::Config()};
@@ -453,7 +483,7 @@ std::unique_ptr<test_server::HttpResponse> ReturnForHostAndPath(
   if (it == request.headers.end()) {
     return nullptr;
   }
-  if (it->second.find(host) == std::string::npos) {
+  if (HostPortPair::FromString(it->second).host() != host) {
     return nullptr;
   }
   if (request.relative_url != path) {
@@ -489,7 +519,7 @@ class UnauthorizedThenSuccessResponseContainer {
     if (run_times++ < error_response_times) {
       return ReturnUnauthorized(request);
     }
-    return ReturnResponse(HTTP_OK, kBasicValidJson, request);
+    return ReturnResponse(HTTP_OK, kSiteScopedValidJson, request);
   }
 
  private:
@@ -507,7 +537,7 @@ class ForbiddenThenSuccessResponseContainer {
     if (run_times++ < error_response_times) {
       return ReturnForbidden(request);
     }
-    return ReturnResponse(HTTP_OK, kBasicValidJson, request);
+    return ReturnResponse(HTTP_OK, kSiteScopedValidJson, request);
   }
 
  private:
@@ -621,7 +651,6 @@ std::optional<base::DictValue> Base64UrlEncodedJsonToDict(
 
 TEST_F(RegistrationTest, BasicSuccess) {
   base::HistogramTester histogram_tester;
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(base::BindLambdaForTesting(
       [](const test_server::HttpRequest& request)
           -> std::unique_ptr<test_server::HttpResponse> {
@@ -631,7 +660,7 @@ TEST_F(RegistrationTest, BasicSuccess) {
           EXPECT_TRUE(VerifyEs256Jwt(resp_iter->second));
         }
         EXPECT_FALSE(GetJwtClaim(request, "aud").has_value());
-        return ReturnResponse(HTTP_OK, kBasicValidJson, request);
+        return ReturnResponse(HTTP_OK, kSiteScopedValidJson, request);
       }));
   ASSERT_TRUE(server_.Start());
 
@@ -671,7 +700,6 @@ TEST_F(RegistrationTest, BasicSuccess_AudienceClaimEnabled) {
   AddScopedFeatureList().InitAndEnableFeature(
       features::kDeviceBoundSessionsIncludeAudienceClaim);
   base::HistogramTester histogram_tester;
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(base::BindLambdaForTesting(
       [&](const test_server::HttpRequest& request)
           -> std::unique_ptr<test_server::HttpResponse> {
@@ -681,7 +709,7 @@ TEST_F(RegistrationTest, BasicSuccess_AudienceClaimEnabled) {
           EXPECT_TRUE(VerifyEs256Jwt(resp_iter->second));
         }
         EXPECT_EQ(GetJwtClaim(request, "aud"), GetBaseURL().spec());
-        return ReturnResponse(HTTP_OK, kBasicValidJson, request);
+        return ReturnResponse(HTTP_OK, kSiteScopedValidJson, request);
       }));
   ASSERT_TRUE(server_.Start());
 
@@ -718,7 +746,6 @@ TEST_F(RegistrationTest, BasicSuccess_AudienceClaimEnabled) {
 }
 
 TEST_F(RegistrationTest, SiteForCookiesUsedForStrictCookies) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating([](const test_server::HttpRequest& request)
                               -> std::unique_ptr<test_server::HttpResponse> {
@@ -727,7 +754,7 @@ TEST_F(RegistrationTest, SiteForCookiesUsedForStrictCookies) {
         response->AddCustomHeader(
             "Set-Cookie",
             "auth_cookie=test_value; SameSite=Strict; Secure; Path=/");
-        response->set_content(kBasicValidJson);
+        response->set_content(kSiteScopedValidJson);
         return response;
       }));
   ASSERT_TRUE(server_.Start());
@@ -763,7 +790,6 @@ TEST_F(RegistrationTest, SiteForCookiesUsedForStrictCookies) {
 }
 
 TEST_F(RegistrationTest, VerifyTaskPriority) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   unexportable_keys::MockUnexportableKeyService mock_service;
   mock_service.DelegateToService(unexportable_key_service());
 
@@ -920,12 +946,11 @@ TEST_F(RegistrationTest, AttestationSigningKeyGenerationFailure) {
 
 TEST_F(RegistrationTest, AttestationKeyGenerationSuccess) {
   base::HistogramTester histogram_tester;
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating([](const test_server::HttpRequest& request) {
         EXPECT_TRUE(VerifyEs256Jwt(CHECK_DEREF(
             base::FindOrNull(request.headers, kSessionResponseHeaderName))));
-        return ReturnResponse(HTTP_OK, kBasicValidJson, request);
+        return ReturnResponse(HTTP_OK, kSiteScopedValidJson, request);
       }));
   ASSERT_TRUE(server_.Start());
 
@@ -963,13 +988,12 @@ TEST_F(RegistrationTest, AttestationSuccessWithChallenge) {
   AddScopedFeatureList().InitAndEnableFeature(
       features::kDeviceBoundSessionsIncludeAudienceClaim);
   base::HistogramTester histogram_tester;
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   std::string outer_jwt;
   server_.RegisterRequestHandler(
       base::BindLambdaForTesting([&](const test_server::HttpRequest& request) {
         outer_jwt = CHECK_DEREF(
             base::FindOrNull(request.headers, kSessionResponseHeaderName));
-        return ReturnResponse(HTTP_OK, kBasicValidJson, request);
+        return ReturnResponse(HTTP_OK, kSiteScopedValidJson, request);
       }));
   ASSERT_TRUE(server_.Start());
 
@@ -1046,7 +1070,6 @@ TEST_F(RegistrationTest, AttestationSuccessWithChallenge) {
 }
 
 TEST_F(RegistrationTest, AttestationCertificationFailure) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   unexportable_keys::MockUnexportableKeyService mock_service;
   mock_service.DelegateToService(unexportable_key_service());
 
@@ -1077,7 +1100,6 @@ TEST_F(RegistrationTest, AttestationCertificationFailure) {
 }
 
 TEST_F(RegistrationTest, AttestationInnerSigningFailure) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   unexportable_keys::MockUnexportableKeyService mock_service;
   mock_service.DelegateToService(unexportable_key_service());
 
@@ -1108,7 +1130,6 @@ TEST_F(RegistrationTest, AttestationInnerSigningFailure) {
 }
 
 TEST_F(RegistrationTest, AttestationOuterSigningFailure) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   unexportable_keys::MockUnexportableKeyService mock_service;
   mock_service.DelegateToService(unexportable_key_service());
 
@@ -1149,7 +1170,6 @@ TEST_F(RegistrationTest, NoScopeJson) {
     "attributes": "Domain=example.com; Path=/; Secure; SameSite=None"
   }]
 })";
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnResponse, HTTP_OK, kTestingJson));
   ASSERT_TRUE(server_.Start());
@@ -1185,7 +1205,6 @@ TEST_F(RegistrationTest, NoSessionIdJson) {
     "attributes": "Domain=example.com; Path=/; Secure; SameSite=None"
   }]
 })";
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnResponse, HTTP_OK, kTestingJson));
   ASSERT_TRUE(server_.Start());
@@ -1222,7 +1241,6 @@ TEST_F(RegistrationTest, EmptySessionIdJson) {
     "attributes": "Domain=example.com; Path=/; Secure; SameSite=None"
   }]
 })";
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnResponse, HTTP_OK, kTestingJson));
   ASSERT_TRUE(server_.Start());
@@ -1263,7 +1281,6 @@ TEST_F(RegistrationTest, SpecificationNotDictJson) {
   }]
 })";
 
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnResponse, HTTP_OK, kTestingJson));
   ASSERT_TRUE(server_.Start());
@@ -1313,7 +1330,6 @@ TEST_F(RegistrationTest, MissingPathDefaults) {
   }]
 })";
 
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnResponse, HTTP_OK, kTestingJson));
   ASSERT_TRUE(server_.Start());
@@ -1370,7 +1386,6 @@ TEST_F(RegistrationTest, MissingDomainDefaults) {
   }]
 })";
 
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnResponse, HTTP_OK, kTestingJson));
   ASSERT_TRUE(server_.Start());
@@ -1426,7 +1441,6 @@ TEST_F(RegistrationTest, MissingRefreshUrlDefault) {
   }]
 })";
 
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnResponse, HTTP_OK, kTestingJson));
   ASSERT_TRUE(server_.Start());
@@ -1476,7 +1490,6 @@ TEST_F(RegistrationTest, OneSpecTypeInvalid) {
   }]
 })";
 
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnResponse, HTTP_OK, kTestingJson));
   ASSERT_TRUE(server_.Start());
@@ -1516,7 +1529,6 @@ TEST_F(RegistrationTest, InvalidTypeSpecList) {
   }]
 })";
 
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnResponse, HTTP_OK, kTestingJson));
   ASSERT_TRUE(server_.Start());
@@ -1558,7 +1570,6 @@ TEST_F(RegistrationTest, TypeIsNotCookie) {
   }]
 })";
 
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnResponse, HTTP_OK, kTestingJson));
   ASSERT_TRUE(server_.Start());
@@ -1603,7 +1614,6 @@ TEST_F(RegistrationTest, TwoTypesCookie_NotCookie) {
   ]
 })";
 
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnResponse, HTTP_OK, kTestingJson));
   ASSERT_TRUE(server_.Start());
@@ -1648,7 +1658,6 @@ TEST_F(RegistrationTest, TwoTypesNotCookie_Cookie) {
   ]
 })";
 
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnResponse, HTTP_OK, kTestingJson));
   ASSERT_TRUE(server_.Start());
@@ -1687,7 +1696,6 @@ TEST_F(RegistrationTest, CredEntryWithoutDict) {
   "test"]
 })";
 
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnResponse, HTTP_OK, kTestingJson));
   ASSERT_TRUE(server_.Start());
@@ -1724,7 +1732,6 @@ TEST_F(RegistrationTest, CredEntryWithoutAttributes) {
   }]
 })";
 
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnResponse, HTTP_OK, kTestingJson));
   ASSERT_TRUE(server_.Start());
@@ -1767,7 +1774,6 @@ TEST_F(RegistrationTest, CredEntryWithEmptyName) {
   }]
 })";
 
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnResponse, HTTP_OK, kTestingJson));
   ASSERT_TRUE(server_.Start());
@@ -1792,7 +1798,6 @@ TEST_F(RegistrationTest, CredEntryWithEmptyName) {
 }
 
 TEST_F(RegistrationTest, ReturnTextFile) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(base::BindRepeating(&ReturnTextResponse));
   ASSERT_TRUE(server_.Start());
 
@@ -1817,7 +1822,6 @@ TEST_F(RegistrationTest, ReturnTextFile) {
 
 TEST_F(RegistrationTest, ReturnInvalidJson) {
   std::string invalid_json = "*{}";
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnResponse, HTTP_OK, invalid_json));
   ASSERT_TRUE(server_.Start());
@@ -1843,7 +1847,6 @@ TEST_F(RegistrationTest, ReturnInvalidJson) {
 
 TEST_F(RegistrationTest, ReturnEmptyJson) {
   std::string empty_json = "{}";
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnResponse, HTTP_OK, empty_json));
   ASSERT_TRUE(server_.Start());
@@ -1869,7 +1872,6 @@ TEST_F(RegistrationTest, ReturnEmptyJson) {
 
 TEST_F(RegistrationTest, NetworkErrorServerShutdown) {
   base::HistogramTester histogram_tester;
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   ASSERT_TRUE(server_.Start());
   GURL url = server_.GetURL("/");
   ASSERT_TRUE(server_.ShutdownAndWaitUntilComplete());
@@ -1899,7 +1901,6 @@ TEST_F(RegistrationTest, NetworkErrorServerShutdown) {
 }
 
 TEST_F(RegistrationTest, NetworkErrorInvalidResponse) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(base::BindRepeating(&ReturnInvalidResponse));
   ASSERT_TRUE(server_.Start());
 
@@ -1924,7 +1925,6 @@ TEST_F(RegistrationTest, NetworkErrorInvalidResponse) {
 }
 
 TEST_F(RegistrationTest, ResponseErrorCaptured) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnResponse, HTTP_NOT_FOUND, "Not Found Body"));
   ASSERT_TRUE(server_.Start());
@@ -1956,7 +1956,6 @@ TEST_F(RegistrationTest, ResponseErrorCaptured) {
 }
 
 TEST_F(RegistrationTest, NetErrorCaptured) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   ASSERT_TRUE(server_.Start());
   GURL url = server_.GetURL("/");
   ASSERT_TRUE(server_.ShutdownAndWaitUntilComplete());
@@ -1988,9 +1987,9 @@ TEST_F(RegistrationTest, NetErrorCaptured) {
 }
 
 TEST_F(RegistrationTest, ServerError407) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-  server_.RegisterRequestHandler(base::BindRepeating(
-      &ReturnResponse, HTTP_PROXY_AUTHENTICATION_REQUIRED, kBasicValidJson));
+  server_.RegisterRequestHandler(
+      base::BindRepeating(&ReturnResponse, HTTP_PROXY_AUTHENTICATION_REQUIRED,
+                          kSiteScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   RecordingNetLogObserver net_log_observer;
@@ -2014,9 +2013,8 @@ TEST_F(RegistrationTest, ServerError407) {
 }
 
 TEST_F(RegistrationTest, ServerError400) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-  server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_BAD_REQUEST, kBasicValidJson));
+  server_.RegisterRequestHandler(base::BindRepeating(
+      &ReturnResponse, HTTP_BAD_REQUEST, kSiteScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   RecordingNetLogObserver net_log_observer;
@@ -2040,9 +2038,8 @@ TEST_F(RegistrationTest, ServerError400) {
 }
 
 TEST_F(RegistrationTest, ServerError500) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(base::BindRepeating(
-      &ReturnResponse, HTTP_INTERNAL_SERVER_ERROR, kBasicValidJson));
+      &ReturnResponse, HTTP_INTERNAL_SERVER_ERROR, kSiteScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   RecordingNetLogObserver net_log_observer;
@@ -2066,9 +2063,8 @@ TEST_F(RegistrationTest, ServerError500) {
 }
 
 TEST_F(RegistrationTest, ServerError429) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(base::BindRepeating(
-      &ReturnResponse, HTTP_TOO_MANY_REQUESTS, kBasicValidJson));
+      &ReturnResponse, HTTP_TOO_MANY_REQUESTS, kSiteScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   TestRegistrationCallback callback;
@@ -2095,7 +2091,6 @@ TEST_F(RegistrationTest, ServerError429) {
 TEST_F(RegistrationTest, ServerError429OnRefresh) {
   base::test::ScopedFeatureList scoped_feature_list(
       features::kDeviceBoundSessionsRetryTransientRefreshErrors);
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
 
   int request_count = 0;
   server_.RegisterRequestHandler(base::BindLambdaForTesting(
@@ -2129,8 +2124,6 @@ TEST_F(RegistrationTest, ServerError429OnRefresh) {
 }
 
 TEST_F(RegistrationTest, ServerErrorReturnOne403ThenSuccess) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   auto* container = new ForbiddenThenSuccessResponseContainer(1);
   server_.RegisterRequestHandler(base::BindRepeating(
       &ForbiddenThenSuccessResponseContainer::Return, base::Owned(container)));
@@ -2209,12 +2202,11 @@ std::unique_ptr<test_server::HttpResponse> CheckRedirect(
   }
 
   *redirect_followed_out = true;
-  return ReturnResponse(HTTP_OK, kBasicValidJson, request);
+  return ReturnResponse(HTTP_OK, kSiteScopedValidJson, request);
 }
 
 // Should be allowed: https://a.test -> https://a.test/redirect.
 TEST_F(RegistrationTest, FollowHttpsToHttpsRedirect) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   bool followed = false;
   server_.RegisterRequestHandler(base::BindRepeating(
       &ReturnForHostAndPath, "a.test", "/",
@@ -2246,7 +2238,6 @@ TEST_F(RegistrationTest, FollowHttpsToHttpsRedirect) {
 }
 
 TEST_F(RegistrationTest, Registration_RedirectToCrossOrigin_Fails) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   bool followed = false;
   server_.RegisterRequestHandler(base::BindLambdaForTesting(
       [&](const test_server::HttpRequest& request)
@@ -2310,9 +2301,8 @@ TEST_F(RegistrationTest, Registration_RedirectToCrossOrigin_Fails) {
 }
 
 TEST_F(RegistrationTest, FailOnSslErrorExpired) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_OK, kBasicValidJson));
+      base::BindRepeating(&ReturnResponse, HTTP_OK, kSiteScopedValidJson));
   server_.SetSSLConfig(net::EmbeddedTestServer::CERT_EXPIRED);
   ASSERT_TRUE(server_.Start());
 
@@ -2356,20 +2346,19 @@ std::unique_ptr<test_server::HttpResponse> ReturnResponseForRefreshRequest(
 
   response->set_code(HTTP_OK);
   response->set_content_type("application/json");
-  response->set_content(kBasicValidJson);
+  response->set_content(kSiteScopedValidJson);
   return response;
 }
 
 TEST_F(RegistrationTest, BasicSuccessForExistingKey) {
   base::HistogramTester histogram_tester;
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(base::BindLambdaForTesting(
       [](const test_server::HttpRequest& request)
           -> std::unique_ptr<test_server::HttpResponse> {
         EXPECT_TRUE(request.headers.find(kSessionResponseHeaderName) !=
                     request.headers.end());
         EXPECT_FALSE(GetJwtClaim(request, "aud").has_value());
-        return ReturnResponse(HTTP_OK, kBasicValidJson, request);
+        return ReturnResponse(HTTP_OK, kSiteScopedValidJson, request);
       }));
   ASSERT_TRUE(server_.Start());
 
@@ -2413,14 +2402,13 @@ TEST_F(RegistrationTest, BasicSuccessForExistingKey_AudienceClaimEnabled) {
   AddScopedFeatureList().InitAndEnableFeature(
       features::kDeviceBoundSessionsIncludeAudienceClaim);
   base::HistogramTester histogram_tester;
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(base::BindLambdaForTesting(
       [&](const test_server::HttpRequest& request)
           -> std::unique_ptr<test_server::HttpResponse> {
         EXPECT_TRUE(request.headers.find(kSessionResponseHeaderName) !=
                     request.headers.end());
         EXPECT_EQ(GetJwtClaim(request, "aud"), GetBaseURL().spec());
-        return ReturnResponse(HTTP_OK, kBasicValidJson, request);
+        return ReturnResponse(HTTP_OK, kSiteScopedValidJson, request);
       }));
   ASSERT_TRUE(server_.Start());
 
@@ -2461,7 +2449,6 @@ TEST_F(RegistrationTest, BasicSuccessForExistingKey_AudienceClaimEnabled) {
 }
 
 TEST_F(RegistrationTest, FetchRegistrationWithCachedChallenge) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnResponseForRefreshRequest));
   ASSERT_TRUE(server_.Start());
@@ -2509,11 +2496,10 @@ std::unique_ptr<test_server::HttpResponse> CaptureFetchMetadataHeaders(
       (*out_headers)[name] = it->second;
     }
   }
-  return ReturnResponse(HTTP_OK, kBasicValidJson, request);
+  return ReturnResponse(HTTP_OK, kSiteScopedValidJson, request);
 }
 
 TEST_F(RegistrationTest, RefreshSendsOriginAndFetchMetadata) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   test_server::HttpRequest::HeaderMap received_headers;
   server_.RegisterRequestHandler(base::BindRepeating(
       &CaptureFetchMetadataHeaders, base::Unretained(&received_headers)));
@@ -2548,7 +2534,6 @@ TEST_F(RegistrationTest, RefreshSendsOriginAndFetchMetadata) {
 }
 
 TEST_F(RegistrationTest, RefreshSendsSameSiteFetchMetadataForCrossOrigin) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   test_server::HttpRequest::HeaderMap received_headers;
   server_.RegisterRequestHandler(base::BindRepeating(
       &CaptureFetchMetadataHeaders, base::Unretained(&received_headers)));
@@ -2586,7 +2571,6 @@ TEST_F(RegistrationTest, RefreshSendsSameSiteFetchMetadataForCrossOrigin) {
 }
 
 TEST_F(RegistrationTest, RegistrationSendsOriginAndFetchMetadata) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   test_server::HttpRequest::HeaderMap received_headers;
   server_.RegisterRequestHandler(base::BindRepeating(
       &CaptureFetchMetadataHeaders, base::Unretained(&received_headers)));
@@ -2617,7 +2601,6 @@ TEST_F(RegistrationTest, RegistrationSendsOriginAndFetchMetadata) {
 }
 
 TEST_F(RegistrationTest, FetchRegistrationAndChallengeRequired) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(base::BindRepeating(&ReturnForbidden));
   ASSERT_TRUE(server_.Start());
 
@@ -2644,7 +2627,6 @@ TEST_F(RegistrationTest, FetchRegistrationAndChallengeRequired) {
 }
 
 TEST_F(RegistrationTest, FetchRefreshAndChallengeRequired_NoChallenge) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(base::BindRepeating(&ReturnForbidden));
   ASSERT_TRUE(server_.Start());
 
@@ -2678,7 +2660,6 @@ TEST_F(RegistrationTest, FetchRefreshAndChallengeRequired_NoChallenge) {
 
 TEST_F(RegistrationTest,
        FetchRefreshAndChallengeRequired_NoChallengeToNewChallenge) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   ASSERT_TRUE(server_.InitializeAndListen());
   std::unique_ptr<Session> session = CreateTestSession(kSessionIdentifier);
   EXPECT_CALL(
@@ -2700,7 +2681,7 @@ TEST_F(RegistrationTest,
         if (*challenge == "updated_challenge") {
           response->set_code(HTTP_OK);
           response->set_content_type("application/json");
-          response->set_content(kBasicValidJson);
+          response->set_content(kSiteScopedValidJson);
           return response;
         }
 
@@ -2731,7 +2712,6 @@ TEST_F(RegistrationTest,
 
 TEST_F(RegistrationTest,
        FetchRefreshAndChallengeRequired_ExistingChallengeToNewChallenge) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   ASSERT_TRUE(server_.InitializeAndListen());
   std::unique_ptr<Session> session = CreateTestSession(kSessionIdentifier);
   EXPECT_CALL(
@@ -2753,7 +2733,7 @@ TEST_F(RegistrationTest,
         if (*challenge == "updated_challenge") {
           response->set_code(HTTP_OK);
           response->set_content_type("application/json");
-          response->set_content(kBasicValidJson);
+          response->set_content(kSiteScopedValidJson);
           return response;
         }
 
@@ -2784,13 +2764,149 @@ TEST_F(RegistrationTest,
   callback.outcome().SessionForTesting();
 }
 
+class PendingKeyRefreshTest : public RegistrationTest {
+ protected:
+  std::unique_ptr<RegistrationFetcher> StartRefreshWithPendingKey(
+      const Session& session,
+      RegistrationFetcher::RegistrationCompleteCallback callback) {
+    auto request_param = RegistrationRequestParam::CreateForRefresh(session);
+    auto isolation_info =
+        IsolationInfo::CreateTransient(/*nonce=*/std::nullopt);
+    std::unique_ptr<RegistrationFetcher> fetcher =
+        RegistrationFetcher::CreateFetcher(
+            request_param, session_service(), unexportable_key_service(),
+            context_.get(), isolation_info, isolation_info.site_for_cookies(),
+            /*net_log_source=*/std::nullopt,
+            /*original_request_initiator=*/std::nullopt,
+            unexportable_keys::BackgroundTaskPriority::kBestEffort);
+    fetcher->StartFetchWithPendingKey(request_param, std::move(callback));
+    return fetcher;
+  }
+
+  // Starts a server that answers a refresh request with a 403, unless the
+  // request is signed with the challenge that the returned session gets once
+  // the fetcher has received the 403. `on_challenge_needed` is run at that
+  // point.
+  std::unique_ptr<Session> StartChallengeRefreshServer(
+      base::OnceClosure on_challenge_needed = base::DoNothing()) {
+    EXPECT_TRUE(server_.InitializeAndListen());
+    std::unique_ptr<Session> session = CreateTestSession(kSessionIdentifier);
+    Session* session_ptr = session.get();
+    EXPECT_CALL(
+        session_service(),
+        GetSession(SessionKey{SchemefulSite(GetBaseURL()), session->id()}))
+        .WillOnce(
+            [session_ptr, on_challenge_needed = std::move(on_challenge_needed)](
+                const SessionKey&) mutable {
+              session_ptr->set_cached_challenge("new_challenge");
+              std::move(on_challenge_needed).Run();
+              return session_ptr;
+            });
+    server_.RegisterRequestHandler(
+        base::BindRepeating([](const test_server::HttpRequest& request)
+                                -> std::unique_ptr<test_server::HttpResponse> {
+          if (GetJwtClaim(request, "jti") == "new_challenge") {
+            return ReturnResponse(HTTP_OK, kSiteScopedValidJson, request);
+          }
+          return ReturnResponse(HTTP_FORBIDDEN, "", request);
+        }));
+    server_.StartAcceptingConnections();
+    return session;
+  }
+
+  RegistrationResult RunRefreshWithPendingKey(HttpStatusCode code,
+                                              std::string_view content) {
+    server_.RegisterRequestHandler(
+        base::BindRepeating(&ReturnResponse, code, std::string(content)));
+    EXPECT_TRUE(server_.Start());
+    std::unique_ptr<Session> session = CreateTestSession(kSessionIdentifier);
+    base::test::TestFuture<RegistrationFetcher*, RegistrationResult> future;
+    std::unique_ptr<RegistrationFetcher> fetcher =
+        StartRefreshWithPendingKey(*session, future.GetCallback());
+    return std::get<1>(future.Take());
+  }
+};
+
+// A refresh started before its key is available sends the unsigned request
+// right away, and signs the challenge from the 403 once the key arrives.
+TEST_F(PendingKeyRefreshTest, SignsChallengeWhenKeyArrives) {
+  base::test::TestFuture<void> challenge_needed;
+  std::unique_ptr<Session> session =
+      StartChallengeRefreshServer(challenge_needed.GetCallback());
+
+  UnexportableSigningKeyId key = CreateSigningKey();
+  TestRegistrationCallback callback;
+  std::unique_ptr<RegistrationFetcher> fetcher =
+      StartRefreshWithPendingKey(*session, callback.callback());
+
+  // The unsigned request gets a 403, and the fetcher waits for the key.
+  ASSERT_TRUE(challenge_needed.Wait());
+  EXPECT_FALSE(callback.has_called());
+
+  fetcher->ProvideSessionKey(key);
+  callback.WaitForCall();
+  EXPECT_EQ(callback.outcome().SessionForTesting().unexportable_key_id(), key);
+}
+
+// If the key arrives before the 403 response, the challenge is signed right
+// away.
+TEST_F(PendingKeyRefreshTest, KeyArrivesBeforeResponse) {
+  std::unique_ptr<Session> session = StartChallengeRefreshServer();
+
+  UnexportableSigningKeyId key = CreateSigningKey();
+  TestRegistrationCallback callback;
+  std::unique_ptr<RegistrationFetcher> fetcher =
+      StartRefreshWithPendingKey(*session, callback.callback());
+  fetcher->ProvideSessionKey(key);
+  EXPECT_FALSE(callback.has_called());
+
+  callback.WaitForCall();
+  EXPECT_EQ(callback.outcome().SessionForTesting().unexportable_key_id(), key);
+}
+
+TEST_F(PendingKeyRefreshTest, UnsignedSuccessDoesNotWaitForKey) {
+  RegistrationResult result =
+      RunRefreshWithPendingKey(HTTP_OK, kSiteScopedValidJson);
+  EXPECT_THAT(
+      result.SessionForTesting().unexportable_key_id(),
+      base::test::ErrorIs(unexportable_keys::ServiceError::kKeyNotReady));
+}
+
+TEST_F(PendingKeyRefreshTest, NoConfigChangeDoesNotWaitForKey) {
+  RegistrationResult result = RunRefreshWithPendingKey(HTTP_OK, "");
+  result.NoSessionConfigChangeForTesting();
+}
+
+TEST_F(PendingKeyRefreshTest, ErrorDoesNotWaitForKey) {
+  RegistrationResult result =
+      RunRefreshWithPendingKey(HTTP_INTERNAL_SERVER_ERROR, "");
+  ASSERT_NE(result.SessionErrorForTesting(), nullptr);
+  EXPECT_EQ(result.SessionErrorForTesting()->type,
+            SessionError::kTransientHttpError);
+}
+
+TEST_F(PendingKeyRefreshTest, ContinueFalseDoesNotWaitForKey) {
+  static constexpr char kTestingJson[] =
+      R"({"session_identifier": "session_id", "continue": false})";
+  RegistrationResult result = RunRefreshWithPendingKey(HTTP_OK, kTestingJson);
+  ASSERT_NE(result.SessionErrorForTesting(), nullptr);
+  EXPECT_EQ(result.SessionErrorForTesting()->type,
+            SessionError::kServerRequestedTermination);
+}
+
+TEST_F(PendingKeyRefreshTest, InvalidJsonDoesNotWaitForKey) {
+  RegistrationResult result = RunRefreshWithPendingKey(HTTP_OK, "not json");
+  ASSERT_NE(result.SessionErrorForTesting(), nullptr);
+  EXPECT_EQ(result.SessionErrorForTesting()->type,
+            SessionError::kInvalidConfigJson);
+}
+
 TEST_F(RegistrationTest, ContinueFalse) {
   constexpr char kTestingJson[] =
       R"({
   "session_identifier": "session_id",
   "continue": false
 })";
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnResponse, HTTP_OK, kTestingJson));
   ASSERT_TRUE(server_.Start());
@@ -2815,9 +2931,8 @@ TEST_F(RegistrationTest, ContinueFalse) {
 }
 
 TEST_F(RegistrationTest, TerminateSessionOnRepeatedFailure_Refresh) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_OK, kBasicValidJson));
+      base::BindRepeating(&ReturnResponse, HTTP_OK, kSiteScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   unexportable_keys::MockUnexportableKeyService mock_service;
@@ -2850,9 +2965,8 @@ TEST_F(RegistrationTest, TerminateSessionOnRepeatedFailure_Refresh) {
 }
 
 TEST_F(RegistrationTest, TerminateSessionOnRepeatedFailure_Registration) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_OK, kBasicValidJson));
+      base::BindRepeating(&ReturnResponse, HTTP_OK, kSiteScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   unexportable_keys::MockUnexportableKeyService mock_service;
@@ -2886,9 +3000,8 @@ TEST_F(RegistrationTest, TerminateSessionOnRepeatedFailure_Registration) {
 
 TEST_F(RegistrationTest, NetLogRegistrationResultLogged) {
   base::HistogramTester histogram_tester;
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_OK, kBasicValidJson));
+      base::BindRepeating(&ReturnResponse, HTTP_OK, kSiteScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   RecordingNetLogObserver net_log_observer;
@@ -2918,9 +3031,8 @@ TEST_F(RegistrationTest, NetLogRegistrationResultLogged) {
 }
 
 TEST_F(RegistrationTest, NetLogRefreshResultLogged) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_OK, kBasicValidJson));
+      base::BindRepeating(&ReturnResponse, HTTP_OK, kSiteScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   RecordingNetLogObserver net_log_observer;
@@ -2948,8 +3060,6 @@ TEST_F(RegistrationTest, NetLogRefreshResultLogged) {
 }
 
 TEST_F(RegistrationTest, TerminateSessionOnRepeatedChallenge) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   auto* container = new ForbiddenThenSuccessResponseContainer(100);
   server_.RegisterRequestHandler(base::BindRepeating(
       &ForbiddenThenSuccessResponseContainer::Return, base::Owned(container)));
@@ -2988,10 +3098,9 @@ TEST_F(RegistrationTest, TerminateSessionOnRepeatedChallenge) {
 TEST_F(RegistrationTest, RefreshCachesSignedChallenge) {
   base::HistogramTester histogram_tester;
   server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_OK, kBasicValidJson));
+      base::BindRepeating(&ReturnResponse, HTTP_OK, kSiteScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
 
   // No cached challenge initially.
   EXPECT_CALL(session_service(), GetLatestSignedRefreshChallenge(_))
@@ -3033,7 +3142,7 @@ TEST_F(RegistrationTest, RefreshCachesSignedChallenge) {
 
 TEST_F(RegistrationTest, RefreshCachedSignedChallengeUsed) {
   server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_OK, kBasicValidJson));
+      base::BindRepeating(&ReturnResponse, HTTP_OK, kSiteScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   // No calls to actual signing.
@@ -3075,10 +3184,9 @@ TEST_F(RegistrationTest, RefreshCachedSignedChallengeUsed) {
 
 TEST_F(RegistrationTest, RefreshCachedSignedChallengeDoesNotMatch) {
   server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_OK, kBasicValidJson));
+      base::BindRepeating(&ReturnResponse, HTTP_OK, kSiteScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
 
   // Add cached signed challenge that doesn't match (the challenge used is
   // different).
@@ -3121,7 +3229,6 @@ class RegistrationInitialCachedChallengeRetryTest
 
 TEST_P(RegistrationInitialCachedChallengeRetryTest, RetriesUpToMaxRoundTrips) {
   base::HistogramTester histogram_tester;
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   const int num_retries = GetParam();
 
   auto* container = new ForbiddenThenSuccessResponseContainer(num_retries);
@@ -3154,7 +3261,6 @@ INSTANTIATE_TEST_SUITE_P(,
 
 TEST_F(RegistrationTest, RefreshWithoutCachedChallengeTwoRoundTrips) {
   base::HistogramTester histogram_tester;
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
 
   auto* container = new ForbiddenThenSuccessResponseContainer(1);
   server_.RegisterRequestHandler(base::BindRepeating(
@@ -3222,7 +3328,6 @@ TEST_F(RegistrationTest, TerminateSessionOnRepeatedCachedSignedChallenge) {
 
 TEST_F(RegistrationTest, RefreshSigningQuotaExceededBeforeRequestLogsZero) {
   base::HistogramTester histogram_tester;
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
 
   EXPECT_CALL(session_service(), GetLatestSignedRefreshChallenge(_))
       .WillOnce(Return(nullptr));
@@ -3253,7 +3358,6 @@ TEST_F(RegistrationTest, RegistrationConsumesSigningQuota) {
               TryConsumeSigningQuota(_, SigningQuotaOperation::kRegistration))
       .WillOnce(Return(true));
 
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating([](const test_server::HttpRequest& request) {
         auto resp_iter = request.headers.find(kSessionResponseHeaderName);
@@ -3261,7 +3365,7 @@ TEST_F(RegistrationTest, RegistrationConsumesSigningQuota) {
         if (resp_iter != request.headers.end()) {
           EXPECT_TRUE(VerifyEs256Jwt(resp_iter->second));
         }
-        return ReturnResponse(HTTP_OK, kBasicValidJson, request);
+        return ReturnResponse(HTTP_OK, kSiteScopedValidJson, request);
       }));
   ASSERT_TRUE(server_.Start());
   TestRegistrationCallback callback;
@@ -3290,10 +3394,8 @@ TEST_F(RegistrationTest, AttestedRegistrationSigningQuotaExceeded) {
 }
 
 TEST_F(RegistrationTest, RefreshWithNewSessionIdFails) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_OK, kBasicValidJson));
+      base::BindRepeating(&ReturnResponse, HTTP_OK, kSiteScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   RecordingNetLogObserver net_log_observer;
@@ -3322,8 +3424,6 @@ TEST_F(RegistrationTest, RefreshWithNewSessionIdFails) {
 }
 
 TEST_F(RegistrationTest, RegistrationWithNonStringRefreshInitiatorsFails) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   constexpr char kNonStringInitiator[] =
       R"({
   "session_identifier": "session_id",
@@ -3398,7 +3498,6 @@ TEST_F(RegistrationTest, MissingIncludeSiteFails) {
   }]
 })";
 
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnResponse, HTTP_OK, kTestingJson));
   ASSERT_TRUE(server_.Start());
@@ -3424,7 +3523,6 @@ TEST_F(RegistrationTest, MissingIncludeSiteFails) {
 }
 
 TEST_F(RegistrationTest, ShutdownDuringRequest) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   base::RunLoop run_loop;
   server_.RegisterRequestHandler(base::BindRepeating(
       [](base::RunLoop* run_loop, const test_server::HttpRequest& request)
@@ -3460,7 +3558,6 @@ TEST_F(RegistrationTest, ShutdownDuringRequest) {
 }
 
 TEST_F(RegistrationTest, EmptyResponseOnRegistration) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnResponse, HTTP_OK, ""));
   ASSERT_TRUE(server_.Start());
@@ -3486,7 +3583,6 @@ TEST_F(RegistrationTest, EmptyResponseOnRegistration) {
 }
 
 TEST_F(RegistrationTest, EmptyResponseOnRefresh) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnResponse, HTTP_OK, ""));
   ASSERT_TRUE(server_.Start());
@@ -3515,7 +3611,6 @@ TEST_F(RegistrationTest, EmptyResponseOnRefresh) {
 }
 
 TEST_F(RegistrationTest, SetChallengeOnRegistration) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
       base::BindRepeating([](const test_server::HttpRequest& request)
                               -> std::unique_ptr<test_server::HttpResponse> {
@@ -3524,7 +3619,7 @@ TEST_F(RegistrationTest, SetChallengeOnRegistration) {
         response->AddCustomHeader(kSessionChallengeHeaderName,
                                   R"("test_challenge";id="session_id")");
         response->set_content_type("application/json");
-        response->set_content(kBasicValidJson);
+        response->set_content(kSiteScopedValidJson);
         return response;
       }));
   ASSERT_TRUE(server_.Start());
@@ -3550,8 +3645,6 @@ TEST_F(RegistrationTest, SetChallengeOnRegistration) {
 }
 
 TEST_F(RegistrationTest, RegistrationBySubdomain_Success) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   server_.RegisterRequestHandler(base::BindRepeating(
       &ReturnForHostAndPath, "a.test", "/.well-known/device-bound-sessions",
       base::BindRepeating(&ReturnWellKnown,
@@ -3583,8 +3676,6 @@ TEST_F(RegistrationTest, RegistrationBySubdomain_Success) {
 }
 
 TEST_F(RegistrationTest, RegistrationBySubdomain_WellKnownUnavailable) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   server_.RegisterRequestHandler(base::BindRepeating(
       &ReturnForHostAndPath, "a.test", "/.well-known/device-bound-sessions",
       base::BindRepeating(&ReturnResponse, HTTP_BAD_REQUEST, "")));
@@ -3615,8 +3706,6 @@ TEST_F(RegistrationTest, RegistrationBySubdomain_WellKnownUnavailable) {
 }
 
 TEST_F(RegistrationTest, RegistrationBySubdomain_WellKnownMalformed) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   server_.RegisterRequestHandler(base::BindRepeating(
       &ReturnForHostAndPath, "a.test", "/.well-known/device-bound-sessions",
       base::BindRepeating(&ReturnResponse, HTTP_OK, "invalid JSON")));
@@ -3647,8 +3736,6 @@ TEST_F(RegistrationTest, RegistrationBySubdomain_WellKnownMalformed) {
 }
 
 TEST_F(RegistrationTest, RegistrationBySubdomain_WellKnownMalformedEntry) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   server_.RegisterRequestHandler(base::BindRepeating(
       &ReturnForHostAndPath, "a.test", "/.well-known/device-bound-sessions",
       base::BindRepeating(&ReturnResponse, HTTP_OK,
@@ -3680,8 +3767,6 @@ TEST_F(RegistrationTest, RegistrationBySubdomain_WellKnownMalformedEntry) {
 }
 
 TEST_F(RegistrationTest, RegistrationBySubdomain_Unauthorized) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   server_.RegisterRequestHandler(base::BindRepeating(
       &ReturnForHostAndPath, "a.test", "/.well-known/device-bound-sessions",
       base::BindRepeating(&ReturnWellKnown,
@@ -3715,8 +3800,6 @@ TEST_F(RegistrationTest, RegistrationBySubdomain_Unauthorized) {
 }
 
 TEST_F(RegistrationTest, RegistrationBySubdomain_IncludeSiteFalse_Fails) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   server_.RegisterRequestHandler(base::BindRepeating(
       &ReturnResponse, HTTP_OK, kSubdomainValidJsonIncludeSiteFalse));
   ASSERT_TRUE(server_.Start());
@@ -3745,8 +3828,6 @@ TEST_F(RegistrationTest, RegistrationBySubdomain_IncludeSiteFalse_Fails) {
 }
 
 TEST_F(RegistrationTest, RegistrationBySubdomain_MultipleAllowed) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   server_.RegisterRequestHandler(base::BindRepeating(
       &ReturnForHostAndPath, "a.test", "/.well-known/device-bound-sessions",
       base::BindRepeating(&ReturnWellKnown,
@@ -3806,8 +3887,6 @@ TEST_F(RegistrationTest, RegistrationBySubdomain_MultipleAllowed) {
 
 TEST_F(RegistrationTest,
        RegistrationBySubdomain_DoesNotInheritSubdomainQueryOrFragment) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   server_.RegisterRequestHandler(base::BindRepeating(
       &ReturnForHostAndPath, "a.test", "/.well-known/device-bound-sessions",
       base::BindRepeating(&ReturnWellKnown,
@@ -3839,7 +3918,6 @@ TEST_F(RegistrationTest,
 }
 
 TEST_F(RegistrationTest, RegistrationRedirectToSubdomain) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   bool well_known_fetched = false;
 
   // 1. Redirect request
@@ -3905,8 +3983,6 @@ TEST_F(RegistrationTest, RegistrationRedirectToSubdomain) {
 }
 
 TEST_F(RegistrationTest, FederatedWellKnownDiscoverySendsFetchMetadata) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   test_server::HttpRequest::HeaderMap captured_headers;
   bool well_known_fetched = false;
 
@@ -3994,8 +4070,6 @@ TEST_F(RegistrationTest, FederatedWellKnownDiscoverySendsFetchMetadata) {
 }
 
 TEST_F(RegistrationTest, FederatedSuccess) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnForHostAndPath, "provider.a.test",
                           "/.well-known/device-bound-sessions",
@@ -4010,21 +4084,17 @@ TEST_F(RegistrationTest, FederatedSuccess) {
                             "provider_origin": "https://provider.a.test:$1"
                           })json")));
   server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_OK, kBasicValidJson));
+      base::BindRepeating(&ReturnResponse, HTTP_OK, kOriginScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   UnexportableSigningKeyId key = CreateSigningKey();
-  auto param = RegistrationRequestParam::CreateForTesting(
-      server_.GetURL("rp.a.test", "/"), kSessionIdentifier, kChallenge,
-      /*authorization=*/std::nullopt);
+  auto param = GetBasicParam(server_.GetURL("rp.a.test", "/"));
   auto session_or_error =
       FetchWithFederatedKey(param, key, server_.GetURL("provider.a.test", "/"));
   EXPECT_EQ(session_or_error.SessionForTesting().unexportable_key_id(), key);
 }
 
 TEST_F(RegistrationTest, Federated_DoesNotInheritQueryOrFragment) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnForHostAndPath, "provider.a.test",
                           "/.well-known/device-bound-sessions",
@@ -4039,14 +4109,12 @@ TEST_F(RegistrationTest, Federated_DoesNotInheritQueryOrFragment) {
                             "provider_origin": "https://provider.a.test:$1"
                           })json")));
   server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_OK, kBasicValidJson));
+      base::BindRepeating(&ReturnResponse, HTTP_OK, kOriginScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   UnexportableSigningKeyId key = CreateSigningKey();
-  auto param = RegistrationRequestParam::CreateForTesting(
-      server_.GetURL("rp.a.test", "/reg?rp_query=1#rp_frag"),
-      kSessionIdentifier, kChallenge,
-      /*authorization=*/std::nullopt);
+  auto param =
+      GetBasicParam(server_.GetURL("rp.a.test", "/reg?rp_query=1#rp_frag"));
   GURL provider_url =
       server_.GetURL("provider.a.test", "/path?provider_query=1#provider_frag");
   auto session_or_error = FetchWithFederatedKey(param, key, provider_url);
@@ -4054,8 +4122,6 @@ TEST_F(RegistrationTest, Federated_DoesNotInheritQueryOrFragment) {
 }
 
 TEST_F(RegistrationTest, FederatedProviderHasProvider) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnForHostAndPath, "provider.a.test",
                           "/.well-known/device-bound-sessions",
@@ -4071,13 +4137,11 @@ TEST_F(RegistrationTest, FederatedProviderHasProvider) {
                             "provider_origin": "https://provider.a.test:$1",
                           })json")));
   server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_OK, kBasicValidJson));
+      base::BindRepeating(&ReturnResponse, HTTP_OK, kOriginScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   UnexportableSigningKeyId key = CreateSigningKey();
-  auto param = RegistrationRequestParam::CreateForTesting(
-      server_.GetURL("rp.a.test", "/"), kSessionIdentifier, kChallenge,
-      /*authorization=*/std::nullopt);
+  auto param = GetBasicParam(server_.GetURL("rp.a.test", "/"));
   auto session_or_error =
       FetchWithFederatedKey(param, key, server_.GetURL("provider.a.test", "/"));
 
@@ -4086,8 +4150,6 @@ TEST_F(RegistrationTest, FederatedProviderHasProvider) {
 }
 
 TEST_F(RegistrationTest, FederatedProviderUnvailable) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   server_.RegisterRequestHandler(base::BindRepeating(
       &ReturnForHostAndPath, "provider.a.test",
       "/.well-known/device-bound-sessions",
@@ -4099,13 +4161,11 @@ TEST_F(RegistrationTest, FederatedProviderUnvailable) {
                             "provider_origin": "https://provider.a.test:$1",
                           })json")));
   server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_OK, kBasicValidJson));
+      base::BindRepeating(&ReturnResponse, HTTP_OK, kOriginScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   UnexportableSigningKeyId key = CreateSigningKey();
-  auto param = RegistrationRequestParam::CreateForTesting(
-      server_.GetURL("rp.a.test", "/"), kSessionIdentifier, kChallenge,
-      /*authorization=*/std::nullopt);
+  auto param = GetBasicParam(server_.GetURL("rp.a.test", "/"));
   auto session_or_error =
       FetchWithFederatedKey(param, key, server_.GetURL("provider.a.test", "/"));
 
@@ -4114,8 +4174,6 @@ TEST_F(RegistrationTest, FederatedProviderUnvailable) {
 }
 
 TEST_F(RegistrationTest, FederatedProviderUnauthorized) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnForHostAndPath, "provider.a.test",
                           "/.well-known/device-bound-sessions",
@@ -4130,13 +4188,11 @@ TEST_F(RegistrationTest, FederatedProviderUnauthorized) {
                             "provider_origin": "https://provider.a.test:$1"
                           })json")));
   server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_OK, kBasicValidJson));
+      base::BindRepeating(&ReturnResponse, HTTP_OK, kOriginScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   UnexportableSigningKeyId key = CreateSigningKey();
-  auto param = RegistrationRequestParam::CreateForTesting(
-      server_.GetURL("rp.a.test", "/"), kSessionIdentifier, kChallenge,
-      /*authorization=*/std::nullopt);
+  auto param = GetBasicParam(server_.GetURL("rp.a.test", "/"));
   auto session_or_error =
       FetchWithFederatedKey(param, key, server_.GetURL("provider.a.test", "/"));
 
@@ -4145,8 +4201,6 @@ TEST_F(RegistrationTest, FederatedProviderUnauthorized) {
 }
 
 TEST_F(RegistrationTest, FederatedRelyingUnavailable) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnForHostAndPath, "provider.a.test",
                           "/.well-known/device-bound-sessions",
@@ -4158,13 +4212,11 @@ TEST_F(RegistrationTest, FederatedRelyingUnavailable) {
       &ReturnForHostAndPath, "rp.a.test", "/.well-known/device-bound-sessions",
       base::BindRepeating(&ReturnResponse, HTTP_BAD_REQUEST, "")));
   server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_OK, kBasicValidJson));
+      base::BindRepeating(&ReturnResponse, HTTP_OK, kOriginScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   UnexportableSigningKeyId key = CreateSigningKey();
-  auto param = RegistrationRequestParam::CreateForTesting(
-      server_.GetURL("rp.a.test", "/"), kSessionIdentifier, kChallenge,
-      /*authorization=*/std::nullopt);
+  auto param = GetBasicParam(server_.GetURL("rp.a.test", "/"));
   auto session_or_error =
       FetchWithFederatedKey(param, key, server_.GetURL("provider.a.test", "/"));
 
@@ -4173,8 +4225,6 @@ TEST_F(RegistrationTest, FederatedRelyingUnavailable) {
 }
 
 TEST_F(RegistrationTest, FederatedRelyingHasRelying) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnForHostAndPath, "provider.a.test",
                           "/.well-known/device-bound-sessions",
@@ -4190,13 +4240,11 @@ TEST_F(RegistrationTest, FederatedRelyingHasRelying) {
                             "relying_origins": [ "https://rp-rp.a.test:$1" ]
                           })json")));
   server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_OK, kBasicValidJson));
+      base::BindRepeating(&ReturnResponse, HTTP_OK, kOriginScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   UnexportableSigningKeyId key = CreateSigningKey();
-  auto param = RegistrationRequestParam::CreateForTesting(
-      server_.GetURL("rp.a.test", "/"), kSessionIdentifier, kChallenge,
-      /*authorization=*/std::nullopt);
+  auto param = GetBasicParam(server_.GetURL("rp.a.test", "/"));
   auto session_or_error =
       FetchWithFederatedKey(param, key, server_.GetURL("provider.a.test", "/"));
 
@@ -4205,8 +4253,6 @@ TEST_F(RegistrationTest, FederatedRelyingHasRelying) {
 }
 
 TEST_F(RegistrationTest, FederatedRelyingNotAuthorized) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnForHostAndPath, "provider.a.test",
                           "/.well-known/device-bound-sessions",
@@ -4221,13 +4267,11 @@ TEST_F(RegistrationTest, FederatedRelyingNotAuthorized) {
                             "provider_origin": "https://other-provider.a.test:$1"
                           })json")));
   server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_OK, kBasicValidJson));
+      base::BindRepeating(&ReturnResponse, HTTP_OK, kOriginScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   UnexportableSigningKeyId key = CreateSigningKey();
-  auto param = RegistrationRequestParam::CreateForTesting(
-      server_.GetURL("rp.a.test", "/"), kSessionIdentifier, kChallenge,
-      /*authorization=*/std::nullopt);
+  auto param = GetBasicParam(server_.GetURL("rp.a.test", "/"));
   auto session_or_error =
       FetchWithFederatedKey(param, key, server_.GetURL("provider.a.test", "/"));
 
@@ -4236,8 +4280,6 @@ TEST_F(RegistrationTest, FederatedRelyingNotAuthorized) {
 }
 
 TEST_F(RegistrationTest, FederatedTooManyRelying) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnForHostAndPath, "provider.a.test",
                           "/.well-known/device-bound-sessions",
@@ -4259,13 +4301,11 @@ TEST_F(RegistrationTest, FederatedTooManyRelying) {
                             "provider_origin": "https://provider.a.test:$1"
                           })json")));
   server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_OK, kBasicValidJson));
+      base::BindRepeating(&ReturnResponse, HTTP_OK, kOriginScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   UnexportableSigningKeyId key = CreateSigningKey();
-  auto param = RegistrationRequestParam::CreateForTesting(
-      server_.GetURL("rp.a.test", "/"), kSessionIdentifier, kChallenge,
-      /*authorization=*/std::nullopt);
+  auto param = GetBasicParam(server_.GetURL("rp.a.test", "/"));
   auto session_or_error =
       FetchWithFederatedKey(param, key, server_.GetURL("provider.a.test", "/"));
   ASSERT_NE(session_or_error.SessionErrorForTesting(), nullptr);
@@ -4274,8 +4314,6 @@ TEST_F(RegistrationTest, FederatedTooManyRelying) {
 }
 
 TEST_F(RegistrationTest, FederatedTooManyRelyingFirstLabelAllowed) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnForHostAndPath, "provider.a.test",
                           "/.well-known/device-bound-sessions",
@@ -4298,21 +4336,17 @@ TEST_F(RegistrationTest, FederatedTooManyRelyingFirstLabelAllowed) {
                             "provider_origin": "https://provider.a.test:$1"
                           })json")));
   server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_OK, kBasicValidJson));
+      base::BindRepeating(&ReturnResponse, HTTP_OK, kOriginScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   UnexportableSigningKeyId key = CreateSigningKey();
-  auto param = RegistrationRequestParam::CreateForTesting(
-      server_.GetURL("rp.a.test", "/"), kSessionIdentifier, kChallenge,
-      /*authorization=*/std::nullopt);
+  auto param = GetBasicParam(server_.GetURL("rp.a.test", "/"));
   auto session_or_error =
       FetchWithFederatedKey(param, key, server_.GetURL("provider.a.test", "/"));
   EXPECT_EQ(session_or_error.SessionForTesting().unexportable_key_id(), key);
 }
 
 TEST_F(RegistrationTest, FederatedNotRegistrableDoesNotCount) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   server_.RegisterRequestHandler(
       base::BindRepeating(&ReturnForHostAndPath, "provider.a.test",
                           "/.well-known/device-bound-sessions",
@@ -4334,20 +4368,17 @@ TEST_F(RegistrationTest, FederatedNotRegistrableDoesNotCount) {
                             "provider_origin": "https://provider.a.test:$1"
                           })json")));
   server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_OK, kBasicValidJson));
+      base::BindRepeating(&ReturnResponse, HTTP_OK, kOriginScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   UnexportableSigningKeyId key = CreateSigningKey();
-  auto param = RegistrationRequestParam::CreateForTesting(
-      server_.GetURL("rp.a.test", "/"), kSessionIdentifier, kChallenge,
-      /*authorization=*/std::nullopt);
+  auto param = GetBasicParam(server_.GetURL("rp.a.test", "/"));
   auto session_or_error =
       FetchWithFederatedKey(param, key, server_.GetURL("provider.a.test", "/"));
   EXPECT_EQ(session_or_error.SessionForTesting().unexportable_key_id(), key);
 }
 
 TEST_F(RegistrationTest, FederatedInvalidRelyingOriginDoesNotBypassLabelLimit) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   // "https://sneaky.a.test:99999" is not a valid URL (port out of range), but
   // `GURL` still exposes "sneaky.a.test" as its host, so it must not be able to
   // spend -- or bypass -- the relying origin label budget.
@@ -4369,9 +4400,7 @@ TEST_F(RegistrationTest, FederatedInvalidRelyingOriginDoesNotBypassLabelLimit) {
   ASSERT_TRUE(server_.Start());
 
   UnexportableSigningKeyId key = CreateSigningKey();
-  auto param = RegistrationRequestParam::CreateForTesting(
-      server_.GetURL("rp.a.test", "/"), kSessionIdentifier, kChallenge,
-      /*authorization=*/std::nullopt);
+  auto param = GetBasicParam(server_.GetURL("rp.a.test", "/"));
   auto session_or_error =
       FetchWithFederatedKey(param, key, server_.GetURL("provider.a.test", "/"));
   EXPECT_EQ(session_or_error.SessionErrorForTesting()->type,
@@ -4379,8 +4408,6 @@ TEST_F(RegistrationTest, FederatedInvalidRelyingOriginDoesNotBypassLabelLimit) {
 }
 
 TEST_F(RegistrationTest, FederatedFifthLabelAllowed) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   // Verifies that when the target origin's label ("a") is the 5th distinct
   // label (`kMaxLabels`), CheckRelyingOrigin matches on the label and allows
   // registration even when another origin with the same label appears earlier
@@ -4407,21 +4434,17 @@ TEST_F(RegistrationTest, FederatedFifthLabelAllowed) {
                             "provider_origin": "https://provider.a.test:$1"
                           })json")));
   server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_OK, kBasicValidJson));
+      base::BindRepeating(&ReturnResponse, HTTP_OK, kOriginScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   UnexportableSigningKeyId key = CreateSigningKey();
-  auto param = RegistrationRequestParam::CreateForTesting(
-      server_.GetURL("rp.a.test", "/"), kSessionIdentifier, kChallenge,
-      /*authorization=*/std::nullopt);
+  auto param = GetBasicParam(server_.GetURL("rp.a.test", "/"));
   auto session_or_error =
       FetchWithFederatedKey(param, key, server_.GetURL("provider.a.test", "/"));
   EXPECT_EQ(session_or_error.SessionForTesting().unexportable_key_id(), key);
 }
 
 TEST_F(RegistrationTest, FederatedTargetOriginNonRegistrableRejected) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   // An IP address origin has no registrable domain label, so it cannot satisfy
   // the label limit check even if explicitly listed in relying_origins.
   server_.RegisterRequestHandler(
@@ -4436,9 +4459,7 @@ TEST_F(RegistrationTest, FederatedTargetOriginNonRegistrableRejected) {
   ASSERT_TRUE(server_.Start());
 
   UnexportableSigningKeyId key = CreateSigningKey();
-  auto param = RegistrationRequestParam::CreateForTesting(
-      server_.GetURL("127.0.0.1", "/"), kSessionIdentifier, kChallenge,
-      /*authorization=*/std::nullopt);
+  auto param = GetBasicParam(server_.GetURL("127.0.0.1", "/"));
   auto session_or_error =
       FetchWithFederatedKey(param, key, server_.GetURL("provider.a.test", "/"));
   EXPECT_EQ(session_or_error.SessionErrorForTesting()->type,
@@ -4474,8 +4495,6 @@ class RegistrationFederatedRedirectTest : public RegistrationTest {
                                                 R"json({
                               "provider_origin": "https://provider.a.test:$1"
                             })json")));
-    // Registered last, because `ReturnForHostAndPath()` also matches the
-    // subdomains of a.test.
     server_.RegisterRequestHandler(base::BindRepeating(
         &ReturnForHostAndPath, "a.test", "/.well-known/device-bound-sessions",
         base::BindRepeating(&ReturnWellKnown,
@@ -4522,7 +4541,6 @@ class RegistrationFederatedRedirectTest : public RegistrationTest {
         features::kDeviceBoundSessionsFederatedRegistrationBlockRedirects);
   }
 
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider_;
   base::HistogramTester histogram_tester_;
 };
 
@@ -4659,10 +4677,8 @@ TEST_F(RegistrationFederatedRedirectTest, NoRedirectRecorded) {
 }
 
 TEST_F(RegistrationTest, RegistrationFailsIfCantSetCookies) {
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
-
   server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_OK, kBasicValidJson));
+      base::BindRepeating(&ReturnResponse, HTTP_OK, kSiteScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   GURL registration_url = server_.GetURL("a.test", "/");
@@ -4692,9 +4708,8 @@ TEST_F(RegistrationTest, RegistrationFailsIfCantSetCookies) {
 
 TEST_F(RegistrationTest, RegisterAuthorizationNoChallenge) {
   base::HistogramTester histogram_tester;
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
   server_.RegisterRequestHandler(
-      base::BindRepeating(&ReturnResponse, HTTP_OK, kBasicValidJson));
+      base::BindRepeating(&ReturnResponse, HTTP_OK, kSiteScopedValidJson));
   ASSERT_TRUE(server_.Start());
 
   RecordingNetLogObserver net_log_observer;
@@ -4723,7 +4738,6 @@ TEST_F(RegistrationTest, RefreshRetryTransientError) {
   base::test::ScopedFeatureList scoped_feature_list(
       features::kDeviceBoundSessionsRetryTransientRefreshErrors);
   base::HistogramTester histogram_tester;
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
 
   int request_count = 0;
   server_.RegisterRequestHandler(base::BindLambdaForTesting(
@@ -4734,7 +4748,7 @@ TEST_F(RegistrationTest, RefreshRetryTransientError) {
           return ReturnInvalidResponse(request);
         }
         // Success on the second attempt (the retry)
-        return ReturnResponse(HTTP_OK, kBasicValidJson, request);
+        return ReturnResponse(HTTP_OK, kSiteScopedValidJson, request);
       }));
   ASSERT_TRUE(server_.Start());
 
@@ -4776,7 +4790,6 @@ TEST_F(RegistrationTest, RefreshRetryTransientErrorOnSecondRoundtrip) {
   base::test::ScopedFeatureList scoped_feature_list(
       features::kDeviceBoundSessionsRetryTransientRefreshErrors);
   base::HistogramTester histogram_tester;
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
 
   int request_count = 0;
   int jwt_request_count = 0;
@@ -4791,7 +4804,7 @@ TEST_F(RegistrationTest, RefreshRetryTransientErrorOnSecondRoundtrip) {
           if (jwt_request_count == 1) {
             return ReturnInvalidResponse(request);
           }
-          return ReturnResponse(HTTP_OK, kBasicValidJson, request);
+          return ReturnResponse(HTTP_OK, kSiteScopedValidJson, request);
         }
       }));
   ASSERT_TRUE(server_.Start());
@@ -4859,7 +4872,6 @@ TEST_F(RegistrationTest, RefreshRetryTransientErrorOnBothRoundtrips) {
   base::test::ScopedFeatureList scoped_feature_list(
       features::kDeviceBoundSessionsRetryTransientRefreshErrors);
   base::HistogramTester histogram_tester;
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
 
   int no_jwt_request_count = 0;
   int jwt_request_count = 0;
@@ -4877,7 +4889,7 @@ TEST_F(RegistrationTest, RefreshRetryTransientErrorOnBothRoundtrips) {
           if (jwt_request_count == 1) {
             return ReturnInvalidResponse(request);
           }
-          return ReturnResponse(HTTP_OK, kBasicValidJson, request);
+          return ReturnResponse(HTTP_OK, kSiteScopedValidJson, request);
         }
       }));
   ASSERT_TRUE(server_.Start());
@@ -4947,7 +4959,6 @@ TEST_F(RegistrationTest, RefreshRetryTransientErrorDisabled) {
   scoped_feature_list.InitAndDisableFeature(
       features::kDeviceBoundSessionsRetryTransientRefreshErrors);
   base::HistogramTester histogram_tester;
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
 
   int request_count = 0;
   server_.RegisterRequestHandler(base::BindLambdaForTesting(
@@ -4958,7 +4969,7 @@ TEST_F(RegistrationTest, RefreshRetryTransientErrorDisabled) {
           return ReturnInvalidResponse(request);
         }
         // Success on the second attempt (the retry)
-        return ReturnResponse(HTTP_OK, kBasicValidJson, request);
+        return ReturnResponse(HTTP_OK, kSiteScopedValidJson, request);
       }));
   ASSERT_TRUE(server_.Start());
 
@@ -4994,7 +5005,6 @@ TEST_F(RegistrationTest, RegistrationNoRetryTransientError) {
   base::test::ScopedFeatureList scoped_feature_list(
       features::kDeviceBoundSessionsRetryTransientRefreshErrors);
   base::HistogramTester histogram_tester;
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider;
 
   int request_count = 0;
   server_.RegisterRequestHandler(base::BindLambdaForTesting(
@@ -5003,7 +5013,7 @@ TEST_F(RegistrationTest, RegistrationNoRetryTransientError) {
         if (request_count == 1) {
           return ReturnInvalidResponse(request);
         }
-        return ReturnResponse(HTTP_OK, kBasicValidJson, request);
+        return ReturnResponse(HTTP_OK, kSiteScopedValidJson, request);
       }));
   ASSERT_TRUE(server_.Start());
 
@@ -5033,6 +5043,326 @@ TEST_F(RegistrationTest, RegistrationNoRetryTransientError) {
       net::ERR_INVALID_HTTP_RESPONSE, 1);
   histogram_tester.ExpectTotalCount(
       "Net.DeviceBoundSessions.Refresh.Network.Result.FirstAttempt", 0);
+}
+
+// Refreshes a session whose refresh endpoint is on a.test or one of its
+// subdomains and checks which session configs the refresh may return, possibly
+// after redirects.
+class RegistrationRefreshTest : public RegistrationTest {
+ protected:
+  static constexpr char kCrossSiteValidJson[] = R"json({
+    "session_identifier": "session_id",
+    "scope": { "include_site": false },
+    "credentials": [{
+      "type": "cookie",
+      "name": "auth_cookie",
+      "attributes": "Domain=b.test; Path=/; Secure; SameSite=None"
+    }]
+  })json";
+
+  static constexpr char kSubdomainWellKnownHistogram[] =
+      "Net.DeviceBoundSessions.SubdomainWellKnown.Network.Result";
+
+  void AddRedirect(std::string_view from_host,
+                   std::string_view from_path,
+                   std::string_view to_host,
+                   std::string_view to_path) {
+    server_.RegisterRequestHandler(base::BindRepeating(
+        &ReturnForHostAndPath, from_host, from_path,
+        base::BindRepeating(&ReturnRedirect, to_host, to_path)));
+  }
+
+  void AddResponse(std::string_view host,
+                   std::string_view path,
+                   std::string body) {
+    server_.RegisterRequestHandler(base::BindRepeating(
+        &ReturnForHostAndPath, host, path,
+        base::BindRepeating(&ReturnResponse, HTTP_OK, std::move(body))));
+  }
+
+  // Serves a session config that includes the whole a.test site at `host` +
+  // `path`.
+  void AddSiteScopedResponse(std::string_view host, std::string_view path) {
+    server_.RegisterRequestHandler(base::BindRepeating(
+        &ReturnForHostAndPath, host, path,
+        base::BindRepeating(&ReturnSubdomainResponse, &server_)));
+  }
+
+  // Serves `handler` at `host` + "/.well-known/device-bound-sessions".
+  void AddWellKnown(
+      std::string_view host,
+      test_server::EmbeddedTestServer::HandleRequestCallback handler) {
+    server_.RegisterRequestHandler(base::BindRepeating(
+        &ReturnForHostAndPath, host, "/.well-known/device-bound-sessions",
+        std::move(handler)));
+  }
+
+  // Refreshes a session with the refresh endpoint on `refresh_host` and the
+  // scope origin on `scope_host` (defaults to `refresh_host`).
+  RegistrationResult FetchRefresh(std::string_view refresh_host = "a.test",
+                                  bool include_site = false,
+                                  std::string_view scope_host = "") {
+    if (scope_host.empty()) {
+      scope_host = refresh_host;
+    }
+    std::unique_ptr<Session> session = CreateTestSession(
+        kSessionIdentifier, server_.GetURL(refresh_host, "/refresh"),
+        server_.GetURL(scope_host, "/"), include_site);
+    session->set_cached_challenge(kChallenge);
+    const SessionKey session_key{SchemefulSite(session->refresh_url()),
+                                 session->id()};
+    ON_CALL(session_service(), GetSession(session_key))
+        .WillByDefault(Return(session.get()));
+    RegistrationResult result = FetchWithExistingKey(
+        RegistrationRequestParam::CreateForRefresh(*session),
+        CreateSigningKey());
+    // `session` is destroyed on return, so stop handing it out.
+    ON_CALL(session_service(), GetSession(session_key))
+        .WillByDefault(Return(nullptr));
+    return result;
+  }
+
+  void ExpectRefreshNetLogStatus(std::string_view expected_status) {
+    std::vector<NetLogEntry> entries = net_log_observer_.GetEntriesWithType(
+        NetLogEventType::DBSC_REFRESH_RESULT);
+    ASSERT_EQ(entries.size(), 1u);
+    EXPECT_THAT(entries[0].params,
+                DictionaryHasValue("status", base::Value(expected_status)));
+  }
+
+  // Refreshes an origin-scoped session on subdomain.a.test that tries to widen
+  // its scope to the whole site, and expects the .well-known check to fail.
+  void ExpectWideningRefreshFails(
+      test_server::EmbeddedTestServer::HandleRequestCallback well_known_handler,
+      SessionError::ErrorType expected_error) {
+    AddWellKnown("a.test", std::move(well_known_handler));
+    AddSiteScopedResponse("subdomain.a.test", "/refresh");
+    ASSERT_TRUE(server_.Start());
+
+    RegistrationResult result = FetchRefresh("subdomain.a.test");
+    const SessionError* error = result.SessionErrorForTesting();
+    ASSERT_NE(error, nullptr);
+    EXPECT_EQ(error->type, expected_error);
+    ExpectRefreshNetLogStatus("session_ended");
+  }
+
+  RecordingNetLogObserver net_log_observer_;
+  base::HistogramTester histogram_tester_;
+};
+
+TEST_F(RegistrationRefreshTest, CrossSiteConfigRejected) {
+  AddRedirect("a.test", "/refresh", "b.test", "/planted");
+  AddResponse("b.test", "/planted", kCrossSiteValidJson);
+  ASSERT_TRUE(server_.Start());
+
+  RegistrationResult result = FetchRefresh();
+  ASSERT_NE(result.SessionErrorForTesting(), nullptr);
+  EXPECT_EQ(result.SessionErrorForTesting()->type,
+            SessionError::kCrossSiteRefreshSessionConfig);
+}
+
+TEST_F(RegistrationRefreshTest, CrossSiteContinueFalseTerminatesSession) {
+  AddRedirect("a.test", "/refresh", "b.test", "/terminate");
+  AddResponse(
+      "b.test", "/terminate",
+      R"json({"session_identifier": "session_id", "continue": false})json");
+  ASSERT_TRUE(server_.Start());
+
+  RegistrationResult result = FetchRefresh();
+  ASSERT_NE(result.SessionErrorForTesting(), nullptr);
+  EXPECT_EQ(result.SessionErrorForTesting()->type,
+            SessionError::kServerRequestedTermination);
+}
+
+TEST_F(RegistrationRefreshTest, CrossSiteEmptyResponseAllowed) {
+  AddRedirect("a.test", "/refresh", "b.test", "/empty");
+  AddResponse("b.test", "/empty", "");
+  ASSERT_TRUE(server_.Start());
+
+  RegistrationResult result = FetchRefresh();
+  EXPECT_EQ(result.SessionErrorForTesting(), nullptr);
+  result.NoSessionConfigChangeForTesting();
+}
+
+TEST_F(RegistrationRefreshTest, CrossSiteBounceBackAllowed) {
+  AddRedirect("a.test", "/refresh", "b.test", "/bounce");
+  AddRedirect("b.test", "/bounce", "a.test", "/final");
+  AddSiteScopedResponse("a.test", "/final");
+  ASSERT_TRUE(server_.Start());
+
+  RegistrationResult result = FetchRefresh();
+  EXPECT_EQ(result.SessionErrorForTesting(), nullptr);
+}
+
+TEST_F(RegistrationRefreshTest, SameSiteSubdomainAllowed) {
+  AddRedirect("sub1.a.test", "/refresh", "sub2.a.test", "/final");
+  AddResponse("sub2.a.test", "/final", R"json({
+    "session_identifier": "session_id",
+    "scope": { "include_site": false },
+    "credentials": [{
+      "type": "cookie",
+      "name": "auth_cookie",
+      "attributes": "Domain=a.test; Path=/; Secure; SameSite=None"
+    }]
+  })json");
+  ASSERT_TRUE(server_.Start());
+
+  RegistrationResult result = FetchRefresh("sub1.a.test");
+  EXPECT_EQ(result.SessionErrorForTesting(), nullptr);
+}
+
+TEST_F(RegistrationRefreshTest, CrossSiteAllowedWhenKillSwitchDisabled) {
+  AddScopedFeatureList().InitAndDisableFeature(
+      kDeviceBoundSessionsRequireSameSiteRefresh);
+  AddRedirect("a.test", "/refresh", "b.test", "/planted");
+  AddResponse("b.test", "/planted", kCrossSiteValidJson);
+  ASSERT_TRUE(server_.Start());
+
+  RegistrationResult result = FetchRefresh();
+  EXPECT_EQ(result.SessionErrorForTesting(), nullptr);
+  EXPECT_EQ(result.SessionForTesting().origin(),
+            url::Origin::Create(server_.GetURL("b.test", "/")));
+}
+
+TEST_F(RegistrationRefreshTest, WidensIncludeSiteAllowed) {
+  AddWellKnown(
+      "a.test",
+      base::BindRepeating(
+          &ReturnWellKnown,
+          R"json({"registering_origins": ["https://subdomain.a.test:$1"]})json"));
+  AddSiteScopedResponse("subdomain.a.test", "/refresh");
+  ASSERT_TRUE(server_.Start());
+
+  RegistrationResult result = FetchRefresh("subdomain.a.test");
+  EXPECT_TRUE(result.SessionForTesting().includes_site());
+  ExpectRefreshNetLogStatus("refreshed");
+  histogram_tester_.ExpectUniqueSample(kSubdomainWellKnownHistogram, HTTP_OK,
+                                       1);
+}
+
+TEST_F(RegistrationRefreshTest, WidensIncludeSiteWellKnownUnavailable) {
+  ExpectWideningRefreshFails(
+      base::BindRepeating(&ReturnResponse, HTTP_NOT_FOUND, ""),
+      SessionError::kSubdomainRegistrationWellKnownUnavailable);
+}
+
+TEST_F(RegistrationRefreshTest,
+       WidensIncludeSiteWellKnownServerErrorTerminatesSession) {
+  ExpectWideningRefreshFails(
+      base::BindRepeating(&ReturnResponse, HTTP_INTERNAL_SERVER_ERROR, ""),
+      SessionError::kSubdomainRegistrationWellKnownUnavailable);
+  histogram_tester_.ExpectUniqueSample(kSubdomainWellKnownHistogram,
+                                       HTTP_INTERNAL_SERVER_ERROR, 1);
+}
+
+TEST_F(RegistrationRefreshTest,
+       WidensIncludeSiteWellKnownNetErrorTerminatesSession) {
+  ExpectWideningRefreshFails(
+      base::BindRepeating(&ReturnInvalidResponse),
+      SessionError::kSubdomainRegistrationWellKnownUnavailable);
+  histogram_tester_.ExpectUniqueSample(kSubdomainWellKnownHistogram,
+                                       net::ERR_INVALID_HTTP_RESPONSE, 1);
+}
+
+TEST_F(RegistrationRefreshTest, WidensIncludeSiteWellKnownMalformed) {
+  ExpectWideningRefreshFails(
+      base::BindRepeating(&ReturnResponse, HTTP_OK, "invalid JSON"),
+      SessionError::kSubdomainRegistrationWellKnownMalformed);
+}
+
+TEST_F(RegistrationRefreshTest, WidensIncludeSiteUnauthorized) {
+  ExpectWideningRefreshFails(
+      base::BindRepeating(
+          &ReturnWellKnown,
+          R"json({"registering_origins": ["https://other.a.test:$1"]})json"),
+      SessionError::kSubdomainRegistrationUnauthorized);
+}
+
+TEST_F(RegistrationRefreshTest,
+       WidensIncludeSiteAllowedWhenKillSwitchDisabled) {
+  AddScopedFeatureList().InitAndDisableFeature(
+      kDeviceBoundSessionsCheckSubdomainOnRefresh);
+  AddWellKnown("a.test",
+               base::BindRepeating(&ReturnResponse, HTTP_NOT_FOUND, ""));
+  AddSiteScopedResponse("subdomain.a.test", "/refresh");
+  ASSERT_TRUE(server_.Start());
+
+  RegistrationResult result = FetchRefresh("subdomain.a.test");
+  EXPECT_TRUE(result.SessionForTesting().includes_site());
+  histogram_tester_.ExpectTotalCount(kSubdomainWellKnownHistogram, 0);
+}
+
+TEST_F(RegistrationRefreshTest, AlreadyIncludesSiteSkipsWellKnown) {
+  AddWellKnown("a.test",
+               base::BindRepeating(&ReturnResponse, HTTP_NOT_FOUND, ""));
+  AddSiteScopedResponse("subdomain.a.test", "/refresh");
+  ASSERT_TRUE(server_.Start());
+
+  RegistrationResult result =
+      FetchRefresh("subdomain.a.test", /*include_site=*/true,
+                   /*scope_host=*/"a.test");
+  EXPECT_TRUE(result.SessionForTesting().includes_site());
+  histogram_tester_.ExpectTotalCount(kSubdomainWellKnownHistogram, 0);
+}
+
+TEST_F(RegistrationRefreshTest, ChecksWellKnownWhenSessionNotFound) {
+  AddWellKnown("a.test",
+               base::BindRepeating(&ReturnResponse, HTTP_NOT_FOUND, ""));
+  AddSiteScopedResponse("subdomain.a.test", "/refresh");
+  ASSERT_TRUE(server_.Start());
+
+  // Simulates the session being deleted while the refresh request is in flight
+  // (`SessionService::GetSession()` returns nullptr).
+  RegistrationResult result = FetchWithExistingKey(
+      RegistrationRequestParam::CreateForTesting(
+          server_.GetURL("subdomain.a.test", "/refresh"), kSessionIdentifier,
+          kChallenge, /*authorization=*/std::nullopt),
+      CreateSigningKey());
+  ASSERT_NE(result.SessionErrorForTesting(), nullptr);
+  EXPECT_EQ(result.SessionErrorForTesting()->type,
+            SessionError::kSubdomainRegistrationWellKnownUnavailable);
+  ExpectRefreshNetLogStatus("session_ended");
+  histogram_tester_.ExpectUniqueSample(kSubdomainWellKnownHistogram,
+                                       HTTP_NOT_FOUND, 1);
+}
+
+TEST_F(RegistrationRefreshTest, SameSiteRedirectToSubdomainChecksWellKnown) {
+  AddRedirect("a.test", "/refresh", "subdomain.a.test", "/final");
+  AddSiteScopedResponse("subdomain.a.test", "/final");
+  AddWellKnown("a.test",
+               base::BindRepeating(&ReturnResponse, HTTP_NOT_FOUND, ""));
+  ASSERT_TRUE(server_.Start());
+
+  RegistrationResult result = FetchRefresh();
+  ASSERT_NE(result.SessionErrorForTesting(), nullptr);
+  EXPECT_EQ(result.SessionErrorForTesting()->type,
+            SessionError::kSubdomainRegistrationWellKnownUnavailable);
+  histogram_tester_.ExpectUniqueSample(kSubdomainWellKnownHistogram,
+                                       HTTP_NOT_FOUND, 1);
+}
+
+TEST_F(RegistrationRefreshTest, SameSiteRedirectToApexSkipsWellKnown) {
+  AddRedirect("subdomain.a.test", "/refresh", "a.test", "/final");
+  AddSiteScopedResponse("a.test", "/final");
+  AddWellKnown("a.test",
+               base::BindRepeating(&ReturnResponse, HTTP_NOT_FOUND, ""));
+  ASSERT_TRUE(server_.Start());
+
+  RegistrationResult result = FetchRefresh("subdomain.a.test");
+  EXPECT_TRUE(result.SessionForTesting().includes_site());
+  histogram_tester_.ExpectTotalCount(kSubdomainWellKnownHistogram, 0);
+}
+
+TEST_F(RegistrationRefreshTest, CrossOriginScopeWithoutIncludeSiteRejected) {
+  AddResponse("subdomain.a.test", "/refresh",
+              kSubdomainValidJsonIncludeSiteFalse);
+  ASSERT_TRUE(server_.Start());
+
+  RegistrationResult result = FetchRefresh("subdomain.a.test");
+  ASSERT_NE(result.SessionErrorForTesting(), nullptr);
+  EXPECT_EQ(result.SessionErrorForTesting()->type,
+            SessionError::kCrossOriginRegistrationSiteNotIncluded);
+  ExpectRefreshNetLogStatus("session_ended");
 }
 
 class RegistrationTimeoutTest : public TestWithTaskEnvironment {

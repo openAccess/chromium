@@ -69,8 +69,8 @@ public class CustomTabActivityNavigationControllerTest {
 
         @Override
         @SuppressWarnings("MissingSuperCall")
-        public void onNewIntent(Intent intent) {
-            mLastNewIntent = intent;
+        public void onNewIntent(Intent newIntent, Intent oldIntent) {
+            mLastNewIntent = newIntent;
         }
     }
 
@@ -268,6 +268,7 @@ public class CustomTabActivityNavigationControllerTest {
     public void finishes_whenDoneReparentingToAdjacentActivity() {
         TestChromeTabbedActivity adjacentActivity =
                 Robolectric.buildActivity(TestChromeTabbedActivity.class).get();
+        adjacentActivity.setInitializedForTesting(true);
         ExternalNavigationDelegateImpl.setWillChromeHandleIntentHookForTesting(intent -> true);
         MultiWindowUtils.setActivitySupplierForTesting(() -> adjacentActivity);
         TabWindowManager tabWindowManager = mock(TabWindowManager.class);
@@ -505,5 +506,25 @@ public class CustomTabActivityNavigationControllerTest {
         histogramWatcher.assertExpected();
 
         verify(mFinishHandler).onFinish(FinishReason.HANDLED_BY_OS, true);
+    }
+
+    @Test
+    public void onStopWithNative_WhenFinishingAndTabbedCctEnabled_RetainsTabs() {
+        when(env.intentDataProvider.isTabbedCctEnabled()).thenReturn(true);
+        mNavigationController.finish(FinishReason.USER_NAVIGATION);
+        mNavigationController.onStopWithNative();
+
+        verify(mTabController).retainTabsOnFinish();
+        verify(mTabController, never()).closeAndForgetTab();
+    }
+
+    @Test
+    public void onStopWithNative_WhenFinishingForOpenInBrowser_ClosesAndForgetsTabs() {
+        when(env.intentDataProvider.isTabbedCctEnabled()).thenReturn(true);
+        mNavigationController.finish(FinishReason.OPEN_IN_BROWSER);
+        mNavigationController.onStopWithNative();
+
+        verify(mTabController).closeAndForgetTab();
+        verify(mTabController, never()).retainTabsOnFinish();
     }
 }

@@ -174,6 +174,7 @@ extern const char kRendererCmdPrefix[];
 CONTENT_EXPORT extern const char kRendererProcess[];
 CONTENT_EXPORT extern const char kRendererProcessLaunchTimeTicks[];
 CONTENT_EXPORT extern const char kRendererProcessLimit[];
+CONTENT_EXPORT extern const char kRendererProcessSecurityStateHandle[];
 CONTENT_EXPORT extern const char kRendererStartupDialog[];
 CONTENT_EXPORT extern const char kGpuChannelRequestStartTimeTicks[];
 CONTENT_EXPORT extern const char kRunManualTestsFlag[];

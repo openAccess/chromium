@@ -9,11 +9,8 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import android.app.Activity;
@@ -37,17 +34,23 @@ import org.chromium.base.FeatureOverrides;
 import org.chromium.base.supplier.OneshotSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.DisableFeatures;
+import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.chrome.browser.ChromeInactivityTracker;
 import org.chromium.chrome.browser.ChromeInactivityTracker.InactivityObserver;
+import org.chromium.chrome.browser.app.metrics.LaunchCauseMetrics.LaunchCause;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.glic.GlicEnabling;
 import org.chromium.chrome.browser.glic.settings.GlicNavigationUtils;
 import org.chromium.chrome.browser.glic.ui.GlicPromoCoordinator;
+import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
+import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher.ActivityState;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tips.TipsOptInCoordinator;
+import org.chromium.chrome.browser.tips.TipsUtils;
+import org.chromium.chrome.browser.tips.TipsUtils.TipsOptInPromoTriggerOutcome;
 import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarButtonVariant;
 import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarPrefs;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
@@ -57,6 +60,9 @@ import org.chromium.components.feature_engagement.FeatureConstants;
 import org.chromium.components.feature_engagement.Tracker;
 import org.chromium.ui.base.TestActivity;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 /** Unit tests for {@link ForegroundPromoController}. */
@@ -67,6 +73,14 @@ import java.util.function.Supplier;
     ChromeFeatureList.ANDROID_TIPS_NOTIFICATIONS
 })
 public class ForegroundPromoControllerUnitTest {
+    private static final long TIME_IN_BACKGROUND_MS = TimeUnit.HOURS.toMillis(5);
+    private static final String COLD_START_HISTOGRAM =
+            TipsUtils.TRIGGER_OUTCOME_HISTOGRAM_PREFIX
+                    + TipsUtils.TRIGGER_OUTCOME_COLD_START_SUFFIX;
+    private static final String WARM_START_HISTOGRAM =
+            TipsUtils.TRIGGER_OUTCOME_HISTOGRAM_PREFIX
+                    + TipsUtils.TRIGGER_OUTCOME_WARM_START_SUFFIX;
+
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     @Rule
@@ -80,6 +94,7 @@ public class ForegroundPromoControllerUnitTest {
     @Mock private Tracker mTracker;
     @Mock private OneshotSupplier<ChromeInactivityTracker> mInactivityTrackerSupplier;
     @Mock private OneshotSupplier<Boolean> mTrackerInitializedSupplier;
+    @Mock private ActivityLifecycleDispatcher mActivityLifecycleDispatcher;
 
     @Captor private ArgumentCaptor<Callback<ChromeInactivityTracker>> mInactivityTrackerCallback;
     @Captor private ArgumentCaptor<Callback<Boolean>> mTrackerInitializedCallback;
@@ -89,6 +104,10 @@ public class ForegroundPromoControllerUnitTest {
     private Supplier<Profile> mProfileSupplier;
     private Supplier<BottomSheetController> mBottomSheetControllerSupplier;
     private Supplier<SnackbarManager> mSnackbarManagerSupplier;
+    private @LaunchCause int mLaunchCause = LaunchCause.MAIN_LAUNCHER_ICON;
+
+    /** Values passed to the Tips opt-in promo check, in order. */
+    private final List<Long> mTipsPromoTimes = new ArrayList<>();
 
     private ForegroundPromoController mController;
 
@@ -100,6 +119,9 @@ public class ForegroundPromoControllerUnitTest {
         mBottomSheetControllerSupplier = () -> mBottomSheetController;
         mSnackbarManagerSupplier = () -> mSnackbarManager;
         doReturn(mInactivityTracker).when(mInactivityTrackerSupplier).get();
+        doReturn(ActivityState.CREATED_WITH_NATIVE)
+                .when(mActivityLifecycleDispatcher)
+                .getCurrentActivityState();
 
         TrackerFactory.setTrackerForTests(mTracker);
         GlicEnabling.setEnabledForTesting(false);
@@ -126,7 +148,23 @@ public class ForegroundPromoControllerUnitTest {
                         mInactivityTrackerSupplier,
                         mTrackerInitializedSupplier,
                         mBottomSheetControllerSupplier,
-                        mSnackbarManagerSupplier);
+                        mSnackbarManagerSupplier,
+                        mActivityLifecycleDispatcher,
+                        () -> mLaunchCause);
+        mController.setTipsOptInPromoShowCallbackForTesting(mTipsPromoTimes::add);
+    }
+
+    private void setActivityState(@ActivityState int state) {
+        doReturn(state).when(mActivityLifecycleDispatcher).getCurrentActivityState();
+    }
+
+    private void resumeActivity() {
+        setActivityState(ActivityState.RESUMED_WITH_NATIVE);
+        mController.onResumeWithNativeCompleted();
+    }
+
+    private void pauseActivity() {
+        setActivityState(ActivityState.PAUSED_WITH_NATIVE);
     }
 
     /** Delivers the inactivity tracker and returns the observer the controller registered. */
@@ -155,77 +193,298 @@ public class ForegroundPromoControllerUnitTest {
     }
 
     @Test
-    public void testPromosOnForeground_GlicPromoShown_SkipsTipsPromo() {
+    public void testPromosOnResume_GlicPromoShown_SkipsTipsPromo() {
         setUpGlicPromoToShow();
         createController();
         deliverInactivityTracker();
-
         deliverTrackerInitialized(/* initialized= */ true);
+
+        resumeActivity();
 
         assertNotNull(mController.getGlicPromoCoordinatorForTesting());
-        verify(mInactivityTracker, never()).getTimeSinceLastBackgroundedMs();
+        assertTrue(mTipsPromoTimes.isEmpty());
     }
 
     @Test
-    public void testPromosOnForeground_GlicPromoNotShown_FallsBackToTipsPromo() {
+    public void testPromosOnResume_GlicPromoShown_RecordsTriggerOutcome() {
+        setUpGlicPromoToShow();
         createController();
-        deliverInactivityTracker();
+        InactivityObserver observer = deliverInactivityTracker();
 
+        // First foreground + resume is a cold start.
+        HistogramWatcher coldStartWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                COLD_START_HISTOGRAM,
+                                TipsOptInPromoTriggerOutcome.SKIPPED_FOR_GLIC_PROMO)
+                        .expectNoRecords(WARM_START_HISTOGRAM)
+                        .build();
+        deliverTrackerInitialized(/* initialized= */ true);
+        observer.onForegrounded(TIME_IN_BACKGROUND_MS);
+        resumeActivity();
+        coldStartWatcher.assertExpected();
+
+        // Any later foreground + resume is a warm start.
+        HistogramWatcher warmStartWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                WARM_START_HISTOGRAM,
+                                TipsOptInPromoTriggerOutcome.SKIPPED_FOR_GLIC_PROMO)
+                        .expectNoRecords(COLD_START_HISTOGRAM)
+                        .build();
+        pauseActivity();
+        // Showing the Glic promo marks it as evaluated; clear that so it wins again.
+        ChromeSharedPreferences.getInstance().removeKey(ChromePreferenceKeys.GLIC_PROMO_ACCEPTED);
+        observer.onForegrounded(TIME_IN_BACKGROUND_MS);
+        resumeActivity();
+        warmStartWatcher.assertExpected();
+        assertTrue(mTipsPromoTimes.isEmpty());
+    }
+
+    @Test
+    public void testTipsOptInPromo_RecordsColdAndWarmStartOutcomes() {
+        mController =
+                new ForegroundPromoController(
+                        mActivity,
+                        mProfileSupplier,
+                        mInactivityTrackerSupplier,
+                        mTrackerInitializedSupplier,
+                        mBottomSheetControllerSupplier,
+                        mSnackbarManagerSupplier,
+                        mActivityLifecycleDispatcher,
+                        () -> mLaunchCause);
+        InactivityObserver observer = deliverInactivityTracker();
+
+        // First foreground + resume forwards isColdStart=true to TipsUtils.
+        HistogramWatcher coldStartWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                COLD_START_HISTOGRAM,
+                                TipsOptInPromoTriggerOutcome.SKIPPED_FEATURE_DISABLED)
+                        .expectNoRecords(WARM_START_HISTOGRAM)
+                        .build();
+        observer.onForegrounded(TIME_IN_BACKGROUND_MS);
+        resumeActivity();
+        deliverTrackerInitialized(/* initialized= */ true);
+        coldStartWatcher.assertExpected();
+
+        // Subsequent foregrounds forward isColdStart=false.
+        HistogramWatcher warmStartWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                WARM_START_HISTOGRAM,
+                                TipsOptInPromoTriggerOutcome.SKIPPED_FEATURE_DISABLED)
+                        .expectNoRecords(COLD_START_HISTOGRAM)
+                        .build();
+        pauseActivity();
+        observer.onForegrounded(TIME_IN_BACKGROUND_MS);
+        resumeActivity();
+        warmStartWatcher.assertExpected();
+    }
+
+    @Test
+    public void testPromosOnResume_GlicPromoNotShown_FallsBackToTipsPromo() {
+        createController();
+        InactivityObserver observer = deliverInactivityTracker();
         deliverTrackerInitialized(/* initialized= */ true);
 
+        observer.onForegrounded(TIME_IN_BACKGROUND_MS);
+        resumeActivity();
+
         assertNull(mController.getGlicPromoCoordinatorForTesting());
-        verify(mInactivityTracker).getTimeSinceLastBackgroundedMs();
+        assertEquals(List.of(TIME_IN_BACKGROUND_MS), mTipsPromoTimes);
     }
 
     @Test
-    public void testPromosOnForeground_NoBottomSheetController_SkipsBothPromos() {
+    public void testPromosOnResume_NoBottomSheetController_SkipsBothPromos() {
         mBottomSheetController = null;
         setUpGlicPromoToShow();
         createController();
         deliverInactivityTracker();
-
         deliverTrackerInitialized(/* initialized= */ true);
+
+        resumeActivity();
 
         assertNull(mController.getGlicPromoCoordinatorForTesting());
     }
 
     @Test
-    public void testPromosOnForeground_OnForegrounded_ReevaluatesPromos() {
+    public void testPromosOnResume_StartWithoutResume_DoesNotEvaluate() {
+        setUpGlicPromoToShow();
         createController();
         InactivityObserver observer = deliverInactivityTracker();
+        setActivityState(ActivityState.STARTED_WITH_NATIVE);
+
+        observer.onForegrounded(TIME_IN_BACKGROUND_MS);
         deliverTrackerInitialized(/* initialized= */ true);
-        verify(mInactivityTracker).getTimeSinceLastBackgroundedMs();
 
-        observer.onForegrounded(/* timeSinceLastBackgroundedMs= */ 0);
-        observer.onForegrounded(/* timeSinceLastBackgroundedMs= */ 0);
-
-        verify(mInactivityTracker, times(3)).getTimeSinceLastBackgroundedMs();
-        // Foregrounding reuses the callback registered in the constructor.
-        verify(mTrackerInitializedSupplier).onAvailable(any());
+        assertNull(mController.getGlicPromoCoordinatorForTesting());
+        assertTrue(mTipsPromoTimes.isEmpty());
     }
 
     @Test
-    public void testPromosOnForeground_ForegroundedBeforeTrackerInitialized_EvaluatesOnce() {
+    public void testPromosOnResume_ActivityFinishing_DoesNotEvaluate() {
+        setUpGlicPromoToShow();
         createController();
         InactivityObserver observer = deliverInactivityTracker();
-
-        observer.onForegrounded(/* timeSinceLastBackgroundedMs= */ 0);
-        verify(mInactivityTracker, never()).getTimeSinceLastBackgroundedMs();
-
         deliverTrackerInitialized(/* initialized= */ true);
-        verify(mInactivityTracker).getTimeSinceLastBackgroundedMs();
+        doReturn(true).when(mActivityLifecycleDispatcher).isActivityFinishingOrDestroyed();
+
+        observer.onForegrounded(TIME_IN_BACKGROUND_MS);
+        resumeActivity();
+
+        assertNull(mController.getGlicPromoCoordinatorForTesting());
+        assertTrue(mTipsPromoTimes.isEmpty());
     }
 
     @Test
-    public void testPromosOnForeground_TrackerNotInitialized_SkipsPromos() {
+    public void testPromosOnResume_PauseResumeWithoutStop_DoesNotReevaluate() {
+        createController();
+        InactivityObserver observer = deliverInactivityTracker();
+        deliverTrackerInitialized(/* initialized= */ true);
+
+        observer.onForegrounded(TIME_IN_BACKGROUND_MS);
+        resumeActivity();
+        assertEquals(List.of(TIME_IN_BACKGROUND_MS), mTipsPromoTimes);
+
+        // Pause and resume without a stop/start (e.g. permission dialog or multi-window focus).
+        pauseActivity();
+        resumeActivity();
+        assertEquals(List.of(TIME_IN_BACKGROUND_MS), mTipsPromoTimes);
+
+        // A new foreground session (after stop) re-evaluates on the next resume.
+        observer.onForegrounded(TIME_IN_BACKGROUND_MS + 1);
+        resumeActivity();
+        assertEquals(List.of(TIME_IN_BACKGROUND_MS, TIME_IN_BACKGROUND_MS + 1), mTipsPromoTimes);
+    }
+
+    @Test
+    public void testPromosOnResume_TrackerNotInitialized_SkipsPromos() {
         setUpGlicPromoToShow();
         createController();
         deliverInactivityTracker();
-
         deliverTrackerInitialized(/* initialized= */ false);
 
+        resumeActivity();
+
         assertNull(mController.getGlicPromoCoordinatorForTesting());
-        verify(mInactivityTracker, never()).getTimeSinceLastBackgroundedMs();
+        assertTrue(mTipsPromoTimes.isEmpty());
+    }
+
+    @Test
+    public void testPromosOnResume_TrackerReadyAfterResume_EvaluatesOnceWithCapturedTime() {
+        createController();
+        InactivityObserver observer = deliverInactivityTracker();
+
+        observer.onForegrounded(TIME_IN_BACKGROUND_MS);
+        resumeActivity();
+        assertTrue(mTipsPromoTimes.isEmpty());
+
+        deliverTrackerInitialized(/* initialized= */ true);
+        assertEquals(List.of(TIME_IN_BACKGROUND_MS), mTipsPromoTimes);
+    }
+
+    @Test
+    public void testPromosOnResume_TrackerReadyAfterPause_DoesNotEvaluateUntilResumed() {
+        createController();
+        InactivityObserver observer = deliverInactivityTracker();
+
+        observer.onForegrounded(TIME_IN_BACKGROUND_MS);
+        resumeActivity();
+        pauseActivity();
+
+        deliverTrackerInitialized(/* initialized= */ true);
+        assertTrue(mTipsPromoTimes.isEmpty());
+
+        resumeActivity();
+        assertEquals(List.of(TIME_IN_BACKGROUND_MS), mTipsPromoTimes);
+    }
+
+    @Test
+    public void testPromosOnResume_TrackerReadyBeforeForeground_NoDoubleEvaluation() {
+        createController();
+        InactivityObserver observer = deliverInactivityTracker();
+        // Tracker initializes before onForegrounded and before resume.
+        deliverTrackerInitialized(/* initialized= */ true);
+        assertTrue(mTipsPromoTimes.isEmpty());
+
+        observer.onForegrounded(TIME_IN_BACKGROUND_MS);
+        assertTrue(mTipsPromoTimes.isEmpty());
+
+        resumeActivity();
+        assertEquals(List.of(TIME_IN_BACKGROUND_MS), mTipsPromoTimes);
+    }
+
+    @Test
+    public void testPromosOnResume_ExternalLaunch_SkipsTips() {
+        mLaunchCause = LaunchCause.EXTERNAL_VIEW_INTENT;
+        createController();
+        InactivityObserver observer = deliverInactivityTracker();
+        deliverTrackerInitialized(/* initialized= */ true);
+
+        HistogramWatcher coldStartWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                COLD_START_HISTOGRAM,
+                                TipsOptInPromoTriggerOutcome.SKIPPED_EXTERNAL_INTENT_LAUNCH)
+                        .expectNoRecords(WARM_START_HISTOGRAM)
+                        .build();
+        observer.onForegrounded(TIME_IN_BACKGROUND_MS);
+        resumeActivity();
+        coldStartWatcher.assertExpected();
+        assertTrue(mTipsPromoTimes.isEmpty());
+
+        // Non-external return (e.g. Recents) still evaluates Tips without recording an
+        // external-intent skip.
+        HistogramWatcher nonExternalWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords(COLD_START_HISTOGRAM)
+                        .expectNoRecords(WARM_START_HISTOGRAM)
+                        .build();
+        pauseActivity();
+        mLaunchCause = LaunchCause.RECENTS;
+        observer.onForegrounded(TIME_IN_BACKGROUND_MS);
+        resumeActivity();
+        nonExternalWatcher.assertExpected();
+        assertEquals(List.of(TIME_IN_BACKGROUND_MS), mTipsPromoTimes);
+
+        // Warm-start external launch records the WarmStart variant.
+        HistogramWatcher warmStartWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                WARM_START_HISTOGRAM,
+                                TipsOptInPromoTriggerOutcome.SKIPPED_EXTERNAL_INTENT_LAUNCH)
+                        .expectNoRecords(COLD_START_HISTOGRAM)
+                        .build();
+        pauseActivity();
+        mLaunchCause = LaunchCause.NOTIFICATION;
+        observer.onForegrounded(TIME_IN_BACKGROUND_MS);
+        resumeActivity();
+        warmStartWatcher.assertExpected();
+        assertEquals(List.of(TIME_IN_BACKGROUND_MS), mTipsPromoTimes);
+    }
+
+    @Test
+    public void testPromosOnResume_ExternalLaunch_GlicStillShown() {
+        mLaunchCause = LaunchCause.NOTIFICATION;
+        setUpGlicPromoToShow();
+        createController();
+        InactivityObserver observer = deliverInactivityTracker();
+        deliverTrackerInitialized(/* initialized= */ true);
+
+        HistogramWatcher watcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                COLD_START_HISTOGRAM,
+                                TipsOptInPromoTriggerOutcome.SKIPPED_FOR_GLIC_PROMO)
+                        .expectNoRecords(WARM_START_HISTOGRAM)
+                        .build();
+        observer.onForegrounded(TIME_IN_BACKGROUND_MS);
+        resumeActivity();
+
+        watcher.assertExpected();
+        assertNotNull(mController.getGlicPromoCoordinatorForTesting());
+        assertTrue(mTipsPromoTimes.isEmpty());
     }
 
     @Test
@@ -392,12 +651,14 @@ public class ForegroundPromoControllerUnitTest {
         setUpGlicPromoToShow();
         createController();
         deliverInactivityTracker();
+        setActivityState(ActivityState.RESUMED_WITH_NATIVE);
 
         mController.destroy();
         deliverTrackerInitialized(/* initialized= */ true);
+        mController.onResumeWithNativeCompleted();
 
         assertNull(mController.getGlicPromoCoordinatorForTesting());
-        verify(mInactivityTracker, never()).getTimeSinceLastBackgroundedMs();
+        assertTrue(mTipsPromoTimes.isEmpty());
 
         mController = null;
     }

@@ -9,6 +9,7 @@
 #include <string_view>
 #include <utility>
 
+#include "base/check.h"
 #include "base/check_deref.h"
 #include "base/dcheck_is_on.h"
 #include "base/feature_list.h"
@@ -16,6 +17,7 @@
 #include "base/location.h"
 #include "base/no_destructor.h"
 #include "base/state_transitions.h"
+#include "base/strings/to_string.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/types/pass_key.h"
@@ -30,16 +32,26 @@
 #include "chrome/browser/ttc/core/session_inactivity_detector.h"
 #include "chrome/browser/ttc/core/session_journal_impl.h"
 #include "chrome/browser/ttc/core/session_view.h"
+#include "chrome/browser/ttc/core/speaker_volume_warning_detector.h"
 #include "chrome/browser/ttc/core/ttc_keyed_service.h"
 #include "chrome/browser/ttc/core/ttc_page_context_monitor.h"
 #include "chrome/browser/ttc/core/voice_focused_contents_tracker.h"
 #include "components/actor/core/journal_details_builder.h"
 #include "components/optimization_guide/proto/features/common_quality_data.pb.h"
 #include "components/ttc/app/public/conversation.h"
+#include "components/ttc/app/public/error_codes.h"
+#include "components/ttc/app/public/page_context_types.h"
+#include "content/public/browser/page.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "ui/gfx/geometry/point.h"
 #include "url/gurl.h"
-#include "url/origin.h"
+
+#if BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
+#include "chrome/browser/ttc/debug/ttc_debug_session.h"
+#include "chrome/browser/ttc/debug/ttc_debug_tools_service.h"
+#include "chrome/browser/ttc/debug/ttc_tool_call_tracer.h"
+#endif  // BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
 
 namespace ttc {
 
@@ -85,6 +97,15 @@ std::string_view SessionEndReasonToString(
   }
 }
 
+std::string_view SpeakerVolumeWarningToString(SpeakerVolumeWarning warning) {
+  switch (warning) {
+    case SpeakerVolumeWarning::kMuted:
+      return "muted";
+    case SpeakerVolumeWarning::kLow:
+      return "low";
+  }
+}
+
 }  // namespace
 
 SessionControllerImpl::SessionControllerImpl(
@@ -100,7 +121,23 @@ SessionControllerImpl::SessionControllerImpl(
       journal_(CHECK_DEREF(actor::ActorKeyedService::Get(service.profile()))
                    .GetJournal(),
                actor_task_holder_.task_id()),
-      tool_controller_(*this) {
+      tool_controller_(*this),
+      hotl_manager_(*this) {
+#if BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
+  if (TtcDebugToolsService* debug_tools =
+          TtcDebugToolsService::Get(service.profile())) {
+    debug_session_ = debug_tools->BeginSession(&journal_);
+    // Unretained is safe: `tool_call_tracer_` only asks for the task while it
+    // exists.
+    tool_call_tracer_ = std::make_unique<TtcToolCallTracer>(
+        *debug_session_,
+        CHECK_DEREF(actor::ActorKeyedService::Get(service.profile()))
+            .GetJournal(),
+        base::BindRepeating(&SessionControllerImpl::GetActorTaskId,
+                            base::Unretained(this)));
+  }
+#endif  // BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
+
   // Not using AddObserver() because its immediate callback would reach Java on
   // Android before the session is stored. The view starts initializing anyway.
   observers_.AddObserver(session_view_.get());
@@ -142,6 +179,16 @@ SessionControllerImpl::~SessionControllerImpl() {
   GetJournal().Log(
       "TtcSessionEnd",
       actor::JournalDetailsBuilder().Add("state", session_lifecycle_).Build());
+
+#if BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
+  // Ended while `journal_`, which the record logs its open turn to, still
+  // exists. The record ignores whatever `conversation_` still reports while
+  // it's destroyed.
+  if (debug_session_) {
+    CHECK_DEREF(TtcDebugToolsService::Get(GetProfile()))
+        .EndSession(debug_session_);
+  }
+#endif  // BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
 }
 
 SessionJournalImpl& SessionControllerImpl::GetJournal() {
@@ -149,8 +196,11 @@ SessionJournalImpl& SessionControllerImpl::GetJournal() {
 }
 
 DebugSink* SessionControllerImpl::GetDebugSink() {
-  // Nothing records sessions yet.
+#if BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
+  return debug_session_;
+#else
   return nullptr;
+#endif  // BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
 }
 
 void SessionControllerImpl::AddObserver(SessionController::Observer* observer) {
@@ -187,6 +237,18 @@ void SessionControllerImpl::SetSessionLifecycle(SessionLifecycle lifecycle) {
   for (SessionController::Observer& observer : observers_) {
     observer.OnSessionLifecycleChanged(lifecycle);
   }
+  if (session_lifecycle_ == SessionLifecycle::kLive &&
+      base::FeatureList::IsEnabled(kTtcSpeakerVolumeWarning)) {
+    speaker_volume_warning_detector_ =
+        SpeakerVolumeWarningDetector::MaybeCreate(
+            journal_,
+            base::BindRepeating(
+                &SessionControllerImpl::NotifySpeakerVolumeWarning,
+                weak_ptr_factory_.GetWeakPtr()),
+            GetDebugSink());
+  } else if (session_lifecycle_ == SessionLifecycle::kFinished) {
+    hotl_manager_.OnSessionFinished(base::PassKey<SessionControllerImpl>());
+  }
 }
 
 void SessionControllerImpl::SetSessionId(const std::string& session_id) {
@@ -195,18 +257,6 @@ void SessionControllerImpl::SetSessionId(const std::string& session_id) {
 
 Profile* SessionControllerImpl::GetProfile() {
   return service_->profile();
-}
-
-void SessionControllerImpl::ProcessToolCall(
-    const ToolRequest& tool_request,
-    ToolResponseCallback tool_response_callback) {
-  tool_controller_.ProcessToolCall(
-      tool_request,
-      // Unretained is safe: `tool_controller_` is owned by `this` and only runs
-      // the callback while it's alive.
-      base::BindOnce(&SessionControllerImpl::NotifyToolExecutionCompleted,
-                     base::Unretained(this), tool_request.Clone())
-          .Then(std::move(tool_response_callback)));
 }
 
 void SessionControllerImpl::ProcessToolCallBatch(
@@ -266,6 +316,11 @@ void SessionControllerImpl::OnError(ErrorCode error) {
                                    .AddError(error)
                                    .Add("fatal", is_fatal)
                                    .Build());
+#if BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
+  if (debug_session_) {
+    debug_session_->OnError(base::ToString(error));
+  }
+#endif  // BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
 
   if (session_lifecycle_ == SessionLifecycle::kFinished) {
     return;
@@ -320,6 +375,9 @@ void SessionControllerImpl::OnModelAudioEnvelopeReady(
   for (SessionController::Observer& observer : observers_) {
     observer.OnModelAudioEnvelopeReady(envelope);
   }
+  if (speaker_volume_warning_detector_) {
+    speaker_volume_warning_detector_->OnModelAudioEnvelopeReady();
+  }
 }
 
 ToolResponse SessionControllerImpl::NotifyToolExecutionCompleted(
@@ -329,7 +387,37 @@ ToolResponse SessionControllerImpl::NotifyToolExecutionCompleted(
     observer.OnToolExecutionCompleted(tool_request.name, tool_request.arguments,
                                       response.Ok());
   }
+  // TODO(b/591792774): Split SessionController::Observer into category-specific
+  // observer lists (e.g. a dedicated HotlManager observer list) so HotlManager
+  // can observe SessionController directly without reentrancy instead of manual
+  // hooks here and in SetSessionLifecycle().
+  hotl_manager_.OnToolExecutionCompleted(base::PassKey<SessionControllerImpl>(),
+                                         response);
   return response;
+}
+
+void SessionControllerImpl::NotifyPointerLocationsReported(
+    base::span<const gfx::Point> points) {
+  for (SessionController::Observer& observer : observers_) {
+    observer.OnPointerLocationsReported(points);
+  }
+}
+
+void SessionControllerImpl::NotifyHotlConfirmationRequested(
+    base::PassKey<HotlManager>,
+    const HotlConfirmationArgs& args) {
+  for (SessionController::Observer& observer : observers_) {
+    observer.OnHotlConfirmationRequested(args);
+    // Observers must not synchronously resolve or cancel the confirmation.
+    CHECK(hotl_manager_.HasPendingConfirmation());
+  }
+}
+
+void SessionControllerImpl::NotifyHotlConfirmationEnded(
+    base::PassKey<HotlManager>) {
+  for (SessionController::Observer& observer : observers_) {
+    observer.OnHotlConfirmationEnded();
+  }
 }
 
 void SessionControllerImpl::NotifyTranscriptsUpdated() {
@@ -349,9 +437,17 @@ void SessionControllerImpl::OnSpeakerChanged(Speaker speaker) {
       session_lifecycle_ == SessionLifecycle::kFinished) {
     return;
   }
+  const Speaker previous_speaker = speaker_;
   speaker_ = speaker;
-  if (speaker_ == Speaker::kUser) {
+  if (previous_speaker == Speaker::kModel && speaker_ == Speaker::kIdle) {
+    // The model finished its turn. When the user interrupts the model instead,
+    // the speaker goes from the model straight to the user. If the model never
+    // takes a turn, e.g. because the server took a noise for speech, the
+    // request stays open and the user's next speech continues it.
+    awaiting_model_turn_ = false;
+  } else if (speaker_ == Speaker::kUser && !awaiting_model_turn_) {
     user_turn_start_ = base::TimeTicks::Now();
+    awaiting_model_turn_ = true;
   }
   for (SessionController::Observer& observer : observers_) {
     observer.OnSpeakerChanged(speaker_);
@@ -360,6 +456,16 @@ void SessionControllerImpl::OnSpeakerChanged(Speaker speaker) {
 
 Speaker SessionControllerImpl::GetSpeaker() const {
   return speaker_;
+}
+
+bool SessionControllerImpl::CanSaveDebugTrace() const {
+  return SessionJournalImpl::IsInMemoryJournalEnabled();
+}
+
+void SessionControllerImpl::SaveDebugTrace() {
+  service_->SaveDebugTrace(base::PassKey<SessionControllerImpl>(),
+                           GetVoiceFocusedWebContents(),
+                           GetBrowserWindowInterface(), journal_);
 }
 
 bool SessionControllerImpl::SetMicMuted(bool muted) {
@@ -382,6 +488,10 @@ bool SessionControllerImpl::IsMicMuted() const {
   return app_mic_muted_;
 }
 
+void SessionControllerImpl::AnswerHotlConfirmationAsync(bool approved) {
+  hotl_manager_.AnswerConfirmationAsync(approved);
+}
+
 void SessionControllerImpl::EndSessionAsync() {
   SetSessionLifecycle(SessionLifecycle::kFinished);
 
@@ -393,6 +503,7 @@ void SessionControllerImpl::EndSessionAsync() {
 
 void SessionControllerImpl::SendTextInput(const std::string& text) {
   user_turn_start_ = base::TimeTicks::Now();
+  awaiting_model_turn_ = true;
   conversation_->SendTextInput(text);
 }
 
@@ -437,33 +548,49 @@ void SessionControllerImpl::EnsureActorTaskCreated() {
 }
 
 void SessionControllerImpl::OnPageContextFetched(
+    content::Page& page,
     const PageContextResult& result) {
+  // `page` is guaranteed to be the primary page of
+  // `GetVoiceFocusedWebContents()` because:
+  //
+  //  a) `page_context_monitor_` is guaranteed to be monitoring
+  //     `GetVoiceFocusedWebContents()`
+  //  b) `page_context_monitor_` will only run this callback with the primary
+  //     page of its observed WebContents
+  content::WebContents* contents = GetVoiceFocusedWebContents();
+  CHECK(contents);
+  CHECK_EQ(&contents->GetPrimaryPage(), &page);
+
   if (!result.has_value()) {
-    // Replace the model's context with just the tab, so that it doesn't keep
-    // using context of a page that's no longer shown. Only share the origin of
-    // a page whose context may not be shared.
-    // TODO(b/555804152): Tell the model why there's no page content.
-    content::WebContents* contents = GetVoiceFocusedWebContents();
-    if (!contents) {
+#if BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
+    if (debug_session_) {
+      debug_session_->OnPageContextFetchFailed(
+          contents->GetLastCommittedURL(),
+          result.error().ToFetchPageContextError());
+    }
+#endif  // BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
+    // Share nothing about a page whose context may not be shared, only that it
+    // is restricted.
+    if (result.error().restriction.has_value()) {
+      conversation_->SendContextUpdate(
+          RestrictedPageContext{*result.error().restriction});
       return;
     }
-    content::RenderFrameHost* main_frame = contents->GetPrimaryMainFrame();
-    if (result.error() == page_content_annotations::FetchPageContextError::
-                              kPageContextNotEligible) {
-      conversation_->SendContextUpdate(
-          main_frame->GetLastCommittedOrigin().GetURL(),
-          /*title=*/std::string(), /*apc=*/{});
-    } else {
-      conversation_->SendContextUpdate(main_frame->GetLastCommittedURL(),
-                                       base::UTF16ToUTF8(contents->GetTitle()),
-                                       /*apc=*/{});
-    }
+    // Replace the model's context with just the tab, so that it doesn't keep
+    // using context of a page that's no longer shown, or whose content isn't
+    // available (e.g. a PDF).
+    content::RenderFrameHost& main_frame = page.GetMainDocument();
+    conversation_->SendContextUpdate(SharedPageContext(TabContextInfo(
+        main_frame.GetLastCommittedURL(),
+        base::UTF16ToUTF8(contents->GetTitle()), page.GetContentsMimeType())));
     return;
   }
   const optimization_guide::proto::AnnotatedPageContent& apc =
       result->annotated_page_content->data;
-  conversation_->SendContextUpdate(GURL(apc.main_frame_data().url()),
-                                   apc.main_frame_data().title(), apc);
+  conversation_->SendContextUpdate(SharedPageContext(
+      TabContextInfo(GURL(apc.main_frame_data().url()),
+                     apc.main_frame_data().title(), page.GetContentsMimeType()),
+      apc));
 }
 
 void SessionControllerImpl::OnInactivityTimeout() {
@@ -492,6 +619,20 @@ void SessionControllerImpl::OnSessionEndConditionDetected(
                        .Add("reason", SessionEndReasonToString(reason))
                        .Build());
   EndSessionAsync();
+}
+
+void SessionControllerImpl::NotifySpeakerVolumeWarning(
+    SpeakerVolumeWarning warning) {
+  if (session_lifecycle_ == SessionLifecycle::kFinished) {
+    return;
+  }
+  GetJournal().Log("TtcSpeakerVolumeWarning",
+                   actor::JournalDetailsBuilder()
+                       .Add("warning", SpeakerVolumeWarningToString(warning))
+                       .Build());
+  for (SessionController::Observer& observer : observers_) {
+    observer.OnSpeakerVolumeWarning(warning);
+  }
 }
 
 }  // namespace ttc

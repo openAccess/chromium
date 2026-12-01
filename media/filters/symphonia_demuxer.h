@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/functional/callback.h"
@@ -28,6 +29,8 @@
 #include "media/base/media_log.h"
 #include "media/base/media_track.h"
 #include "media/base/pipeline_status.h"
+#include "media/base/ranges.h"
+#include "media/base/timestamp_constants.h"
 #include "media/filters/symphonia_data_source_bridge.h"
 #include "media/filters/symphonia_demuxer_stream.h"
 #include "third_party/rust/cxx/v1/cxx.h"
@@ -38,7 +41,7 @@ class DataSource;
 class MediaTracks;
 struct SymphoniaDemuxerBridge;
 struct SymphoniaReadPacketResult;
-struct SymphoniaSeekResult;
+struct SymphoniaTimedSeekResult;
 struct SymphoniaTrackInfo;
 
 // A `Demuxer` backed by the Symphonia Rust media library, accessed through the
@@ -60,28 +63,90 @@ struct SymphoniaTrackInfo;
 //
 // What works now:
 // - Probing all container formats and starting the first supported audio track.
+// - Audio decoder config metadata: codec delay (including Opus pre-skip), seek
+//   preroll (80 ms for Opus), and channel layout configurations (including
+//   discrete multichannel layouts).
 // - Reading packets, including gapless trimming represented by discard padding.
+// - Reporting buffered time ranges to `DemuxerHost`.
 // - Seeking, aborting reads, and enabling/disabling tracks.
 //
 // What does not work yet:
-// - Video tracks - ignored; TODO(crbug.com/583934381).
+// - Video tracks - files with video fall back (see below), or are played audio
+//   only if no fallback is available; TODO(crbug.com/583934381).
 // - Encrypted media - `encrypted_media_init_data_cb` is never invoked;
 //   TODO(crbug.com/583935700).
-// - Mid-stream config changes (TODO(crbug.com/583935452),
-//   TODO(crbug.com/583934912)) and bitstream conversions
+// - Mid-stream config changes other than a new chained Ogg stream
+//   (TODO(crbug.com/583934912)) and bitstream conversions
 //   (TODO(crbug.com/583935590)).
 // - Packet side data, excluding discard padding; TODO(crbug.com/583935113).
 // - Non-zero start time (TODO(crbug.com/583934943)) and timeline offsets
 //   (TODO(crbug.com/583936230)).
-// - Re-enabling tracks at the current playback time - currently resumes at the
-//   current demuxing position; TODO(crbug.com/583935964).
 class MEDIA_EXPORT SymphoniaDemuxer : public Demuxer {
  public:
+  // Outcome of `Initialize()`, recorded to the
+  // Media.Audio.Symphonia.DemuxerInitResult{Container} histograms. These values
+  // are persisted to logs. Entries should not be renumbered and numeric values
+  // should never be reused.
+  // LINT.IfChange(SymphoniaDemuxerInitResult)
+  enum class InitOutcome {
+    kSuccess = 0,
+    kFallbackSniffedContainerDisabled = 1,
+    kFallbackProbedContainerDisabled = 2,
+    kFallbackVideoTrack = 3,
+    // Deprecated: split into kErrorProbe, kErrorRead, and kErrorNoStreams.
+    kErrorDeprecated = 4,
+    kErrorProbe = 5,
+    kErrorRead = 6,
+    kErrorNoStreams = 7,
+    kMaxValue = kErrorNoStreams,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/media/enums.xml:SymphoniaDemuxerInitResult)
+
+  // Outcome of a seek operation, recorded to
+  // Media.Symphonia.Demuxer.SeekStatus.{Container}. These values are persisted
+  // to logs. Entries should not be renumbered and numeric values should never
+  // be reused.
+  // LINT.IfChange(SymphoniaDemuxerSeekStatus)
+  enum class SeekOutcome {
+    kOk = 0,
+    kOutOfRange = 1,
+    kReadError = 2,
+    kParseError = 3,
+    kAborted = 4,
+    kOtherError = 5,
+    kMaxValue = kOtherError,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/media/enums.xml:SymphoniaDemuxerSeekStatus)
+
+  // Mid-stream packet read outcome, recorded to
+  // Media.Symphonia.Demuxer.ReadStatus.{Container}. These values are persisted
+  // to logs. Entries should not be renumbered and numeric values should never
+  // be reused.
+  // LINT.IfChange(SymphoniaDemuxerReadStatus)
+  enum class ReadOutcome {
+    kOk = 0,
+    kEos = 1,
+    kTruncatedParseError = 2,
+    kFatalParseError = 3,
+    kReadError = 4,
+    kAborted = 5,
+    kMaxValue = kAborted,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/media/enums.xml:SymphoniaDemuxerReadStatus)
+
+  // If `allow_fallback` is true, initialization reports
+  // `DEMUXER_ERROR_SYMPHONIA_UNSUPPORTED` for media that Symphonia demuxing is
+  // not enabled for (see `IsSymphoniaDemuxingEnabledForContainer()`) or that
+  // has a video track, after releasing `data_source` without stopping it, so
+  // the owner can play it with another demuxer. If false, Symphonia demuxes
+  // whatever it can, and other media fails with a regular error.
   SymphoniaDemuxer(const scoped_refptr<base::SequencedTaskRunner>& task_runner,
                    DataSource* data_source,
                    const EncryptedMediaInitDataCB& encrypted_media_init_data_cb,
                    MediaTracksUpdatedCB media_tracks_updated_cb,
-                   std::unique_ptr<MediaLog> media_log);
+                   std::unique_ptr<MediaLog> media_log,
+                   bool allow_fallback,
+                   bool is_local_file = false);
 
   SymphoniaDemuxer(const SymphoniaDemuxer&) = delete;
   SymphoniaDemuxer& operator=(const SymphoniaDemuxer&) = delete;
@@ -116,6 +181,7 @@ class MEDIA_EXPORT SymphoniaDemuxer : public Demuxer {
     int64_t duration_us = 0;
     std::string container_name;
     rust::Vec<SymphoniaTrackInfo> tracks;
+    base::TimeDelta probe_time;
 
     // Normally moved into `demuxer_bridge_`. If `Stop()` or
     // `AbortPendingReads()` drops the init reply, it is freed on the media
@@ -124,14 +190,29 @@ class MEDIA_EXPORT SymphoniaDemuxer : public Demuxer {
     rust::Box<SymphoniaDemuxerBridge> demuxer_bridge;
   };
 
-  // The probe result, or Symphonia's error message if probing failed.
-  using InitResultOrError = base::expected<InitResult, std::string>;
+  // Why initialization failed on the blocking task runner.
+  struct InitFailure {
+    // `DEMUXER_ERROR_SYMPHONIA_UNSUPPORTED` means Symphonia demuxing is not
+    // enabled for `sniffed_container`.
+    PipelineStatus status;
+    // The container found at the start of the stream, or `kContainerUnknown`
+    // if the stream could not be read.
+    container_names::MediaContainerName sniffed_container =
+        container_names::MediaContainerName::kContainerUnknown;
+    InitOutcome outcome = InitOutcome::kErrorProbe;
+  };
+
+  // The probe result, or why initialization failed.
+  using InitResultOrError = base::expected<InitResult, InitFailure>;
 
   // Runs on `blocking_task_runner`. Asks Symphonia to probe the container
-  // read through `source_bridge`.
+  // read through `source_bridge`. If `allow_fallback` is true, first checks
+  // that Symphonia demuxing is enabled for the container at the start of the
+  // stream.
   static InitResultOrError InitializeOnBlockingSequence(
       const scoped_refptr<base::SequencedTaskRunner>& blocking_task_runner,
-      SymphoniaDataSourceBridge* source_bridge);
+      SymphoniaDataSourceBridge* source_bridge,
+      bool allow_fallback);
 
   // Creates a stream for an audio `track`, adding it to `media_tracks`. Tracks
   // with an unsupported codec or an invalid config are skipped.
@@ -148,30 +229,62 @@ class MEDIA_EXPORT SymphoniaDemuxer : public Demuxer {
   // Replies from the blocking task runner, run on the media sequence.
   void OnInitializeDone(InitResultOrError result);
   void OnReadPacketDone(SymphoniaReadPacketResult packet_result);
-  void OnSeekDone(SymphoniaSeekResult seek_result);
+  void OnSeekDone(SymphoniaTimedSeekResult seek_result);
+  void OnTrackChangeSeekDone(SymphoniaTimedSeekResult seek_result);
+
+  void RecordReadOutcome(ReadOutcome outcome);
+  void RecordSeekMetrics(const SymphoniaTimedSeekResult& seek_result);
 
   // Ends every stream, and sets the duration from the packets read so far if
   // the container did not report one.
   void OnEndOfStream();
 
+  // Handles a new stream starting mid-playback (e.g. chained Ogg) with the
+  // container's new `tracks`.
+  void OnStreamResetRequired(const rust::Vec<SymphoniaTrackInfo>& tracks);
+
   // Reports a fatal error to the `DemuxerHost`.
   void OnDemuxerError(PipelineStatus status);
+
+  // Completes initialization with `DEMUXER_ERROR_SYMPHONIA_UNSUPPORTED` so that
+  // `DemuxerManager` falls back to FFmpegDemuxer, and records `outcome` and
+  // `container` to UMA. Releases `data_source_` without stopping it, so the
+  // fallback demuxer can read it.
+  void FailInitializationForFallback(
+      InitOutcome outcome,
+      container_names::MediaContainerName container,
+      std::string_view reason);
 
   const scoped_refptr<base::SequencedTaskRunner> media_task_runner_;
   const scoped_refptr<base::SequencedTaskRunner> blocking_task_runner_;
   const MediaTracksUpdatedCB media_tracks_updated_cb_;
   const std::unique_ptr<MediaLog> media_log_;
+  const bool allow_fallback_;
+  const bool is_local_file_;
 
   raw_ptr<DataSource> data_source_ = nullptr;
   raw_ptr<DemuxerHost> host_ = nullptr;
 
   std::vector<std::unique_ptr<SymphoniaDemuxerStream>> streams_;
+  // When a chained stream (e.g. chained Ogg) starts with a new track ID,
+  // packets with this ID are routed to `streams_[0]`.
+  std::optional<uint32_t> chained_track_id_;
+
   // `kInfiniteDuration` until end of stream if the container does not report
   // a duration.
   base::TimeDelta duration_;
+  // True after a chained stream reset (`OnStreamResetRequired()`). Symphonia's
+  // Ogg reader probes only the first stream's duration, so chained streams
+  // raise `duration_` as later links run past it.
+  bool has_chained_stream_ = false;
   // End time of the latest packet read so far, used to set the duration at end
   // of stream.
   base::TimeDelta max_packet_end_time_;
+  // End time of the latest packet added to `buffered_ranges_` in the current
+  // contiguous read run, or `kNoTimestamp` before any packet (and after a
+  // `Seek()`).
+  base::TimeDelta last_buffered_timestamp_ = kNoTimestamp;
+  Ranges<base::TimeDelta> buffered_ranges_;
   // Atomic because `OnInitializeDone()` sets it on the media sequence, while
   // `DemuxerManager::GetContainerForMetrics()` reads it from the main thread.
   std::atomic<container_names::MediaContainerName> container_name_{
@@ -184,9 +297,15 @@ class MEDIA_EXPORT SymphoniaDemuxer : public Demuxer {
 
   PipelineStatusCallback pending_init_cb_;
   PipelineStatusCallback pending_seek_cb_;
+  // Set while seeking to the current time after a track is re-enabled; runs
+  // the `TrackChangeCB` for that change.
+  base::OnceClosure pending_track_change_cb_;
   bool is_read_pending_ = false;
   bool is_eos_ = false;
   bool is_stopped_ = false;
+  bool has_read_packet_ = false;
+  bool has_recorded_terminal_read_outcome_ = false;
+  bool has_recorded_read_error_ = false;
 
   // Detached in the constructor so that it binds to the media sequence on the
   // first call there.

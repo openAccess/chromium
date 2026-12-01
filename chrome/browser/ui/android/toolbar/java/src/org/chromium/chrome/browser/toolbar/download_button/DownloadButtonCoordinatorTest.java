@@ -18,6 +18,9 @@ import static org.robolectric.Shadows.shadowOf;
 import android.app.Activity;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewStub;
 import android.widget.FrameLayout;
@@ -33,7 +36,9 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
+import org.robolectric.shadows.ShadowLooper;
 
+import org.chromium.base.Callback;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
@@ -69,7 +74,7 @@ public class DownloadButtonCoordinatorTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     @Mock private ThemeColorProvider mThemeColorProvider;
-    @Mock private Runnable mOnButtonClickedRunnable;
+    @Mock private Callback<Boolean> mOnButtonClickedCallback;
     @Mock private Runnable mOnVisibilityChangedRunnable;
     @Mock private DownloadProgressRingDrawable mRing;
 
@@ -88,6 +93,7 @@ public class DownloadButtonCoordinatorTest {
         mViewStub = new ViewStub(mActivity);
         mViewStub.setLayoutResource(R.layout.download_toolbar_button);
         root.addView(mViewStub);
+        mActivity.setContentView(root);
 
         mIncognitoStateProvider = new IncognitoStateProvider();
 
@@ -97,7 +103,7 @@ public class DownloadButtonCoordinatorTest {
                         mViewStub,
                         mThemeColorProvider,
                         mIncognitoStateProvider,
-                        mOnButtonClickedRunnable,
+                        mOnButtonClickedCallback,
                         mOnVisibilityChangedRunnable,
                         mStateSupplier);
     }
@@ -125,6 +131,17 @@ public class DownloadButtonCoordinatorTest {
     private static void assertTint(ColorStateList expected, DownloadButtonView view) {
         assertEquals(
                 expected.getDefaultColor(), view.getButton().getImageTintList().getDefaultColor());
+    }
+
+    private static void dispatchTouch(View target, int source, int action) {
+        dispatchTouchAt(target, source, action, target.getWidth() / 2f, target.getHeight() / 2f);
+    }
+
+    private static void dispatchTouchAt(View target, int source, int action, float x, float y) {
+        MotionEvent event = MotionEvent.obtain(0, 0, action, x, y, /* metaState= */ 0);
+        event.setSource(source);
+        target.dispatchTouchEvent(event);
+        event.recycle();
     }
 
     @Test
@@ -194,10 +211,52 @@ public class DownloadButtonCoordinatorTest {
     }
 
     @Test
-    public void testClickHandling() {
+    public void testClickHandling_touchscreenReportsTrue() {
         DownloadButtonView view = showAndGetView();
+        ShadowLooper.idleMainLooper();
+
+        dispatchTouch(view, InputDevice.SOURCE_TOUCHSCREEN, MotionEvent.ACTION_DOWN);
+        dispatchTouch(view, InputDevice.SOURCE_TOUCHSCREEN, MotionEvent.ACTION_UP);
+        ShadowLooper.idleMainLooper();
+        verify(mOnButtonClickedCallback).onResult(true);
+    }
+
+    @Test
+    public void testClickHandling_mouseAndDirectClickReportFalse() {
+        DownloadButtonView view = showAndGetView();
+        ShadowLooper.idleMainLooper();
+
         view.getButton().performClick();
-        verify(mOnButtonClickedRunnable).run();
+        dispatchTouch(view, InputDevice.SOURCE_MOUSE, MotionEvent.ACTION_DOWN);
+        dispatchTouch(view, InputDevice.SOURCE_MOUSE, MotionEvent.ACTION_UP);
+        ShadowLooper.idleMainLooper();
+        verify(mOnButtonClickedCallback, times(2)).onResult(false);
+    }
+
+    @Test
+    public void testClickHandling_abortedTouchDoesNotLeak() {
+        DownloadButtonView view = showAndGetView();
+        ShadowLooper.idleMainLooper();
+
+        // Cancelled touchscreen press.
+        dispatchTouch(view, InputDevice.SOURCE_TOUCHSCREEN, MotionEvent.ACTION_DOWN);
+        dispatchTouch(view, InputDevice.SOURCE_TOUCHSCREEN, MotionEvent.ACTION_CANCEL);
+        view.getButton().performClick();
+
+        // Dragged off without clicking or ACTION_CANCEL.
+        dispatchTouch(view, InputDevice.SOURCE_TOUCHSCREEN, MotionEvent.ACTION_DOWN);
+        dispatchTouchAt(view, InputDevice.SOURCE_TOUCHSCREEN, MotionEvent.ACTION_MOVE, -100, -100);
+        dispatchTouchAt(view, InputDevice.SOURCE_TOUCHSCREEN, MotionEvent.ACTION_UP, -100, -100);
+        ShadowLooper.idleMainLooper();
+        view.getButton().performClick();
+
+        // Key press after touch DOWN.
+        dispatchTouch(view, InputDevice.SOURCE_TOUCHSCREEN, MotionEvent.ACTION_DOWN);
+        view.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER));
+        view.getButton().performClick();
+
+        verify(mOnButtonClickedCallback, times(3)).onResult(false);
+        verifyNoMoreInteractions(mOnButtonClickedCallback);
     }
 
     @Test
@@ -224,7 +283,8 @@ public class DownloadButtonCoordinatorTest {
     public void testOnTintChanged_updatesView() {
         DownloadButtonView view = showAndGetView();
         ColorStateList newTint = ColorStateList.valueOf(Color.RED);
-        mCoordinator.onTintChanged(null, newTint, BrandedColorScheme.APP_DEFAULT);
+        mCoordinator.onTintChanged(
+                null, newTint, /* unfocusedAlpha= */ 1.0f, BrandedColorScheme.APP_DEFAULT);
         assertTint(newTint, view);
     }
 
@@ -232,14 +292,16 @@ public class DownloadButtonCoordinatorTest {
     public void testActiveState_usesAccentTint() {
         DownloadButtonView view = showAndGetView();
         ColorStateList themeTint = ColorStateList.valueOf(Color.RED);
-        mCoordinator.onTintChanged(null, themeTint, BrandedColorScheme.APP_DEFAULT);
+        mCoordinator.onTintChanged(
+                null, themeTint, /* unfocusedAlpha= */ 1.0f, BrandedColorScheme.APP_DEFAULT);
 
         mStateSupplier.set(SHOWN_ACTIVE);
         assertTint(colorStateList(R.color.default_icon_color_accent1_tint_list), view);
 
         // A theme change while active must not override the accent.
         ColorStateList otherThemeTint = ColorStateList.valueOf(Color.BLUE);
-        mCoordinator.onTintChanged(null, otherThemeTint, BrandedColorScheme.APP_DEFAULT);
+        mCoordinator.onTintChanged(
+                null, otherThemeTint, /* unfocusedAlpha= */ 1.0f, BrandedColorScheme.APP_DEFAULT);
         assertTint(colorStateList(R.color.default_icon_color_accent1_tint_list), view);
 
         // Back to inactive restores the latest theme tint.
@@ -251,7 +313,10 @@ public class DownloadButtonCoordinatorTest {
     public void testActiveState_incognitoBranded_usesIncognitoAccent() {
         DownloadButtonView view = showAndGetView();
         mCoordinator.onTintChanged(
-                null, ColorStateList.valueOf(Color.RED), BrandedColorScheme.INCOGNITO);
+                null,
+                ColorStateList.valueOf(Color.RED),
+                /* unfocusedAlpha= */ 1.0f,
+                BrandedColorScheme.INCOGNITO);
         mStateSupplier.set(SHOWN_ACTIVE);
         assertTint(colorStateList(R.color.default_icon_color_blue_light), view);
     }
@@ -304,7 +369,7 @@ public class DownloadButtonCoordinatorTest {
         PropertyModel model = new PropertyModel.Builder(DownloadButtonProperties.ALL_KEYS).build();
         DownloadButtonMediator mediator =
                 new DownloadButtonMediator(
-                        mActivity, model, mThemeColorProvider, mOnButtonClickedRunnable);
+                        mActivity, model, mThemeColorProvider, mOnButtonClickedCallback);
 
         // Hidden by default: arrow-and-tray glyph, no ring, no badge.
         assertIconRingAndBadge(model, R.drawable.ic_download, RingStatus.IDLE, /* badge= */ 0);
@@ -404,6 +469,41 @@ public class DownloadButtonCoordinatorTest {
     }
 
     @Test
+    public void testContentDescriptionAndTooltip_followState() {
+        // Paused downloads still count as in progress, as on desktop.
+        DownloadButtonView view = showAndGetView();
+        assertDescriptionAndTooltip("1 download in progress", view);
+
+        mStateSupplier.set(
+                state(
+                        IconState.PROGRESS,
+                        /* isActive= */ true,
+                        /* downloadCount= */ 3,
+                        /* progressPercent= */ 50,
+                        /* progressCertain= */ true));
+        assertDescriptionAndTooltip("3 downloads in progress", view);
+
+        // An unactioned completion is called out until the icon goes inactive.
+        mStateSupplier.set(
+                state(
+                        IconState.COMPLETE,
+                        /* isActive= */ true,
+                        /* downloadCount= */ 0,
+                        /* progressPercent= */ 0,
+                        /* progressCertain= */ true));
+        assertDescriptionAndTooltip("New download available", view);
+
+        mStateSupplier.set(
+                state(
+                        IconState.COMPLETE,
+                        /* isActive= */ false,
+                        /* downloadCount= */ 0,
+                        /* progressPercent= */ 0,
+                        /* progressCertain= */ true));
+        assertDescriptionAndTooltip("Downloads", view);
+    }
+
+    @Test
     public void testRingColors_followTintAndThemeColor() {
         DownloadButtonView view = showAndGetView();
         view.setRingForTesting(mRing);
@@ -412,6 +512,7 @@ public class DownloadButtonCoordinatorTest {
         mCoordinator.onTintChanged(
                 /* tint= */ null,
                 /* activityFocusTint= */ ColorStateList.valueOf(Color.RED),
+                /* unfocusedAlpha= */ 1.0f,
                 BrandedColorScheme.APP_DEFAULT);
         verify(mRing)
                 .setColors(
@@ -459,6 +560,11 @@ public class DownloadButtonCoordinatorTest {
 
     private static void assertIcon(int expectedResId, DownloadButtonView view) {
         assertEquals(expectedResId, shadowOf(view.getButton().getDrawable()).getCreatedFromResId());
+    }
+
+    private static void assertDescriptionAndTooltip(String expected, DownloadButtonView view) {
+        assertEquals(expected, view.getButton().getContentDescription());
+        assertEquals(expected, view.getButton().getTooltipText());
     }
 
     private static void assertIconRingAndBadge(

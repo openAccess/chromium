@@ -40,9 +40,9 @@ import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.components.search_engines.TemplateUrlService.TemplateUrlServiceObserver;
 import org.chromium.content_public.browser.GestureListenerManager;
 import org.chromium.content_public.browser.GestureStateListener;
-import org.chromium.content_public.browser.SelectionClient;
-import org.chromium.content_public.browser.SelectionPopupController;
 import org.chromium.content_public.browser.WebContents;
+import org.chromium.content_public.browser.selection.SelectionClient;
+import org.chromium.content_public.browser.selection.SelectionPopupController;
 import org.chromium.net.NetworkChangeNotifier;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.url.GURL;
@@ -133,7 +133,6 @@ public class ContextualSearchTabHelper
         return tab.getUserDataHost().getUserData(USER_DATA_KEY);
     }
 
-    @VisibleForTesting
     public static void clearNativeHelperMapForTesting() {
         sNativeHelperMap.clear();
     }
@@ -426,9 +425,7 @@ public class ContextualSearchTabHelper
         }
     }
 
-    /**
-     * @return whether Contextual Search is enabled and active in this tab.
-     */
+    /** Returns whether Contextual Search is enabled and active in this tab. */
     private boolean isContextualSearchActive(WebContents webContents) {
         if (CommandLine.getInstance().hasSwitch(ChromeSwitches.DISABLE_CONTEXTUAL_SEARCH)) {
             return false;
@@ -507,9 +504,7 @@ public class ContextualSearchTabHelper
         return true;
     }
 
-    /**
-     * @return Whether the device is online, or we have disabled online-detection.
-     */
+    /** Returns whether the device is online, or we have disabled online-detection. */
     private boolean isDeviceOnline(ContextualSearchManager manager) {
         return ChromeFeatureList.isEnabled(
                         ChromeFeatureList.CONTEXTUAL_SEARCH_DISABLE_ONLINE_DETECTION)

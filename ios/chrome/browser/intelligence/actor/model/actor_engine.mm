@@ -12,7 +12,9 @@
 #import "base/check_deref.h"
 #import "base/check_op.h"
 #import "base/functional/bind.h"
+#import "base/location.h"
 #import "base/strings/stringprintf.h"
+#import "base/task/sequenced_task_runner.h"
 #import "base/types/pass_key.h"
 #import "components/actor/core/safety_list_manager.h"
 #import "components/actor/public/mojom/actor_types.mojom.h"
@@ -203,6 +205,8 @@ ActorEngine::ActorEngine(ExecutionUpdatesDelegate* execution_updates_delegate,
       origin_gating_delegate_(
           owner_task_->policy_checker(),
           base::BindRepeating(&ActorTask::ConfirmNavigationToOrigin,
+                              base::Unretained(owner_task_)),
+          base::BindRepeating(&ActorTask::RequestUserConfirmationForNavigation,
                               base::Unretained(owner_task_))),
       form_filling_handler_(ActorTaskFormFillingHandler::Create(
           base::PassKey<ActorEngine>(),
@@ -242,6 +246,7 @@ void ActorEngine::Act(std::vector<std::unique_ptr<ActorToolRequest>> actions,
 void ActorEngine::CancelOngoingAndPendingActions(
     ActorEngine::EngineResult reason) {
   weak_ptr_factory_.InvalidateWeakPtrs();
+  deferred_finish_tool_invoke_.Reset();
   action_sequence_.clear();
 
   tool_controller_->Cancel();
@@ -262,15 +267,39 @@ void ActorEngine::FailCurrentTool(mojom::ActionResultCode reason) {
     return;
   }
 
+  if (deferred_finish_tool_invoke_) {
+    deferred_finish_tool_invoke_ = base::BindOnce(
+        &ActorEngine::FinishedToolInvoke, weak_ptr_factory_.GetWeakPtr(),
+        ActionResult(ToolExecutionResult(reason)));
+    return;
+  }
+
   tool_controller_->FailCurrentTool(reason);
 }
 
 void ActorEngine::PauseOngoingActions() {
-  // TODO(crbug.com/548051839): Support pausing in-progress tool actions.
+  tool_controller_->Pause();
 }
 
 void ActorEngine::DidUninterruptTask() {
-  // TODO(crbug.com/548051839): Support resuming deferred tool invoke.
+  tool_controller_->Resume();
+  if (deferred_finish_tool_invoke_) {
+    // Post asynchronously rather than running inline so earlier queued tasks on
+    // this sequence (such as delivering a navigation policy decision to WebKit)
+    // execute before advancing to the next action.
+    // `FlushDeferredFinishToolInvoke` re-checks that `owner_task_` is in
+    // `kActing` in case another confirmation begins first.
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&ActorEngine::FlushDeferredFinishToolInvoke,
+                                  weak_ptr_factory_.GetWeakPtr()));
+  }
+}
+
+void ActorEngine::FlushDeferredFinishToolInvoke() {
+  if (deferred_finish_tool_invoke_ &&
+      owner_task_->GetState() == ActorTaskState::kActing) {
+    std::move(deferred_finish_tool_invoke_).Run();
+  }
 }
 
 #pragma mark - ToolDelegate
@@ -295,13 +324,13 @@ ActorTaskFormFillingHandler* ActorEngine::GetActorTaskFormFillingHandler() {
 }
 
 void ActorEngine::InterruptFromTool() {
-  CHECK(owner_task_);
-  owner_task_->InterruptForTool(base::PassKey<ActorEngine>());
+  tool_controller_->PostTaskForActiveTool(base::BindOnce(
+      &ActorEngine::DoInterruptFromTool, weak_ptr_factory_.GetWeakPtr()));
 }
 
 void ActorEngine::UninterruptFromTool() {
-  CHECK(owner_task_);
-  owner_task_->UninterruptForTool(base::PassKey<ActorEngine>());
+  tool_controller_->PostTaskForActiveTool(base::BindOnce(
+      &ActorEngine::DoUninterruptFromTool, weak_ptr_factory_.GetWeakPtr()));
 }
 
 bool ActorEngine::IsWindowIdValid(int32_t window_id) {
@@ -518,6 +547,13 @@ void ActorEngine::OnToolExecutionComplete(ToolExecutionResult result) {
 }
 
 void ActorEngine::FinishedToolInvoke(ActionResult result) {
+  if (owner_task_->GetState() == ActorTaskState::kWaitingOnUser) {
+    deferred_finish_tool_invoke_ =
+        base::BindOnce(&ActorEngine::FinishedToolInvoke,
+                       weak_ptr_factory_.GetWeakPtr(), std::move(result));
+    return;
+  }
+
   bool success = result.tool_result.IsOk();
 
   if (!success) {
@@ -534,7 +570,6 @@ void ActorEngine::FinishedToolInvoke(ActionResult result) {
     action_results_.push_back(std::move(result));
   }
 
-  // TODO(crbug.com/496195979): Add UI post-invoke.
   SetState(State::kUiPostInvoke);
   FinishedUiPostInvoke(ActionResult(ToolExecutionResult::Ok()));
 }
@@ -618,8 +653,17 @@ void ActorEngine::OnPreExecutionChecksComplete() {
   // TODO(crbug.com/503072595): Add tool verification.
   SetState(State::kToolVerify);
 
-  // TODO(crbug.com/496195979): Add UI pre-invoke.
   UiPreInvoke();
+}
+
+void ActorEngine::DoInterruptFromTool() {
+  CHECK(owner_task_);
+  owner_task_->InterruptForTool(base::PassKey<ActorEngine>());
+}
+
+void ActorEngine::DoUninterruptFromTool() {
+  CHECK(owner_task_);
+  owner_task_->UninterruptForTool(base::PassKey<ActorEngine>());
 }
 
 void ActorEngine::AddWritableMainframeOrigins(

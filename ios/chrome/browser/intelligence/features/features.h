@@ -24,17 +24,6 @@ BASE_DECLARE_FEATURE(kEnhancedCalendar);
 // Returns true if enhanced calendar is enabled.
 bool IsEnhancedCalendarEnabled();
 
-// Feature flag controlling the proactive suggestions framework.
-BASE_DECLARE_FEATURE(kProactiveSuggestionsFramework);
-
-// Returns true if the proactive suggestions framework is enabled.
-bool IsProactiveSuggestionsFrameworkEnabled();
-
-// Returns true if the popup blocker feature is enabled within the proactive
-// suggestions framework.
-bool IsProactiveSuggestionsFrameworkPopupBlockerEnabled();
-extern const char kProactiveSuggestionsFrameworkPopupBlocker[];
-
 // Page action menu feature flag, used to roll out and toggle in chrome://flags.
 BASE_DECLARE_FEATURE(kPageActionMenu);
 
@@ -189,6 +178,14 @@ bool IsGeminiEligibilityAblationEnabled();
 
 // Feature flag for Gemini Live.
 BASE_DECLARE_FEATURE(kGeminiLive);
+
+// Feature flag to allow Gemini Live when `kIOSGeminiBottomSheetMigration` is
+// enabled. This is useful for running Gemini Live experiments excluding
+// `kIOSGeminiBottomSheetMigration` users, or experiments that combine
+// `kIOSGeminiBottomSheetMigration` and Gemini Live.
+BASE_DECLARE_FEATURE(kEnableGeminiLiveInBottomSheet);
+
+// Returns true if Gemini Live is enabled.
 bool IsGeminiLiveEnabled();
 
 // Parameter to skip the Gemini Live FRE intro.
@@ -259,8 +256,19 @@ bool ActorDisablesInputDuringActuation();
 // Feature flag controlling Actor origin gating.
 BASE_DECLARE_FEATURE(kActorOriginGating);
 
+// Feature parameter controlling whether uncached navigation responses prompt
+// the user for confirmation directly.
+extern const char kActorOriginGatingPromptUserForNavigationToNewOriginsParam[];
+BASE_DECLARE_FEATURE_PARAM(
+    bool,
+    kActorOriginGatingPromptUserForNavigationToNewOrigins);
+
 // Returns true if Actor origin gating is enabled.
 bool IsActorOriginGatingEnabled();
+
+// Returns true if uncached navigations to new origins should prompt the user
+// for confirmation.
+bool ShouldPromptUserForActorNavigationToNewOrigins();
 
 extern const char kActorOriginGatingExplicitParam[];
 extern const char kActorOriginGatingImplicitParam[];
@@ -270,6 +278,31 @@ bool IsActorOriginGatingForExplicitNavigationEnabled();
 
 // Returns true if origin gating is enabled for implicit navigations.
 bool IsActorOriginGatingForImplicitNavigationEnabled();
+
+// Feature flag for suppressing disruptive UI and auto-rejecting
+// permission-gated web API requests while an actor task is actuating the tab,
+// controlled via per-category feature parameters.
+//
+// Mirrors the Desktop equivalent at
+// https://source.chromium.org/chromium/chromium/src/+/main:components/permissions/features.cc;l=92.
+BASE_DECLARE_FEATURE(kActorSuppressDialogs);
+
+// Returns true if actor dialog suppression is enabled.
+bool IsActorSuppressDialogsEnabled();
+
+// Feature parameter for `kActorSuppressDialogs` controlling whether
+// permission-gated web API requests (such as camera, microphone, and
+// geolocation) are automatically denied while actuating.
+inline constexpr char kActorSuppressDialogsPermissionsParam[] = "permissions";
+BASE_DECLARE_FEATURE_PARAM(bool, kActorSuppressDialogsPermissionsFeatureParam);
+
+// Feature flag for the backgrounded scene rendering mode of tabs controlled by
+// the actor.
+BASE_DECLARE_FEATURE(kActorBackgroundedSceneRenderingMode);
+
+// Returns whether the backgrounded scene rendering mode is enabled for the
+// actor.
+bool IsActorBackgroundedSceneRenderingModeEnabled();
 
 // Feature flag for Model based page classification experiment.
 BASE_DECLARE_FEATURE(kModelBasedPageClassification);
@@ -313,6 +346,8 @@ bool IsGeminiAureusForegroundQuotaRefreshEnabled();
 
 // Feature flag for enabling Gemini actor.
 BASE_DECLARE_FEATURE(kGeminiActor);
+
+// Returns true if Gemini actor is enabled (non-Duo iPhone only).
 bool IsGeminiActorEnabled();
 
 // Parameter to enable or disable backgrounding in Gemini Actor.
@@ -465,19 +500,10 @@ bool IsGeminiCoordinatorTeardownFixEnabled();
 // Feature flag to enable the Gemini FRE experiment.
 BASE_DECLARE_FEATURE(kGeminiFREExperiment);
 
-// Variations of the Lightweight FRE promo title/string.
-enum class GeminiLightweightFREVariant {
-  kConvenience = 0,
-  kPageSharing = 1,
-  kDiverse = 2,
-};
-
 // Feature parameter for Gemini FRE experiment variations.
 extern const char kGeminiFREExperimentParam[];
 extern const char kGeminiFREExperimentParamVisualRich[];
 extern const char kGeminiFREExperimentParamLightweightConvenience[];
-extern const char kGeminiFREExperimentParamLightweightPageSharing[];
-extern const char kGeminiFREExperimentParamLightweightDiverse[];
 
 // Returns true if the Gemini FRE experiment is enabled (any variation).
 bool IsGeminiFREExperimentEnabled();
@@ -485,11 +511,8 @@ bool IsGeminiFREExperimentEnabled();
 // Returns true if the Visual Rich variant is enabled.
 bool IsGeminiVisualRichFREEnabled();
 
-// Returns true if any Lightweight variant is enabled.
+// Returns true if the Lightweight variant is enabled.
 bool IsGeminiLightweightFREEnabled();
-
-// Returns the specific Lightweight variant configured for the experiment.
-GeminiLightweightFREVariant GetGeminiLightweightFREVariant();
 
 // Feature flag for Gemini Experimental Guided Onboarding.
 // Meant for experiments only.
@@ -570,5 +593,12 @@ BASE_DECLARE_FEATURE(kGeminiNativeHeader);
 // Returns true if both `kGeminiNativeHeader` and
 // `kIOSGeminiBottomSheetMigration` are enabled.
 bool IsGeminiNativeHeaderEnabled();
+
+// Passes the Model Quality Logging Service (MQLS) client ID to the embedded
+// Gemini iOS SDK for donated logs.
+BASE_DECLARE_FEATURE(kGeminiModelQualityClientID);
+
+// Returns true if `kGeminiModelQualityClientID` is enabled.
+bool IsGeminiModelQualityClientIDEnabled();
 
 #endif  // IOS_CHROME_BROWSER_INTELLIGENCE_FEATURES_FEATURES_H_

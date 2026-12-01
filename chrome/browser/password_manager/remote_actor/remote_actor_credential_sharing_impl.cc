@@ -22,12 +22,14 @@
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/ui/passwords/remote_actor_selection_dialog_controller.h"
+#include "chrome/common/password_manager/remote_actor_credential_sharing.mojom.h"
 #include "components/keyed_service/core/service_access_type.h"
 #include "components/omnibox/browser/aim_eligibility_service.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/remote_actor/remote_actor_config.h"
 #include "components/password_manager/core/browser/remote_actor/remote_actor_credential_sharing_result.h"
 #include "components/password_manager/core/common/remote_actor/remote_actor_credential_sharing_policy.h"
+#include "components/password_manager/core/common/remote_actor/remote_actor_features.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/child_process_security_policy.h"
 #include "content/public/browser/render_frame_host.h"
@@ -144,6 +146,7 @@ void RemoteActorCredentialSharingImpl::RequestAgentAuthentication(
     const std::string& gaia_id,
     const std::string& domain,
     const std::string& task_id,
+    chrome::mojom::RequestAgentAuthenticationOptionsPtr /*options*/,
     RequestAgentAuthenticationCallback callback) {
   if (!ValidateRequestPreconditions(gaia_id, domain, task_id)) {
     RespondWithError(std::move(callback));
@@ -276,14 +279,18 @@ bool RemoteActorCredentialSharingImpl::ValidateRequestPreconditions(
 }
 
 bool RemoteActorCredentialSharingImpl::HasValidUserActivation() {
-  // Transient activation is always enough.
-  if (render_frame_host().HasTransientUserActivation()) {
+  // Transient activation or a one-time same-site popup activation is always
+  // enough. Query `kRemoteActorCredentialSharingRequireUserActivation` only as
+  // a fallback so user-activated calls do not activate the field trial
+  // prematurely.
+  if (render_frame_host().HasTransientUserActivation() ||
+      ConsumePopupUserActivation()) {
     return true;
   }
+  return !features::RemoteActorCredentialSharingRequireUserActivationEnabled();
+}
 
-  // Without transient activation, we'll determine whether we're in a popup
-  // with a same-site opener created through transient activation, and consume
-  // it to allow access to the API.
+bool RemoteActorCredentialSharingImpl::ConsumePopupUserActivation() {
   content::WebContents* web_contents =
       content::WebContents::FromRenderFrameHost(&render_frame_host());
   bool is_new_popup =

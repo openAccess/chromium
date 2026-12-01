@@ -22,9 +22,11 @@
 #import "components/feature_engagement/public/tracker.h"
 #import "components/history/core/browser/history_service.h"
 #import "components/history/core/browser/history_types.h"
+#import "components/optimization_guide/core/feature_registry/feature_registration.h"
 #import "components/optimization_guide/core/model_execution/remote_model_executor.h"
 #import "components/optimization_guide/core/model_quality/model_quality_log_entry.h"
 #import "components/optimization_guide/core/optimization_guide_util.h"
+#import "components/optimization_guide/proto/features/common_quality_data.pb.h"
 #import "components/prefs/pref_service.h"
 #import "components/private_insights/private_insights_service.h"
 #import "components/signin/public/base/consent_level.h"
@@ -44,7 +46,9 @@
 #import "ios/chrome/browser/intelligence/contextual_cueing/contextual_cue_log_event_builder.h"
 #import "ios/chrome/browser/intelligence/contextual_cueing/contextual_cueing_cap_tracker_service.h"
 #import "ios/chrome/browser/intelligence/contextual_cueing/contextual_cueing_cap_tracker_service_factory.h"
+#import "ios/chrome/browser/intelligence/contextual_cueing/contextual_cueing_prefs.h"
 #import "ios/chrome/browser/intelligence/contextual_cueing/features.h"
+#import "ios/chrome/browser/intelligence/on_device_category_classifier/in_process_category_classification_service_factory.h"
 #import "ios/chrome/browser/intelligence/on_device_category_classifier/on_device_page_classification_service.h"
 #import "ios/chrome/browser/intelligence/on_device_category_classifier/on_device_page_classification_service_factory.h"
 #import "ios/chrome/browser/intelligence/page_classification/features.h"
@@ -133,6 +137,13 @@ ContextualCueingTabHelper::ContextualCueingTabHelper(web::WebState* web_state)
             base::BindRepeating(
                 &ContextualCueingTabHelper::OnSuggestionsPreferenceChanged,
                 base::Unretained(this)));
+        // The `ChromeSuggestionsSettings` policy can be refreshed while the
+        // browser is running.
+        pref_change_registrar_.Add(
+            optimization_guide::prefs::kChromeSuggestionsSettings,
+            base::BindRepeating(
+                &ContextualCueingTabHelper::OnSuggestionsPreferenceChanged,
+                base::Unretained(this)));
       }
 
       GeminiService* gemini_service =
@@ -146,6 +157,17 @@ ContextualCueingTabHelper::ContextualCueingTabHelper(web::WebState* web_state)
       if (identity_manager) {
         identity_manager_observation_.Observe(identity_manager);
       }
+
+      syncer::SyncService* sync_service =
+          SyncServiceFactory::GetForProfile(profile);
+      if (sync_service) {
+        is_history_sync_enabled_ =
+            sync_service->GetUserSettings()->GetSelectedTypes().Has(
+                syncer::UserSelectableType::kHistory);
+        sync_service_observation_.Observe(sync_service);
+      }
+
+      MaybeWarmUpOnDeviceClassifier();
     }
   }
 }
@@ -450,6 +472,7 @@ void ContextualCueingTabHelper::WebStateDestroyed(web::WebState* web_state) {
   pref_change_registrar_.Reset();
   gemini_service_observation_.Reset();
   identity_manager_observation_.Reset();
+  sync_service_observation_.Reset();
   web_state_observation_.Reset();
   web_state_ = nullptr;
 }
@@ -499,6 +522,14 @@ void ContextualCueingTabHelper::StartClassification() {
   }
 
   CHECK(IsGeminiSuggestionsSettingEnabled());
+
+  // Unlike the user eligibility checks below, the enterprise policy is
+  // enforced even when thresholds are ignored for testing.
+  if (!ChromeSuggestionsAllowedByPolicy(profile->GetPrefs())) {
+    RecordContextualCueingDecision(
+        ContextualCueingDecision::kDisabledByEnterprisePolicy);
+    return;
+  }
 
   if (!IsIgnoreContextualCueingThresholdsEnabled()) {
     if (!IsUserEligibleForContextualCues(profile)) {
@@ -635,6 +666,11 @@ void ContextualCueingTabHelper::ProcessClassificationResult(
     RecordContextualCueingDecision(ContextualCueingDecision::kUserOptedOut);
     return;
   }
+  if (!ChromeSuggestionsAllowedByPolicy(profile->GetPrefs())) {
+    RecordContextualCueingDecision(
+        ContextualCueingDecision::kDisabledByEnterprisePolicy);
+    return;
+  }
   if (!IsIgnoreContextualCueingThresholdsEnabled() &&
       !IsUserEligibleForContextualCues(profile)) {
     RecordContextualCueingDecision(ContextualCueingDecision::kUserIneligible);
@@ -706,6 +742,8 @@ void ContextualCueingTabHelper::InitiateModelExecutionRequest(
       base::UTF16ToUTF8(web_state_->GetTitle()));
   request.add_supported_surfaces(
       optimization_guide::proto::CONTEXTUAL_CUEING_SURFACE_GEMINI_IN_CHROME);
+  request.set_chrome_platform(optimization_guide::proto::CHROME_PLATFORM_IOS);
+  request.mutable_client_capabilities()->set_supports_multitab(false);
 
   const size_t max_historical_tabs = kMaxHistoricalTabs.Get();
   if (max_historical_tabs > 0) {
@@ -1007,6 +1045,23 @@ void ContextualCueingTabHelper::OnIdentityManagerShutdown(
   identity_manager_observation_.Reset();
 }
 
+#pragma mark - syncer::SyncServiceObserver
+
+void ContextualCueingTabHelper::OnStateChanged(syncer::SyncService* sync) {
+  bool history_sync_enabled =
+      sync && sync->GetUserSettings()->GetSelectedTypes().Has(
+                  syncer::UserSelectableType::kHistory);
+  if (history_sync_enabled == is_history_sync_enabled_) {
+    return;
+  }
+  is_history_sync_enabled_ = history_sync_enabled;
+  OnSuggestionsPreferenceChanged();
+}
+
+void ContextualCueingTabHelper::OnSyncShutdown(syncer::SyncService* sync) {
+  sync_service_observation_.Reset();
+}
+
 #pragma mark - Private
 
 bool ContextualCueingTabHelper::IsGeminiSuggestionsSettingEnabled() const {
@@ -1031,8 +1086,12 @@ void ContextualCueingTabHelper::OnSuggestionsPreferenceChanged() {
     return;
   }
 
-  bool is_eligible = IsGeminiSuggestionsSettingEnabled() &&
-                     IsUserEligibleForContextualCues(profile);
+  bool is_eligible =
+      IsGeminiSuggestionsSettingEnabled() &&
+      ChromeSuggestionsAllowedByPolicy(profile->GetPrefs()) &&
+      (IsIgnoreContextualCueingThresholdsEnabled() ||
+       (IsUserEligibleForContextualCues(profile) &&
+        (!IsUserSignedIn(profile) || IsHistorySyncEnabled(profile))));
   if (!is_eligible) {
     // As on navigation, `CancelClassification()` tears down the cue's infobar
     // or chip, so no click can follow for it. Ending its presentation also
@@ -1041,7 +1100,37 @@ void ContextualCueingTabHelper::OnSuggestionsPreferenceChanged() {
     CancelClassification();
     categories_.reset();
     page_classification_result_.reset();
+    return;
   }
+
+  MaybeWarmUpOnDeviceClassifier();
+}
+
+void ContextualCueingTabHelper::MaybeWarmUpOnDeviceClassifier() {
+  if (!web_state_ ||
+      !IsGeminiContextualSuggestionsCuesOnDeviceClassifierEnabled()) {
+    return;
+  }
+
+  ProfileIOS* profile =
+      ProfileIOS::FromBrowserState(web_state_->GetBrowserState());
+  if (!profile || profile->IsOffTheRecord() ||
+      InProcessCategoryClassificationServiceFactory::GetForProfileIfExists(
+          profile) ||
+      !IsGeminiSuggestionsSettingEnabled() ||
+      !ChromeSuggestionsAllowedByPolicy(profile->GetPrefs())) {
+    return;
+  }
+
+  if (!IsIgnoreContextualCueingThresholdsEnabled()) {
+    if (GetPageClassificationMode() == PageClassificationMode::kVerticalsOnly ||
+        !IsUserEligibleForContextualCues(profile) ||
+        (IsUserSignedIn(profile) && !IsHistorySyncEnabled(profile))) {
+      return;
+    }
+  }
+
+  InProcessCategoryClassificationServiceFactory::GetForProfile(profile);
 }
 
 void ContextualCueingTabHelper::DismissFeatureEngagementPromo() {

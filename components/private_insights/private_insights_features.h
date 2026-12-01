@@ -14,7 +14,8 @@
 
 namespace private_insights {
 
-// Enables Private Insights.
+// Enables Private Insights. Enabled by default on Windows, Mac, Linux and
+// ChromeOS, and disabled elsewhere.
 COMPONENT_EXPORT(PRIVATE_INSIGHTS)
 BASE_DECLARE_FEATURE(kPrivateInsightsFeature);
 
@@ -42,9 +43,6 @@ COMPONENT_EXPORT(PRIVATE_INSIGHTS)
 extern const base::FeatureParam<base::TimeDelta> kPrivateInsightsUploadInterval;
 
 // FCP client configuration parameters.
-
-COMPONENT_EXPORT(PRIVATE_INSIGHTS)
-extern const base::FeatureParam<std::string> kFcpServerUri;
 
 COMPONENT_EXPORT(PRIVATE_INSIGHTS)
 extern const base::FeatureParam<std::string> kFcpPopulationNameContextualCues;

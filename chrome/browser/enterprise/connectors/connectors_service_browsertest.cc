@@ -31,7 +31,9 @@
 #include "components/enterprise/browser/controller/fake_browser_dm_token_storage.h"
 #include "components/enterprise/browser/enterprise_switches.h"
 #include "components/enterprise/buildflags/buildflags.h"
+#include "components/enterprise/common/proto/connectors.pb.h"
 #include "components/enterprise/connectors/core/connectors_prefs.h"
+#include "components/enterprise/isolated_mode/isolated_mode_features.h"
 #include "components/policy/core/common/cloud/cloud_policy_util.h"
 #include "components/policy/core/common/cloud/device_management_service.h"
 #include "components/policy/core/common/cloud/machine_level_user_cloud_policy_manager.h"
@@ -435,8 +437,7 @@ class ConnectorsServiceAnalysisProfileBrowserTest
       ASSERT_EQ(metadata.device().name(),
                 *reporting_metadata.FindStringByDottedPath("device.name"));
 
-      if (enhanced_fields_enabled() &&
-          policy::features::IsEnhancedSecurityEventFieldsEnabled()) {
+      if (enhanced_fields_enabled()) {
         ASSERT_TRUE(metadata.device().has_device_fqdn());
         ASSERT_EQ(
             metadata.device().device_fqdn(),
@@ -451,10 +452,8 @@ class ConnectorsServiceAnalysisProfileBrowserTest
             reporting_metadata.FindStringByDottedPath("device.deviceFqdn"));
         ASSERT_FALSE(
             reporting_metadata.FindStringByDottedPath("device.networkName"));
-        if (!enhanced_fields_enabled()) {
-          ASSERT_FALSE(metadata.device().has_device_fqdn());
-          ASSERT_FALSE(metadata.device().has_network_name());
-        }
+        ASSERT_FALSE(metadata.device().has_device_fqdn());
+        ASSERT_FALSE(metadata.device().has_network_name());
       }
     }
 
@@ -485,6 +484,14 @@ class ConnectorsServiceAnalysisProfileBrowserTest
     ASSERT_EQ(metadata.profile().client_id(),
               *reporting_metadata.FindStringByDottedPath("profile.clientId"));
 #endif
+
+    if (enterprise_isolated_mode::IsCaaEnabledInIsolatedMode()) {
+      ASSERT_TRUE(metadata.profile().has_profile_type());
+      ASSERT_EQ(metadata.profile().profile_type(),
+                ClientMetadata::Profile::REGULAR);
+    } else {
+      ASSERT_FALSE(metadata.profile().has_profile_type());
+    }
   }
 };
 
@@ -938,18 +945,12 @@ IN_PROC_BROWSER_TEST_F(ConnectorsServiceCachedNetworkNameBrowserTest,
   EXPECT_EQ("EnterpriseCorpWiFi",
             refreshed_settings->client_metadata->device().network_name());
 
-  // Reporting only includes the network name when enhanced security event
-  // fields are enabled, which isn't the case on every platform (e.g. Windows 11
-  // 24H2+).
-  if (policy::features::IsEnhancedSecurityEventFieldsEnabled()) {
-    base::DictValue device_dict = policy::ReportingJobConfigurationBase::
-        DeviceDictionaryBuilder::BuildDeviceDictionary(
-            kFakeBrowserDMToken, kFakeBrowserClientId, cache);
-    const std::string* dict_network_name =
-        device_dict.FindString("networkName");
-    ASSERT_TRUE(dict_network_name);
-    EXPECT_EQ("EnterpriseCorpWiFi", *dict_network_name);
-  }
+  base::DictValue device_dict = policy::ReportingJobConfigurationBase::
+      DeviceDictionaryBuilder::BuildDeviceDictionary(
+          kFakeBrowserDMToken, kFakeBrowserClientId, cache);
+  const std::string* dict_network_name = device_dict.FindString("networkName");
+  ASSERT_TRUE(dict_network_name);
+  EXPECT_EQ("EnterpriseCorpWiFi", *dict_network_name);
 }
 
 }  // namespace enterprise_connectors

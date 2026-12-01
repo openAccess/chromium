@@ -6,8 +6,6 @@ package org.chromium.chrome.browser;
 
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
-import static androidx.test.espresso.assertion.ViewAssertions.matches;
-import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 
 import static org.junit.Assert.assertEquals;
@@ -17,8 +15,8 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import static org.chromium.base.ThreadUtils.runOnUiThreadBlocking;
+import static org.chromium.base.test.transit.ViewFinder.waitForView;
 import static org.chromium.chrome.test.util.ChromeTabUtils.getTabCountOnUiThread;
-import static org.chromium.ui.test.util.ViewUtils.onViewWaiting;
 
 import android.content.pm.ActivityInfo;
 import android.graphics.Point;
@@ -60,6 +58,7 @@ import org.chromium.chrome.browser.layouts.LayoutType;
 import org.chromium.chrome.browser.layouts.animation.CompositorAnimationHandler;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabSelectionType;
+import org.chromium.chrome.browser.tabmodel.TabClosingSource;
 import org.chromium.chrome.browser.tabmodel.TabClosureParams;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
@@ -75,13 +74,13 @@ import org.chromium.chrome.test.transit.ChromeTriggers;
 import org.chromium.chrome.test.transit.ntp.IncognitoNewTabPageStation;
 import org.chromium.chrome.test.transit.page.CtaPageStation;
 import org.chromium.chrome.test.transit.page.WebPageStation;
+import org.chromium.chrome.test.transit.tabmodel.TabClosingCondition;
 import org.chromium.chrome.test.util.BottomBarTestUtils;
 import org.chromium.chrome.test.util.ChromeTabUtils;
-import org.chromium.chrome.test.util.NewTabPageTestUtils;
 import org.chromium.components.javascript_dialogs.JavascriptTabModalDialog;
-import org.chromium.content_public.browser.SelectionPopupController;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.WebContentsObserver;
+import org.chromium.content_public.browser.selection.SelectionPopupController;
 import org.chromium.content_public.browser.test.util.DOMUtils;
 import org.chromium.content_public.browser.test.util.JavaScriptUtils;
 import org.chromium.content_public.browser.test.util.TouchCommon;
@@ -164,10 +163,10 @@ public class TabsTest {
     // TODO(crbug.com/457847264): Change to @Restriction(DeviceFormFactor.PHONE) after launch
     @DisableFeatures(ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW)
     public void testSpawnPopupOnBackgroundTab() {
-        mActivityTestRule.loadUrl(getUrl(TEST_FILE_PATH));
-        final Tab tab = mActivityTestRule.getActivityTab();
+        WebPageStation page = mActivityTestRule.startOnTestServerUrl(TEST_FILE_PATH);
+        final Tab tab = page.getTab();
 
-        mActivityTestRule.newIncognitoTabFromMenu();
+        page.openNewIncognitoTabFast();
 
         runOnUiThreadBlocking(
                 () ->
@@ -195,9 +194,12 @@ public class TabsTest {
     // TODO(crbug.com/457847264): Change to @Restriction(DeviceFormFactor.PHONE) after launch
     @DisableFeatures(ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW)
     public void testAlertDialogDoesNotChangeActiveModel() {
-        mActivityTestRule.newIncognitoTabFromMenu();
-        mActivityTestRule.loadUrl(getUrl(TEST_FILE_PATH));
-        final Tab tab = mActivityTestRule.getActivityTab();
+        final Tab tab =
+                mActivityTestRule
+                        .startOnBlankPage()
+                        .openNewIncognitoTabFast()
+                        .loadWebPageProgrammatically(getUrl(TEST_FILE_PATH))
+                        .getTab();
         runOnUiThreadBlocking(
                 () ->
                         tab.getWebContents()
@@ -245,7 +247,7 @@ public class TabsTest {
         View tabSwitcherBtn =
                 BottomBarTestUtils.findViewById(
                         mActivityTestRule.getActivity(), R.id.tab_switcher_button);
-        onViewWaiting(Matchers.is(tabSwitcherBtn)).check(matches(isDisplayed())).perform(click());
+        waitForView(Matchers.is(tabSwitcherBtn)).click();
         LayoutTestUtils.waitForHubLayout(mActivityTestRule.getActivity());
 
         int newTabButtonId =
@@ -254,7 +256,7 @@ public class TabsTest {
                         : R.id.toolbar_action_button;
         View newTabBtn =
                 BottomBarTestUtils.findViewById(mActivityTestRule.getActivity(), newTabButtonId);
-        onViewWaiting(Matchers.is(newTabBtn)).check(matches(isDisplayed())).perform(click());
+        waitForView(Matchers.is(newTabBtn)).click();
         LayoutTestUtils.waitForBrowsingLayout(mActivityTestRule.getActivity());
 
         int currentTabCount =
@@ -272,8 +274,9 @@ public class TabsTest {
                     Criteria.checkThat(title, Matchers.startsWith(expectedTitle));
                 });
 
-        ChromeTabUtils.closeCurrentTab(
-                InstrumentationRegistry.getInstrumentation(), mActivityTestRule.getActivity());
+        ChromeTabbedActivity activity = mActivityTestRule.getActivity();
+        ChromeTriggers.closeCurrentTabTo(activity)
+                .waitFor(new TabClosingCondition(activity::getCurrentTabModel));
         currentTabCount =
                 runOnUiThreadBlocking(
                         () -> {
@@ -331,8 +334,9 @@ public class TabsTest {
         assertWaitForKeyboardStatus(true);
 
         // Close current tab(the 1st tab).
-        ChromeTabUtils.closeCurrentTab(
-                InstrumentationRegistry.getInstrumentation(), mActivityTestRule.getActivity());
+        ChromeTabbedActivity activity = mActivityTestRule.getActivity();
+        ChromeTriggers.closeCurrentTabTo(activity)
+                .waitFor(new TabClosingCondition(activity::getCurrentTabModel));
         assertWaitForKeyboardStatus(false);
     }
 
@@ -426,15 +430,12 @@ public class TabsTest {
     @Test
     @SmallTest
     public void testNewTabSetsContentViewSize() throws TimeoutException {
-        ChromeTabUtils.newTabFromMenu(
-                InstrumentationRegistry.getInstrumentation(), mActivityTestRule.getActivity());
-        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
-
-        // Make sure we're on the NTP
-        Tab tab = mActivityTestRule.getActivityTab();
-        NewTabPageTestUtils.waitForNtpLoaded(tab);
-
-        mActivityTestRule.loadUrl(INITIAL_SIZE_TEST_URL);
+        Tab tab =
+                mActivityTestRule
+                        .startOnBlankPage()
+                        .openNewTabFast()
+                        .loadWebPageProgrammatically(INITIAL_SIZE_TEST_URL)
+                        .getTab();
 
         final WebContents webContents = tab.getWebContents();
         String innerText =
@@ -481,8 +482,11 @@ public class TabsTest {
     @SmallTest
     @Feature({"Android-TabSwitcher"})
     public void testCloseTabDuringFling() {
-        mActivityTestRule.loadUrlInNewTab(
-                getUrl("/chrome/test/data/android/tabstest/text_page.html"));
+        WebPageStation page =
+                mActivityTestRule
+                        .startOnBlankPage()
+                        .openFakeLinkToWebPage(
+                                getUrl("/chrome/test/data/android/tabstest/text_page.html"));
         InstrumentationRegistry.getInstrumentation()
                 .runOnMainSync(
                         () -> {
@@ -502,8 +506,7 @@ public class TabsTest {
                                             /* isTouchpadEvent= */ false,
                                             /* targetViewport= */ true);
                         });
-        ChromeTabUtils.closeCurrentTab(
-                InstrumentationRegistry.getInstrumentation(), mActivityTestRule.getActivity());
+        page.closeCurrentTabFast(WebPageStation.newBuilder());
     }
 
     @Test
@@ -563,10 +566,9 @@ public class TabsTest {
         mActivityTestRule
                 .getActivity()
                 .setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
-        ChromeTabUtils.newTabFromMenu(
-                InstrumentationRegistry.getInstrumentation(), mActivityTestRule.getActivity());
-        mActivityTestRule.loadUrl(RESIZE_TEST_URL);
-        final WebContents webContents = mActivityTestRule.getWebContents();
+        WebPageStation page =
+                mActivityTestRule.startOnBlankPage().openWebPageInNewTab(RESIZE_TEST_URL);
+        final WebContents webContents = page.getTab().getWebContents();
 
         JavaScriptUtils.executeJavaScriptAndWaitForResult(
                 mActivityTestRule.getWebContents(), "resizeHappened = false;");
@@ -599,7 +601,10 @@ public class TabsTest {
                         () ->
                                 model.getTabRemover()
                                         .closeTabs(
-                                                TabClosureParams.closeTab(tab).build(),
+                                                TabClosureParams.closeTab(tab)
+                                                        .tabClosingSource(
+                                                                TabClosingSource.GRID_TAB_SWITCHER)
+                                                        .build(),
                                                 /* allowDialog= */ false));
 
         runOnUiThreadBlocking(
@@ -844,7 +849,10 @@ public class TabsTest {
                         () ->
                                 model.getTabRemover()
                                         .closeTabs(
-                                                TabClosureParams.closeTab(tab).build(),
+                                                TabClosureParams.closeTab(tab)
+                                                        .tabClosingSource(
+                                                                TabClosingSource.GRID_TAB_SWITCHER)
+                                                        .build(),
                                                 /* allowDialog= */ false));
 
         assertTrue("getCurrentTabSupplier() was not called with null", mNotifyChangedCalled);
@@ -1002,11 +1010,9 @@ public class TabsTest {
     @Test
     @MediumTest
     public void testTabModelSelectorCloseTabInUndoableState() {
-        ChromeTabUtils.newTabFromMenu(
-                InstrumentationRegistry.getInstrumentation(), mActivityTestRule.getActivity());
+        Tab tab = mActivityTestRule.startOnBlankPage().openNewTabFast().getTab();
         TabModelSelectorImpl selector =
                 (TabModelSelectorImpl) mActivityTestRule.getActivity().getTabModelSelector();
-        Tab tab = mActivityTestRule.getActivityTab();
 
         // Start undoable tab closure.
         runOnUiThreadBlocking(

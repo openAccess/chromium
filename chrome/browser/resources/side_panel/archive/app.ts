@@ -1090,7 +1090,7 @@ export class ArchiveAppElement extends CrLitElement {
 
   // Why a request the archive held nothing for missed, in a word or two;
   // empty when that is not known.
-  protected missText_(exchange: Exchange): string {
+  private missText_(exchange: Exchange): string {
     switch (exchange.missReason) {
       case MissReason.kHostNotCaptured:
         return loadTimeData.getString('missHostShort');
@@ -1110,7 +1110,7 @@ export class ArchiveAppElement extends CrLitElement {
   }
 
   // Why it missed, in full, and when the capture that came nearest was made.
-  protected missTitle_(exchange: Exchange): string {
+  private missTitle_(exchange: Exchange): string {
     let why = '';
     switch (exchange.missReason) {
       case MissReason.kHostNotCaptured:

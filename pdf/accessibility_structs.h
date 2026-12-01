@@ -119,7 +119,7 @@ struct AccessibilityImageInfo {
   gfx::RectF bounds;
 
   // Index of the image object in its page.
-  int32_t page_object_index;
+  int32_t page_object_index = 0;
 };
 
 // Represents a node in the PDF's structure tree. This tree represents the
@@ -141,7 +141,7 @@ struct AccessibilityStructureElement {
   std::string abbreviation_expansion;   // /E
   std::string actual_text;              // /ActualText
 
-  std::vector<raw_ptr<AccessibilityTextRunInfo, VectorExperimental>>
+  std::vector<raw_ptr<AccessibilityTextRunInfo>>
       associated_text_runs_if_available;
   std::unique_ptr<AccessibilityImageInfo> associated_image_if_available;
 

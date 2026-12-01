@@ -121,6 +121,7 @@
 #include "pdf/pdfium/pdfium_ink_reader.h"
 #include "pdf/pdfium/pdfium_ink_transform.h"
 #include "pdf/pdfium/pdfium_ink_writer.h"
+#include "pdf/pdfium/pdfium_transform.h"
 #include "skia/ext/font_utils.h"
 #include "third_party/ink/src/ink/strokes/stroke.h"
 #include "third_party/skia/include/core/SkFontMgr.h"
@@ -205,13 +206,13 @@ void AddMetadataToTextObject(FPDF_DOCUMENT doc,
                                     attributes.orientation));
 
   CHECK(FPDFPageObjMark_SetIntParam(doc, text_object, mark, "IsBold",
-                                    attributes.is_bold));
+                                    attributes.styles.is_bold));
   CHECK(FPDFPageObjMark_SetIntParam(doc, text_object, mark, "IsItalic",
-                                    attributes.is_italic));
+                                    attributes.styles.is_italic));
   CHECK(FPDFPageObjMark_SetIntParam(doc, text_object, mark, "IsStrikethrough",
-                                    attributes.is_strikethrough));
+                                    attributes.styles.is_strikethrough));
   CHECK(FPDFPageObjMark_SetIntParam(doc, text_object, mark, "IsUnderline",
-                                    attributes.is_underline));
+                                    attributes.styles.is_underline));
 
   CHECK(FPDFPageObjMark_SetStringParam(doc, text_object, mark, "Text",
                                        attributes.text.c_str()));
@@ -990,6 +991,48 @@ std::vector<PDFiumRange> MergePageRanges(
   return merged;
 }
 
+void InitLibraryWithConfig(bool use_skia,
+                           const char** user_font_paths,
+                           void* isolate,
+                           unsigned int v8_embedder_slot,
+                           void* platform) {
+  FPDF_LIBRARY_CONFIG config;
+  config.version = 6;
+  config.m_pUserFontPaths = user_font_paths;
+  config.m_pIsolate = isolate;
+  config.m_pPlatform = platform;
+  config.m_v8EmbedderSlot = v8_embedder_slot;
+
+#if defined(PDF_USE_AGG) && defined(PDF_USE_SKIA)
+  config.m_RendererType =
+      use_skia ? FPDF_RENDERERTYPE_SKIA : FPDF_RENDERERTYPE_AGG;
+#elif defined(PDF_USE_SKIA)
+  config.m_RendererType = FPDF_RENDERERTYPE_SKIA;
+#elif defined(PDF_USE_AGG)
+  config.m_RendererType = FPDF_RENDERERTYPE_AGG;
+#else
+#error "Neither AGG nor Skia enabled"
+#endif
+
+#if defined(PDF_ENABLE_FONTATIONS) && defined(PDF_ENABLE_FREETYPE)
+  config.m_FontLibraryType =
+      base::FeatureList::IsEnabled(features::kPdfEnableFontations)
+          ? FPDF_FONTBACKENDTYPE_FONTATIONS
+          : FPDF_FONTBACKENDTYPE_FREETYPE;
+#elif defined(PDF_ENABLE_FONTATIONS)
+  config.m_FontLibraryType = FPDF_FONTBACKENDTYPE_FONTATIONS;
+#elif defined(PDF_ENABLE_FREETYPE)
+  config.m_FontLibraryType = FPDF_FONTBACKENDTYPE_FREETYPE;
+#else
+#error "Neither FreeType nor Fontations enabled"
+#endif
+
+  config.m_BrotliEnabled =
+      base::FeatureList::IsEnabled(features::kPdfBrotliDecode);
+
+  FPDF_InitLibraryWithConfig(&config);
+}
+
 }  // namespace
 
 void InitializeSDK(bool enable_v8,
@@ -998,30 +1041,21 @@ void InitializeSDK(bool enable_v8,
                    FontMappingMode font_mapping_mode) {
   CHECK(enable_v8 || !enable_xfa);
 
-  FPDF_LIBRARY_CONFIG config;
-  config.version = 6;
-  config.m_pUserFontPaths = nullptr;
-  config.m_pIsolate = nullptr;
-  config.m_pPlatform = nullptr;
-  config.m_v8EmbedderSlot = gin::kEmbedderPDFium;
-  config.m_RendererType =
-      use_skia ? FPDF_RENDERERTYPE_SKIA : FPDF_RENDERERTYPE_AGG;
-  config.m_FontLibraryType = FPDF_FONTBACKENDTYPE_FREETYPE;
-  config.m_BrotliEnabled =
-      base::FeatureList::IsEnabled(features::kPdfBrotliDecode);
-
+  void* isolate = nullptr;
+  void* platform = nullptr;
 #if defined(PDF_ENABLE_V8)
   if (enable_v8) {
     SetUpV8();
-    config.m_pIsolate = g_isolate_holder->isolate();
+    isolate = g_isolate_holder->isolate();
     // NOTE: static_cast<> prior to assigning to (void*) is safer since it
     // will manipulate the pointer value should gin::V8Platform someday have
     // multiple base classes.
-    config.m_pPlatform = static_cast<v8::Platform*>(gin::V8Platform::Get());
+    platform = static_cast<v8::Platform*>(gin::V8Platform::Get());
   }
 #endif  // defined(PDF_ENABLE_V8)
 
-  FPDF_InitLibraryWithConfig(&config);
+  InitLibraryWithConfig(use_skia, /*user_font_paths=*/nullptr, isolate,
+                        gin::kEmbedderPDFium, platform);
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
   g_font_mapping_mode = font_mapping_mode;
@@ -1036,6 +1070,11 @@ void InitializeSDK(bool enable_v8,
 #endif
 
   InitializeUnsupportedFeaturesHandler();
+}
+
+void InitializeSDKForTesting(bool use_skia, const char** user_font_paths) {
+  InitLibraryWithConfig(use_skia, user_font_paths, /*isolate=*/nullptr,
+                        /*v8_embedder_slot=*/0, /*platform=*/nullptr);
 }
 
 void ShutdownSDK() {
@@ -3007,6 +3046,14 @@ std::u16string PDFiumEngine::GetPageText(int page_index) {
   CHECK(PageIndexInBounds(page_index));
   PDFiumRange range = PDFiumRange::AllTextOnPage(pages_[page_index].get());
   return range.GetText();
+}
+
+SkBitmap PDFiumEngine::GetImageBitmap(uint32_t page_index,
+                                      int page_object_index,
+                                      uint32_t max_image_dimension) {
+  PDFiumPage* page = GetPage(page_index);
+  return page ? page->GetImageBitmap(page_object_index, max_image_dimension)
+              : SkBitmap();
 }
 
 void PDFiumEngine::InvalidateAllPages() {
@@ -5435,9 +5482,10 @@ void PDFiumEngine::ScheduleSearchifyIfNeeded(PDFiumPage* page) {
 
   // TODO(crbug.com/40066441): Explore heuristics to run OCR on pages with large
   // images and a little text.
-  // Note that `PdfAccessibilityTreeBuilder` relies on this heuristic about
-  // pages that are searchified. If this is changed, verify it's also compatible
-  // with that.
+  // Note that `PdfAccessibilityTreeBuilder` and
+  // `PdfAccessibilityTree::DoSetAccessibilityPageInfo()` rely on this heuristic
+  // about pages that are searchified. If this is changed, verify it's also
+  // compatible with them.
   bool page_has_text = page->GetCharCount() != 0;
 
   // Report metric only once for each page. Note that it is possible to reach
@@ -5710,10 +5758,10 @@ void PDFiumEngine::DrawText(int page_index,
   }
   // Strikethrough and underline each generate one path page object per line in
   // addition to the text objects.
-  if (attributes.is_strikethrough) {
+  if (attributes.styles.is_strikethrough) {
     num_page_objects += text_lines.size();
   }
-  if (attributes.is_underline) {
+  if (attributes.styles.is_underline) {
     num_page_objects += text_lines.size();
   }
 
@@ -5774,7 +5822,7 @@ void PDFiumEngine::DrawText(int page_index,
   }
 
   // 2. Create line decorations (strikethrough and underline).
-  if ((attributes.is_strikethrough || attributes.is_underline) &&
+  if ((attributes.styles.is_strikethrough || attributes.styles.is_underline) &&
       !page_objects.empty()) {
     for (const InkTextLine& line : text_lines) {
       if (line.text_info.empty()) {
@@ -5783,7 +5831,7 @@ void PDFiumEngine::DrawText(int page_index,
 
       FS_MATRIX line_origin_matrix = CalculateTextObjectOriginTransform(
           line.location, pdf_zoom, attributes, ascent);
-      if (attributes.is_strikethrough) {
+      if (attributes.styles.is_strikethrough) {
         ScopedFPDFPageObject strikethrough_path = CreateStrikethroughPath(
             line.location, pdf_zoom, attributes, ascent);
         TransformAndMarkLineDecoration(
@@ -5791,7 +5839,7 @@ void PDFiumEngine::DrawText(int page_index,
         page_objects.push_back(strikethrough_path.get());
         CHECK(FPDFPage_InsertObject(page, strikethrough_path.release()));
       }
-      if (attributes.is_underline) {
+      if (attributes.styles.is_underline) {
         ScopedFPDFPageObject underline_path =
             CreateUnderlinePath(line.location, pdf_zoom, attributes);
         TransformAndMarkLineDecoration(underline_path.get(), line_origin_matrix,

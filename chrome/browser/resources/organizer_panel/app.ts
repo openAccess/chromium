@@ -2,17 +2,17 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
-import 'chrome://resources/cr_elements/cr_toolbar/cr_toolbar_search_field.js';
+import '//resources/cr_elements/cr_icon_button/cr_icon_button.js';
+import '//resources/cr_elements/cr_toolbar/cr_toolbar_search_field.js';
 import './organizer_list.js';
 import '/strings.m.js';
 
+import {ColorChangeUpdater} from '//resources/cr_components/color_change_listener/colors_css_updater.js';
+import type {CrToolbarSearchFieldElement} from '//resources/cr_elements/cr_toolbar/cr_toolbar_search_field.js';
 import {assert} from '//resources/js/assert.js';
+import {loadTimeData} from '//resources/js/load_time_data.js';
 import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
-import {ColorChangeUpdater} from 'chrome://resources/cr_components/color_change_listener/colors_css_updater.js';
-import type {CrToolbarSearchFieldElement} from 'chrome://resources/cr_elements/cr_toolbar/cr_toolbar_search_field.js';
-import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 
 import {getCss} from './app.css.js';
 import {getHtml} from './app.html.js';
@@ -52,10 +52,7 @@ export class OrganizerPanelAppElement extends CrLitElement {
       shortcut_: {type: String},
       sectionDelegates_: {type: Array},
       searchQuery_: {type: String},
-      verticalTabsEnabled: {
-        type: Boolean,
-        reflect: true,
-      },
+      showEscHint_: {type: Boolean},
       inTrayView: {
         type: Boolean,
         reflect: true,
@@ -63,7 +60,6 @@ export class OrganizerPanelAppElement extends CrLitElement {
     };
   }
 
-  accessor verticalTabsEnabled: boolean = false;
   accessor inTrayView: boolean = true;
   protected accessor shortcut_: string = loadTimeData.getString('shortcutText');
   protected accessor searchQuery_: string = '';
@@ -71,8 +67,12 @@ export class OrganizerPanelAppElement extends CrLitElement {
       Array<OrganizerListSectionDelegate<unknown>> =
           this.getSectionDelegates_();
 
+  // VoiceOver ignores aria-description on the dialog host when focus jumps to
+  // the search input, so attach the Escape hint to the input until it blurs and
+  // reset it when the panel hides.
+  protected accessor showEscHint_: boolean = true;
+
   private browserProxy_: BrowserProxy = browserProxyFactory.getInstance();
-  private verticalTabsEnabledChangedListenerId_: number|null = null;
   private inTrayViewChangedListenerId_: number|null = null;
   private hasRecordedSearch_: boolean = false;
   private hasBeenHidden_: boolean = false;
@@ -103,8 +103,11 @@ export class OrganizerPanelAppElement extends CrLitElement {
   };
   private onWindowFocused_: () => void = () => {
     // Autofocus only works when the window is initially shown; for subsequent
-    // focus events, focus the search field.
-    this.$.searchField.showAndFocus();
+    // focus events, focus the search field unless an element inside the panel
+    // already received focus (e.g. reverse tab traversal from native Views).
+    if (!this.shadowRoot.activeElement) {
+      this.$.searchField.getSearchInput().focus();
+    }
   };
   private onContextMenu_: (e: MouseEvent) => void = (e: MouseEvent) => {
     e.preventDefault();
@@ -116,7 +119,11 @@ export class OrganizerPanelAppElement extends CrLitElement {
       this.$.searchField.setValue('');
       this.searchQuery_ = '';
       this.hasRecordedSearch_ = false;
+      this.showEscHint_ = true;
       this.$.list.scrollTop = 0;
+      if (this.shadowRoot.activeElement instanceof HTMLElement) {
+        this.shadowRoot.activeElement.blur();
+      }
     } else if (document.visibilityState === 'visible' && this.hasBeenHidden_) {
       this.hasBeenHidden_ = false;
       this.notifyShowUiWhenReady_(() => this.$.list.reloadSections());
@@ -130,11 +137,6 @@ export class OrganizerPanelAppElement extends CrLitElement {
     window.addEventListener('focus', this.onWindowFocused_);
     window.addEventListener('contextmenu', this.onContextMenu_);
     document.addEventListener('visibilitychange', this.onVisibilityChange_);
-    this.verticalTabsEnabledChangedListenerId_ =
-        this.browserProxy_.callbackRouter.onVerticalTabsEnabledChanged
-            .addListener((verticalTabsEnabled: boolean) => {
-              this.verticalTabsEnabled = verticalTabsEnabled;
-            });
     this.inTrayViewChangedListenerId_ =
         this.browserProxy_.callbackRouter.onIsInTrayViewChanged.addListener(
             (inTrayView: boolean) => {
@@ -148,10 +150,6 @@ export class OrganizerPanelAppElement extends CrLitElement {
     window.removeEventListener('focus', this.onWindowFocused_);
     window.removeEventListener('contextmenu', this.onContextMenu_);
     document.removeEventListener('visibilitychange', this.onVisibilityChange_);
-    assert(this.verticalTabsEnabledChangedListenerId_ !== null);
-    this.browserProxy_.callbackRouter.removeListener(
-        this.verticalTabsEnabledChangedListenerId_);
-    this.verticalTabsEnabledChangedListenerId_ = null;
     assert(this.inTrayViewChangedListenerId_ !== null);
     this.browserProxy_.callbackRouter.removeListener(
         this.inTrayViewChangedListenerId_);
@@ -164,11 +162,7 @@ export class OrganizerPanelAppElement extends CrLitElement {
   }
 
   private getCloseButton_(): HTMLElement|null {
-    const button = this.shadowRoot?.querySelector<HTMLElement>('#closeButton');
-    if (!button || button.hidden || button.style.display === 'none') {
-      return null;
-    }
-    return button;
+    return this.shadowRoot.querySelector<HTMLElement>('#closeButton');
   }
 
   private async notifyShowUiWhenReady_(waitForLoad: () => Promise<void>) {
@@ -217,18 +211,20 @@ export class OrganizerPanelAppElement extends CrLitElement {
 
   protected onSearchChanged_(e: CustomEvent<string>) {
     if (!this.hasRecordedSearch_ && e.detail.length > 0) {
-      chrome.histograms.recordUserAction('OrganizerPanel.StartSearch');
+      chrome.metricsPrivate.recordUserAction('OrganizerPanel.StartSearch');
       this.hasRecordedSearch_ = true;
     }
     this.searchQuery_ = e.detail;
   }
 
-  protected onSearchIconClicked_() {
+  protected onSearchFieldClick_() {
     this.$.searchField.getSearchInput().focus();
   }
 
-  protected onShortcutClick_() {
-    this.$.searchField.getSearchInput().focus();
+  protected onSearchFieldFocusout_() {
+    if (document.visibilityState !== 'hidden') {
+      this.showEscHint_ = false;
+    }
   }
 }
 

@@ -386,7 +386,7 @@ void ViewAndroid::RemoveChild(ViewAndroid* child) {
   if (GetWindowAndroid()) {
     child->OnDetachedFromWindow();
   }
-  std::list<raw_ptr<ViewAndroid, CtnExperimental>>::iterator it =
+  std::list<raw_ptr<ViewAndroid>>::iterator it =
       std::ranges::find(children_, child);
   CHECK(it != children_.end());
 
@@ -666,6 +666,19 @@ void ViewAndroid::OnVerticalScrollDirectionChanged(bool direction_up,
   }
   Java_ViewAndroidDelegate_onVerticalScrollDirectionChanged(
       env, delegate, direction_up, current_scroll_ratio);
+}
+
+void ViewAndroid::OnBrowserControlsSnapHintChanged(
+    int action,
+    float slowness,
+    bool is_scroll_end_or_inertial) {
+  JNIEnv* env = AttachCurrentThread();
+  ScopedJavaLocalRef<jobject> delegate(GetViewAndroidDelegate(env));
+  if (delegate.is_null()) {
+    return;
+  }
+  Java_ViewAndroidDelegate_onBrowserControlsSnapHintChanged(
+      env, delegate, action, slowness, is_scroll_end_or_inertial);
 }
 
 void ViewAndroid::OnSizeChanged(int width, int height) {
@@ -1015,7 +1028,7 @@ void ViewAndroid::ScopedChildrenIter::ViewDestroyed() {
 }
 
 void ViewAndroid::StepIteratorsOver(
-    std::list<raw_ptr<ViewAndroid, CtnExperimental>>::iterator child_it) {
+    std::list<raw_ptr<ViewAndroid>>::iterator child_it) {
   for (auto* node = active_iters_.head(); node != active_iters_.end();
        node = node->next()) {
     if (node->value()->it_ == child_it) {

@@ -6,7 +6,6 @@
 #define CHROME_BROWSER_SIGNIN_SIGNIN_UI_UTIL_H_
 
 #include <string>
-#include <vector>
 
 #include "base/auto_reset.h"
 #include "base/functional/callback_forward.h"
@@ -17,16 +16,10 @@
 #include "components/signin/public/base/signin_metrics.h"
 #include "url/gurl.h"
 
-class AccountInfo;
 struct CoreAccountInfo;
 class Profile;
 class ProfileAttributesEntry;
 class ProfileAttributesStorage;
-
-namespace signin {
-class AccountPreviewDataService;
-class IdentityManager;
-}
 
 // Utility functions to gather status information from the various signed in
 // services and construct messages suitable for showing in UI.
@@ -34,12 +27,15 @@ namespace signin_ui_util {
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 // Shows a bubble containing a QR code to transfer credentials to a mobile
-// device.
+// device. `closing_callback` runs when the bubble closes for any reason;
+// `explicit_dismissal_callback` runs only if the user explicitly dismisses it
+// (close button or Escape key).
 void ShowCrossDeviceSigninQrBubble(
     BrowserWindowInterface* browser_window_interface,
     GURL qr_code_url,
     base::OnceClosure closing_callback,
-    CrossDeviceSigninPromoEntryPoint entry_point);
+    CrossDeviceSigninPromoEntryPoint entry_point,
+    base::OnceClosure explicit_dismissal_callback);
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 // Enables history sync for the primary account.
@@ -109,27 +105,7 @@ void EnableHistorySyncFromMultiAccountPromo(
     signin_metrics::AccessPoint access_point,
     bool is_default_promo_account);
 
-// Returns the list of all accounts that have a token. If the user is signed
-// in to Chrome, the primary account is always returned first. Otherwise, the
-// default (first account in the cookie jar) account will be the first account
-// in the list. If `restrict_to_accounts_eligible_for_signin` is true, removes
-// accounts that are not suitable for signin promos. If
-// `account_preview_data_service` is provided and has a preferred account for
-// signin, that account is placed at the front of the list when the user is not
-// signed in.
-std::vector<AccountInfo> GetOrderedAccountsForDisplay(
-    const signin::IdentityManager* identity_manager,
-    const signin::AccountPreviewDataService* account_preview_data_service,
-    bool restrict_to_accounts_eligible_for_signin);
-
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
-// Returns single account to use in promos. If `account_preview_data_service` is
-// non-null and has a preferred account for signin, that account is returned.
-// Otherwise, returns the default account for promo.
-AccountInfo GetSingleAccountForPromos(
-    const signin::IdentityManager* identity_manager,
-    const signin::AccountPreviewDataService* account_preview_data_service);
-
 // Returns an existing re-usable Dice signin tab with the given access point.
 content::WebContents* GetSignInTabWithAccessPoint(
     BrowserWindowInterface* browser_window_interface,

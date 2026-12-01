@@ -4,6 +4,7 @@
 
 #include "content/browser/worker_host/mock_shared_worker.h"
 
+#include "base/functional/bind.h"
 #include "mojo/public/cpp/test_support/test_utils.h"
 #include "services/network/public/mojom/content_security_policy.mojom-forward.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -181,6 +182,7 @@ void MockSharedWorkerFactory::CreateSharedWorker(
   create_params_->require_cross_site_request_for_cookies =
       require_cross_site_request_for_cookies;
   last_storage_access_api_status_ = storage_access_api_status;
+  browser_interface_broker_ = std::move(browser_interface_broker);
   if (create_worker_callback_) {
     std::move(create_worker_callback_).Run();
   }
@@ -196,7 +198,10 @@ MockSharedWorkerClient::~MockSharedWorkerClient() = default;
 
 void MockSharedWorkerClient::Bind(
     mojo::PendingReceiver<blink::mojom::SharedWorkerClient> receiver) {
+  is_disconnected_ = false;
   receiver_.Bind(std::move(receiver));
+  receiver_.set_disconnect_handler(base::BindOnce(
+      &MockSharedWorkerClient::OnDisconnect, base::Unretained(this)));
 }
 
 void MockSharedWorkerClient::Close() {
@@ -294,6 +299,10 @@ void MockSharedWorkerClient::OnReportException(
   if (on_report_exception_callback_) {
     std::move(on_report_exception_callback_).Run();
   }
+}
+
+void MockSharedWorkerClient::OnDisconnect() {
+  is_disconnected_ = true;
 }
 
 }  // namespace content

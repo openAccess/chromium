@@ -114,7 +114,6 @@
 #include "components/notebooks/internals/webui/notebooks_internals.mojom.h"
 #include "components/notebooks/internals/webui/notebooks_internals_ui.h"
 #include "components/omnibox/browser/searchbox.mojom.h"
-#include "components/omnibox/common/omnibox_features.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/page_image_service/mojom/page_image_service.mojom.h"
 #include "components/privacy_sandbox/privacy_sandbox_features.h"
@@ -156,7 +155,6 @@
 #include "chrome/browser/ui/webui/intro/sign_in_celebration.mojom.h"  // nogncheck
 #include "chrome/browser/ui/webui/intro/sign_in_promo.mojom.h"  // nogncheck
 #include "chrome/browser/ui/webui/intro/welcome.mojom.h"  // nogncheck
-#include "chrome/browser/ui/webui/on_device_translation_internals/on_device_translation_internals_ui.h"
 #include "chrome/browser/ui/webui/signin/history_sync_optin/history_sync_optin.mojom.h"
 #include "chrome/browser/ui/webui/signin/history_sync_optin/history_sync_optin_ui.h"
 #include "chrome/browser/ui/webui/signin/profile_customization_ui.h"
@@ -487,22 +485,9 @@ void PopulateChromeWebUIFrameBindersPartsDesktop(
       plural_string::mojom::PluralStringProvider, NewTabPageUI,
       ContextualTasksUI, OmniboxPopupUI, OmniboxEverywhereUI>(map);
 
-  if (DrivePickerHostUIConfig::IsEnabled()) {
-    RegisterWebUIControllerInterfaceBinder<
-        drive_picker_host::mojom::DrivePickerHostHandler, DrivePickerHostUI>(
-        map);
-    RegisterWebUIControllerInterfaceBinder<
-        drive_picker_host_untrusted::mojom::PageHandlerFactory,
-        DrivePickerUntrustedHostUI>(map);
-  }
-
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
   RegisterWebUIControllerInterfaceBinder<
       app_management::mojom::PageHandlerFactory, WebAppSettingsUI>(map);
-
-  RegisterWebUIControllerInterfaceBinder<
-      on_device_translation_internals::mojom::PageHandlerFactory,
-      OnDeviceTranslationInternalsUI>(map);
 
   RegisterWebUIControllerInterfaceBinder<
       history_sync_optin::mojom::PageHandlerFactory, HistorySyncOptinUI>(map);
@@ -594,10 +579,8 @@ void PopulateChromeWebUIFrameInterfaceBrokersTrustedPartsDesktop(
         .Add<help_bubble::mojom::HelpBubbleHandlerFactory>();
   }
 
-  if (DrivePickerHostUIConfig::IsEnabled()) {
-    registry.ForWebUI<DrivePickerHostUI>()
-        .Add<drive_picker_host::mojom::DrivePickerHostHandler>();
-  }
+  registry.ForWebUI<DrivePickerHostUI>()
+      .Add<drive_picker_host::mojom::DrivePickerHostHandler>();
 
   registry
       .ForWebUI<settings::SettingsUI>()
@@ -669,10 +652,8 @@ void PopulateChromeWebUIFrameInterfaceBrokersUntrustedPartsDesktop(
   registry.ForWebUI<glic::SelectionOverlayUntrustedUI>()
       .Add<glic::selection::SelectionOverlayPageHandlerFactory>();
 
-  if (DrivePickerHostUIConfig::IsEnabled()) {
-    registry.ForWebUI<DrivePickerUntrustedHostUI>()
-        .Add<drive_picker_host_untrusted::mojom::PageHandlerFactory>();
-  }
+  registry.ForWebUI<DrivePickerUntrustedHostUI>()
+      .Add<drive_picker_host_untrusted::mojom::PageHandlerFactory>();
 }
 
 }  // namespace chrome::internal

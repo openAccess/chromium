@@ -11,6 +11,7 @@
 
 #include "base/base_switches.h"
 #include "base/memory/weak_ptr.h"
+#include "base/metrics/field_trial.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_command_line.h"
 #include "base/test/scoped_feature_list.h"
@@ -139,9 +140,7 @@ class TestClientSideDetectionHostBase : public ClientSideDetectionHostBase {
   void set_current_url_override(const GURL& url) {
     current_url_override_ = url;
   }
-  void clear_current_url_override() {
-    current_url_override_.reset();
-  }
+  void clear_current_url_override() { current_url_override_.reset(); }
   MOCK_METHOD(void,
               ClassifyPhishingThroughThresholds,
               (ClientPhishingRequest * verdict),
@@ -229,6 +228,7 @@ class TestClientSideDetectionHostBase : public ClientSideDetectionHostBase {
               MaybeShowPhishingWarning,
               (bool is_from_cache,
                ClientSideDetectionType request_type,
+               std::optional<ClientSideDetectionType> cached_request_type,
                std::optional<bool> did_match_high_confidence_allowlist,
                GURL phishing_url,
                bool is_phishing,
@@ -243,10 +243,13 @@ class TestClientSideDetectionHostBase : public ClientSideDetectionHostBase {
       GURL phishing_url,
       bool is_phishing,
       std::optional<net::HttpStatusCode> response_code,
-      std::optional<IntelligentScanVerdict> intelligent_scan_verdict) {
+      std::optional<IntelligentScanVerdict> intelligent_scan_verdict,
+      std::optional<ClientSideDetectionType> cached_request_type =
+          std::nullopt) {
     ClientSideDetectionHostBase::MaybeShowPhishingWarning(
-        is_from_cache, request_type, did_match_high_confidence_allowlist,
-        phishing_url, is_phishing, response_code, intelligent_scan_verdict);
+        is_from_cache, request_type, cached_request_type,
+        did_match_high_confidence_allowlist, phishing_url, is_phishing,
+        response_code, intelligent_scan_verdict);
   }
 
   std::optional<double> GetSiteEngagementScore(const GURL& url) const override {
@@ -262,10 +265,12 @@ class TestClientSideDetectionHostBase : public ClientSideDetectionHostBase {
   void set_page_title(std::string page_title) {
     page_title_ = std::move(page_title);
   }
+
   MOCK_METHOD(void,
               ShowBlockingPage,
               (GURL phishing_url,
                ClientSideDetectionType request_type,
+               std::optional<ClientSideDetectionType> cached_request_type,
                std::optional<IntelligentScanVerdict> intelligent_scan_verdict,
                bool is_phishing,
                bool should_show_scam_warning),
@@ -553,12 +558,58 @@ TEST_F(ClientSideDetectionHostBaseTest, OnTextCopiedToClipboard) {
 
 TEST_F(ClientSideDetectionHostBaseTest,
        AddMiscellaneousMetadataToClientPhishingRequest) {
+  base::test::ScopedFeatureList isolated_trials;
+  isolated_trials.InitWithEmptyFeatureAndFieldTrialLists();
+
+  base::FieldTrialList::CreateFieldTrial("ClientSideDetectionTestTrial",
+                                         "Enabled_20261130");
+  base::FieldTrialList::CreateFieldTrial("SafeBrowsingTestTrial", "Control");
+  base::FieldTrialList::CreateFieldTrial("SafeBrowsingDedupTrial", "Enabled");
+  base::FieldTrialList::CreateFieldTrial("ExternalStudyForCsdFeature",
+                                         "Enabled");
+  base::FieldTrialList::CreateFieldTrial("UnrelatedTrial", "Enabled");
+  base::FieldTrialList::CreateFieldTrial("ClientSideDetectionInactiveTrial",
+                                         "Enabled");
+  base::FieldTrialList::CreateFieldTrial("ClientSideDetectionLaunchTrial",
+                                         "EnabledLaunch");
+  base::FieldTrialList::CreateFieldTrial("ClientSideDetectionControlLaunch",
+                                         "ControlLaunch");
+  base::FieldTrialList::CreateFieldTrial("ClientSideDetectionPreperiodTrial",
+                                         "Preperiod_Enabled");
+  base::FieldTrialList::CreateFieldTrial("ClientSideDetectionDefaultTrial",
+                                         "Default");
+  base::FieldTrialList::CreateFieldTrial(
+      "ClientSideDetectionSecondForceRequestWithDelay", "Enabled");
+  base::FieldTrialList::CreateFieldTrial(
+      "ClientSideDetectionKeyboardLockUniformPageDelay", "Enabled_500ms");
+
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitFromCommandLine(
+      "ClientSideDetectionExternalFeature<ExternalStudyForCsdFeature.Enabled,"
+      "ClientSideDetectionSecondForceRequestWithDelay<"
+      "ClientSideDetectionSecondForceRequestWithDelay.Enabled,"
+      "ClientSideDetectionKeyboardLockUniformPageDelay<"
+      "ClientSideDetectionKeyboardLockUniformPageDelay.Enabled_500ms",
+      "");
+
+  for (const char* trial :
+       {"ClientSideDetectionTestTrial", "SafeBrowsingTestTrial",
+        "SafeBrowsingDedupTrial", "ExternalStudyForCsdFeature",
+        "UnrelatedTrial", "ClientSideDetectionLaunchTrial",
+        "ClientSideDetectionControlLaunch", "ClientSideDetectionPreperiodTrial",
+        "ClientSideDetectionDefaultTrial",
+        "ClientSideDetectionSecondForceRequestWithDelay",
+        "ClientSideDetectionKeyboardLockUniformPageDelay"}) {
+    base::FieldTrialList::FindFullName(trial);
+  }
+
   GURL url("https://example.com/some-page");
   host_->set_current_url(url);
   host_->set_last_request_type(TRIGGER_MODELS);
 
   ChromeUserPopulation population;
   population.set_user_population(ChromeUserPopulation::ENHANCED_PROTECTION);
+  population.add_finch_active_groups("SafeBrowsingDedupTrial.Enabled");
   EXPECT_CALL(*host_, GetUserPopulation()).WillRepeatedly(Return(population));
 
   ClientPhishingRequest request;
@@ -574,11 +625,10 @@ TEST_F(ClientSideDetectionHostBaseTest,
             ChromeUserPopulation::ENHANCED_PROTECTION);
   EXPECT_THAT(
       request.population().finch_active_groups(),
-      ::testing::Not(::testing::Contains(::testing::HasSubstr(
-          "ClientSideDetectionKeyboardLockUniformPageDelay"))));
-  EXPECT_THAT(
-      request.population().finch_active_groups(),
-      ::testing::Contains("ClientSideDetectionCopyFromSurface.Control"));
+      ::testing::ElementsAre("SafeBrowsingDedupTrial.Enabled",
+                             "ClientSideDetectionTestTrial.Enabled_20261130",
+                             "ExternalStudyForCsdFeature.Enabled",
+                             "SafeBrowsingTestTrial.Control"));
 }
 
 TEST_F(ClientSideDetectionHostBaseTest, PhishingDetectionDoneMetricsAndCache) {
@@ -683,6 +733,7 @@ TEST_F(ClientSideDetectionHostBaseTest, SendRequest) {
               MaybeShowPhishingWarning(
                   /*is_from_cache=*/false,
                   /*request_type=*/TRIGGER_MODELS,
+                  /*cached_request_type=*/testing::Eq(std::nullopt),
                   /*did_match_high_confidence_allowlist=*/Optional(false),
                   /*phishing_url=*/GURL("https://example.com/"),
                   /*is_phishing=*/true,
@@ -931,7 +982,9 @@ TEST_F(ClientSideDetectionHostBaseTest,
       IntelligentScanVerdict::INTELLIGENT_SCAN_VERDICT_SAFE);
 
   // FORCE_REQUEST with phishy = true does not schedule second request.
-  EXPECT_CALL(*host_, ShowBlockingPage(url, FORCE_REQUEST, _, true, false))
+  EXPECT_CALL(*host_,
+              ShowBlockingPage(url, FORCE_REQUEST, testing::Eq(std::nullopt), _,
+                               true, false))
       .Times(1);
   host_->CallMaybeShowPhishingWarning(
       /*is_from_cache=*/false, FORCE_REQUEST,
@@ -1374,10 +1427,10 @@ TEST_F(ClientSideDetectionHostBaseTest,
 
   // When is_phishing is true.
   EXPECT_CALL(*host_,
-              ShowBlockingPage(phishing_url,
-                               ClientSideDetectionType::UNFAMILIAR_LOGIN_PAGE,
-                               _, /*is_phishing=*/true,
-                               /*should_show_scam_warning=*/false))
+              ShowBlockingPage(
+                  phishing_url, ClientSideDetectionType::UNFAMILIAR_LOGIN_PAGE,
+                  testing::Eq(std::nullopt), _, /*is_phishing=*/true,
+                  /*should_show_scam_warning=*/false))
       .Times(1);
   host_->CallMaybeShowPhishingWarning(
       /*is_from_cache=*/false, ClientSideDetectionType::UNFAMILIAR_LOGIN_PAGE,
@@ -1666,6 +1719,8 @@ TEST_F(ClientSideDetectionHostBaseTest,
   histogram_tester.ExpectUniqueSample(
       "SBClientPhishing.Multimodal.ScreenshotCaptureSize",
       std::string("fake_png_bytes").size(), 1);
+  histogram_tester.ExpectUniqueSample(
+      "SBClientPhishing.Multimodal.ScreenshotExceedsMaxSize", false, 1);
 }
 
 TEST_F(ClientSideDetectionHostBaseTest,
@@ -1699,10 +1754,144 @@ TEST_F(ClientSideDetectionHostBaseTest,
   histogram_tester.ExpectUniqueSample(
       "SBClientPhishing.Multimodal.ScreenshotCaptureSize",
       std::string("fake_png_bytes").size(), 1);
+  histogram_tester.ExpectUniqueSample(
+      "SBClientPhishing.Multimodal.ScreenshotExceedsMaxSize", false, 1);
 }
 
 TEST_F(ClientSideDetectionHostBaseTest,
-       KeyboardLockUniformImageRetry_CancelledOnSameDocumentNavigationUrlChange) {
+       StartIntelligentScan_DropsScreenshotExceedingMaxBytes) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeatureWithParameters(
+      kClientSideDetectionServerModelMultimodal,
+      {{"MaxScreenshotBytes", "10"}});
+  base::HistogramTester histogram_tester;
+  GURL url("https://example.com/");
+  auto verdict = std::make_unique<ClientPhishingRequest>();
+  verdict->set_url(url.spec());
+  verdict->set_client_side_detection_type(TRIGGER_MODELS);
+
+  MockClientSideDetectionServiceBase mock_csd_service;
+  MockIntelligentScanDelegate mock_intelligent_scan_delegate;
+  host_ = std::make_unique<TestClientSideDetectionHostBase>(
+      cache_manager_.get(), &prefs_, /*history_service=*/nullptr,
+      mock_csd_service.GetWeakPtr(), /*is_off_the_record=*/false,
+      &mock_intelligent_scan_delegate);
+  host_->set_current_url(url);
+
+  const std::string kLongInnerText(100, 'a');
+  const std::string kOversizedScreenshot(11, 'x');
+  EXPECT_CALL(mock_intelligent_scan_delegate,
+              StartIntelligentScan(kLongInnerText, url.spec(),
+                                   std::optional<std::string>(std::nullopt), _))
+      .WillOnce(Return(base::UnguessableToken::Create()));
+
+  host_->StartIntelligentScan(std::move(verdict),
+                              /*did_match_high_confidence_allowlist=*/false,
+                              /*is_invalid_ip=*/false, kLongInnerText,
+                              kOversizedScreenshot);
+  EXPECT_FALSE(
+      host_->last_intelligent_scan_tab_screenshot_for_testing().has_value());
+  histogram_tester.ExpectUniqueSample(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureSize",
+      kOversizedScreenshot.size(), 1);
+  histogram_tester.ExpectUniqueSample(
+      "SBClientPhishing.Multimodal.ScreenshotExceedsMaxSize", true, 1);
+}
+
+TEST_F(
+    ClientSideDetectionHostBaseTest,
+    StartIntelligentScan_SkipsWhenInnerTextTooShortAndScreenshotExceedsMaxBytes) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeatureWithParameters(
+      kClientSideDetectionServerModelMultimodal,
+      {{"MaxScreenshotBytes", "10"}});
+  base::HistogramTester histogram_tester;
+  GURL url("https://example.com/");
+  auto verdict = std::make_unique<ClientPhishingRequest>();
+  verdict->set_url(url.spec());
+  verdict->set_client_side_detection_type(TRIGGER_MODELS);
+
+  MockClientSideDetectionServiceBase mock_csd_service;
+  MockIntelligentScanDelegate mock_intelligent_scan_delegate;
+  host_ = std::make_unique<TestClientSideDetectionHostBase>(
+      cache_manager_.get(), &prefs_, /*history_service=*/nullptr,
+      mock_csd_service.GetWeakPtr(), /*is_off_the_record=*/false,
+      &mock_intelligent_scan_delegate);
+  host_->set_current_url(url);
+  SetEnhancedProtectionPrefForTests(&prefs_, false);
+
+  EXPECT_CALL(mock_intelligent_scan_delegate, StartIntelligentScan(_, _, _, _))
+      .Times(0);
+  EXPECT_CALL(mock_csd_service, SendClientReportPhishingRequest(_, _, _))
+      .WillOnce([&](std::unique_ptr<ClientPhishingRequest> sent_verdict,
+                    ClientSideDetectionServiceBase::
+                        ClientReportPhishingRequestCallback callback,
+                    const std::string& access_token) {
+        ASSERT_TRUE(sent_verdict->has_intelligent_scan_info());
+        EXPECT_EQ(sent_verdict->intelligent_scan_info().no_info_reason(),
+                  IntelligentScanInfo::TEXT_TOO_SHORT);
+      });
+
+  const std::string kOversizedScreenshot(11, 'x');
+  host_->StartIntelligentScan(std::move(verdict),
+                              /*did_match_high_confidence_allowlist=*/false,
+                              /*is_invalid_ip=*/false, /*inner_text=*/"text",
+                              kOversizedScreenshot);
+  EXPECT_FALSE(
+      host_->last_intelligent_scan_tab_screenshot_for_testing().has_value());
+  histogram_tester.ExpectUniqueSample(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureSize",
+      kOversizedScreenshot.size(), 1);
+  histogram_tester.ExpectUniqueSample(
+      "SBClientPhishing.Multimodal.ScreenshotExceedsMaxSize", true, 1);
+}
+
+TEST_F(ClientSideDetectionHostBaseTest,
+       StartIntelligentScan_AllowsAnyScreenshotSizeWhenMaxBytesNegative) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeatureWithParameters(
+      kClientSideDetectionServerModelMultimodal,
+      {{"MaxScreenshotBytes", "-1"}});
+  base::HistogramTester histogram_tester;
+  GURL url("https://example.com/");
+  auto verdict = std::make_unique<ClientPhishingRequest>();
+  verdict->set_url(url.spec());
+  verdict->set_client_side_detection_type(TRIGGER_MODELS);
+
+  MockClientSideDetectionServiceBase mock_csd_service;
+  MockIntelligentScanDelegate mock_intelligent_scan_delegate;
+  host_ = std::make_unique<TestClientSideDetectionHostBase>(
+      cache_manager_.get(), &prefs_, /*history_service=*/nullptr,
+      mock_csd_service.GetWeakPtr(), /*is_off_the_record=*/false,
+      &mock_intelligent_scan_delegate);
+  host_->set_current_url(url);
+
+  const std::string kScreenshot(2 * 1024 * 1024 + 1, 'x');
+  ASSERT_GT(kScreenshot.size(),
+            static_cast<size_t>(
+                kClientSideDetectionServerModelMultimodalMaxScreenshotBytes
+                    .default_value));
+  EXPECT_CALL(mock_intelligent_scan_delegate,
+              StartIntelligentScan("text", url.spec(),
+                                   std::optional<std::string>(kScreenshot), _))
+      .WillOnce(Return(base::UnguessableToken::Create()));
+
+  host_->StartIntelligentScan(std::move(verdict),
+                              /*did_match_high_confidence_allowlist=*/false,
+                              /*is_invalid_ip=*/false, /*inner_text=*/"text",
+                              kScreenshot);
+  EXPECT_EQ(host_->last_intelligent_scan_tab_screenshot_for_testing(),
+            kScreenshot);
+  histogram_tester.ExpectUniqueSample(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureSize", kScreenshot.size(),
+      1);
+  histogram_tester.ExpectUniqueSample(
+      "SBClientPhishing.Multimodal.ScreenshotExceedsMaxSize", false, 1);
+}
+
+TEST_F(
+    ClientSideDetectionHostBaseTest,
+    KeyboardLockUniformImageRetry_CancelledOnSameDocumentNavigationUrlChange) {
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitAndEnableFeatureWithParameters(
       kClientSideDetectionKeyboardLockUniformPageDelay,
@@ -1731,8 +1920,7 @@ TEST_F(ClientSideDetectionHostBaseTest,
       /*did_match_high_confidence_allowlist=*/false,
       /*is_invalid_ip=*/false,
       ClientSideDetectionHostBase::ImageEmbeddingResult::kSuccess,
-      /*image_feature_embedding=*/std::nullopt,
-      std::move(visual_features));
+      /*image_feature_embedding=*/std::nullopt, std::move(visual_features));
 
   // The retry timer should now be running.
   EXPECT_TRUE(host_->is_uniform_image_retry_timer_running());

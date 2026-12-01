@@ -8,7 +8,6 @@
 
 #include "base/feature_list.h"
 #include "base/logging.h"
-#include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/power_monitor/power_monitor.h"
@@ -16,7 +15,6 @@
 #include "base/trace_event/trace_event.h"
 #include "base/types/expected.h"
 #include "base/types/expected_macros.h"
-#include "third_party/microsoft_dxheaders/src/include/experimental-composition/experimental-dcomp.h"
 #include "ui/gfx/color_space_win.h"
 #include "ui/gfx/geometry/axis_transform2d.h"
 #include "ui/gfx/geometry/rect_conversions.h"
@@ -117,79 +115,6 @@ UINT BufferCount(bool force_triple_buffer) {
              : 2u;
 }
 
-const GUID GUID_INTEL_VPE_INTERFACE = {
-    0xedd1d4b9,
-    0x8659,
-    0x4cbc,
-    {0xa4, 0xd6, 0x98, 0x31, 0xa2, 0x16, 0x3a, 0xc3}};
-
-enum : UINT {
-  kIntelVpeFnVersion = 0x01,
-  kIntelVpeFnMode = 0x20,
-  kIntelVpeFnScaling = 0x37,
-};
-
-enum : UINT {
-  kIntelVpeVersion3 = 0x0003,
-};
-
-enum : UINT {
-  kIntelVpeModeNone = 0x0,
-  kIntelVpeModePreproc = 0x01,
-};
-
-enum : UINT {
-  kIntelVpeScalingDefault = 0x0,
-  kIntelVpeScalingSuperResolution = 0x2,
-};
-
-struct IntelVpeExt {
-  UINT function;
-  raw_ptr<void> param;
-};
-
-HRESULT ToggleIntelVpSuperResolution(ID3D11VideoContext* video_context,
-                                     ID3D11VideoProcessor* video_processor,
-                                     bool enable) {
-  TRACE_EVENT1("gpu", "ToggleIntelVpSuperResolution", "on", enable);
-
-  IntelVpeExt ext = {};
-  UINT param = 0;
-  ext.param = &param;
-
-  ext.function = kIntelVpeFnVersion;
-  param = kIntelVpeVersion3;
-  HRESULT hr = video_context->VideoProcessorSetOutputExtension(
-      video_processor, &GUID_INTEL_VPE_INTERFACE, sizeof(ext), &ext);
-  if (FAILED(hr)) {
-    DLOG(ERROR) << "VideoProcessorSetOutputExtension failed: "
-                << logging::SystemErrorCodeToString(hr);
-    return hr;
-  }
-
-  ext.function = kIntelVpeFnMode;
-  param = enable ? kIntelVpeModePreproc : kIntelVpeModeNone;
-  hr = video_context->VideoProcessorSetOutputExtension(
-      video_processor, &GUID_INTEL_VPE_INTERFACE, sizeof(ext), &ext);
-  if (FAILED(hr)) {
-    DLOG(ERROR) << "VideoProcessorSetOutputExtension failed: "
-                << logging::SystemErrorCodeToString(hr);
-    return hr;
-  }
-
-  ext.function = kIntelVpeFnScaling;
-  param = enable ? kIntelVpeScalingSuperResolution : kIntelVpeScalingDefault;
-
-  hr = video_context->VideoProcessorSetStreamExtension(
-      video_processor, 0, &GUID_INTEL_VPE_INTERFACE, sizeof(ext), &ext);
-  if (FAILED(hr)) {
-    DLOG(ERROR) << "VideoProcessorSetStreamExtension failed: "
-                << logging::SystemErrorCodeToString(hr);
-  }
-
-  return hr;
-}
-
 HRESULT ToggleNvidiaVpSuperResolution(ID3D11VideoContext* video_context,
                                       ID3D11VideoProcessor* video_processor,
                                       bool enable) {
@@ -227,11 +152,6 @@ HRESULT ToggleVpSuperResolution(UINT gpu_vendor_id,
                                 ID3D11VideoContext* video_context,
                                 ID3D11VideoProcessor* video_processor,
                                 bool enable) {
-  if (gpu_vendor_id == 0x8086 &&
-      base::FeatureList::IsEnabled(features::kIntelVpSuperResolution)) {
-    return ToggleIntelVpSuperResolution(video_context, video_processor, enable);
-  }
-
   if (gpu_vendor_id == 0x10de) {
     return ToggleNvidiaVpSuperResolution(video_context, video_processor,
                                          enable);
@@ -1402,15 +1322,7 @@ base::expected<void, CommitError> SwapChainPresenter::PresentDCOMPSurface(
   }
 
   pending_dcomp_surface_rect_in_window_ = mapped_rect;
-
-  if (layer_tree_->dcomp_device7()) {
-    // Report the quad size so that the DCLayerTree's content-to-quad transform
-    // is identity so the video will not be doubly scaled when placed in a
-    // `IDCompositionSurfaceBrush` below.
-    content_size_ = params.quad_rect.size();
-  } else {
-    content_size_ = mapped_rect.size();
-  }
+  content_size_ = mapped_rect.size();
 
   // If |dcomp_surface_proxy| size is {1, 1}, the texture was initialized
   // without knowledge of output size; reset |content_| so it's not added to the
@@ -1440,16 +1352,7 @@ base::expected<void, CommitError> SwapChainPresenter::PresentDCOMPSurface(
           CommitError::Reason::kPresentToSwapChainCreateSurfaceFromHandle, hr});
     }
 
-    if (auto* dcomp_device7 = layer_tree_->dcomp_device7()) {
-      // A DComp surface brush scales its contents to its container. This lets
-      // us avoid jank when the internal MF swap chain asynchronously resizes.
-      Microsoft::WRL::ComPtr<IDCompositionSurfaceBrush> surface_brush;
-      CHECK_EQ(S_OK, dcomp_device7->CreateSurfaceBrush(&surface_brush));
-      CHECK_EQ(S_OK, surface_brush->SetSurface(dcomp_surface.Get()));
-      content_ = std::move(surface_brush);
-    } else {
-      content_ = dcomp_surface.Get();
-    }
+    content_ = dcomp_surface.Get();
     // Don't take ownership of handle as the DCOMPSurfaceProxy instance owns it.
     dcomp_surface_handle_ = surface_handle;
   }

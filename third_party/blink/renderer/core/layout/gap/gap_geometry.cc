@@ -21,14 +21,16 @@ bool GapGeometry::operator==(const GapGeometry& other) const {
   if (container_type_ != other.container_type_ ||
       inline_gap_size_ != other.inline_gap_size_ ||
       block_gap_size_ != other.block_gap_size_ ||
-      main_gaps_ != other.main_gaps_ || cross_gaps_ != other.cross_gaps_ ||
+      min_gap_offset_ != other.min_gap_offset_ ||
+      max_gap_offset_ != other.max_gap_offset_ ||
       spanner_main_gap_count_ != other.spanner_main_gap_count_ ||
       gap_placement_reversal_ != other.gap_placement_reversal_ ||
       content_inline_start_ != other.content_inline_start_ ||
       content_inline_end_ != other.content_inline_end_ ||
       content_block_start_ != other.content_block_start_ ||
       content_block_end_ != other.content_block_end_ ||
-      main_direction_ != other.main_direction_) {
+      main_direction_ != other.main_direction_ ||
+      main_gaps_ != other.main_gaps_ || cross_gaps_ != other.cross_gaps_) {
     return false;
   }
 
@@ -186,6 +188,19 @@ GapGeometry::DecorationValueAssignmentForGap(
           gap_slot_count};
 }
 
+void GapGeometry::AdvanceCrossGapOwnerCursor(wtf_size_t cross_gap_index,
+                                             wtf_size_t& owner_index) const {
+  const wtf_size_t main_gap_count = MainGapCount();
+  while (owner_index < main_gap_count) {
+    const MainGap& main_gap = main_gaps_[owner_index];
+    if (main_gap.HasCrossGapsBefore() &&
+        cross_gap_index <= main_gap.GetCrossGapBeforeEnd()) {
+      return;
+    }
+    ++owner_index;
+  }
+}
+
 GapGeometry::GapIndexRange GapGeometry::CrossGapRangeForOwner(
     wtf_size_t owner_index) const {
   if (main_gaps_.empty()) {
@@ -252,6 +267,48 @@ wtf_size_t GapGeometry::DecorationValueIndexForCrossGap(
   return decoration_value_index;
 }
 
+void GapGeometry::UpdateGapBounds(LayoutUnit offset,
+                                  GridTrackSizingDirection direction) {
+  if (direction == kForColumns) {
+    min_gap_offset_.inline_offset =
+        std::min(min_gap_offset_.inline_offset, offset);
+    max_gap_offset_.inline_offset =
+        std::max(max_gap_offset_.inline_offset, offset);
+  } else {
+    min_gap_offset_.block_offset =
+        std::min(min_gap_offset_.block_offset, offset);
+    max_gap_offset_.block_offset =
+        std::max(max_gap_offset_.block_offset, offset);
+  }
+}
+
+void GapGeometry::UpdateCrossGapBounds(const CrossGap& gap) {
+  // Artificial cross gaps (grid-lanes item/spanner boundaries) are never
+  // painted as cross rules, so they can't overflow.
+  if (gap.IsArtificial()) {
+    return;
+  }
+  const GridTrackSizingDirection cross_direction =
+      OppositeDirection(main_direction_);
+  UpdateGapBounds(gap.GetGapOffset(cross_direction), cross_direction);
+  // Flex and multicol store a rule endpoint in the other coordinate. Grid
+  // leaves it unused, and grid-lanes stores a lane coordinate instead.
+  if (container_type_ == kFlex || container_type_ == kMultiColumn) {
+    UpdateGapBounds(gap.GetGapOffset(main_direction_), main_direction_);
+  }
+}
+
+void GapGeometry::RecomputeGapBounds() {
+  min_gap_offset_ = {LayoutUnit::Max(), LayoutUnit::Max()};
+  max_gap_offset_ = {LayoutUnit::Min(), LayoutUnit::Min()};
+  for (const MainGap& gap : main_gaps_) {
+    UpdateGapBounds(gap.GetGapOffset(), main_direction_);
+  }
+  for (const CrossGap& gap : cross_gaps_) {
+    UpdateCrossGapBounds(gap);
+  }
+}
+
 PhysicalRect GapGeometry::ComputeInkOverflowForGaps(
     WritingDirectionMode writing_direction,
     const PhysicalSize& container_size,
@@ -263,26 +320,44 @@ PhysicalRect GapGeometry::ComputeInkOverflowForGaps(
   // gap geometry.
   CHECK(!main_gaps_.empty() || !cross_gaps_.empty());
 
-  LayoutUnit inline_start = content_inline_start_;
-  LayoutUnit inline_size = content_inline_end_ - content_inline_start_;
-  LayoutUnit block_start = content_block_start_;
-  LayoutUnit block_size = content_block_end_ - content_block_start_;
+  const LayoutUnit inline_min =
+      std::min({content_inline_start_, content_inline_end_,
+                min_gap_offset_.inline_offset});
+  const LayoutUnit inline_max =
+      std::max({content_inline_start_, content_inline_end_,
+                max_gap_offset_.inline_offset});
+  const LayoutUnit block_min = std::min(
+      {content_block_start_, content_block_end_, min_gap_offset_.block_offset});
+  const LayoutUnit block_max = std::max(
+      {content_block_start_, content_block_end_, max_gap_offset_.block_offset});
 
   // Inflate the bounds to account for the gap decorations thickness and any
   // negative insets that push decorations past the content box edges.
-  inline_start -= inline_thickness / 2 + outsets.inline_start;
-  inline_size += inline_thickness + outsets.InlineOutsetThickness();
-  block_start -= block_thickness / 2 + outsets.block_start;
-  block_size += block_thickness + outsets.BlockOutsetThickness();
+  const LayoutUnit inline_start =
+      inline_min - (inline_thickness / 2 + outsets.inline_start);
+  const LayoutUnit inline_end = inline_max +
+                                (inline_thickness - inline_thickness / 2) +
+                                outsets.inline_end;
+  const LayoutUnit block_start =
+      block_min - (block_thickness / 2 + outsets.block_start);
+  const LayoutUnit block_end =
+      block_max + (block_thickness - block_thickness / 2) + outsets.block_end;
 
-  LogicalRect logical_rect(inline_start, block_start, inline_size, block_size);
   WritingModeConverter converter(writing_direction, container_size);
-  PhysicalRect physical_rect = converter.ToPhysical(logical_rect);
-
-  return physical_rect;
+  PhysicalRect overflow(
+      converter.ToPhysical(LogicalOffset(inline_start, block_start),
+                           PhysicalSize()),
+      PhysicalSize());
+  // Unite opposite physical corners directly so saturated bounds favor physical
+  // right/bottom across RTL and vertical writing modes.
+  overflow.UniteEvenIfEmpty(
+      PhysicalRect(converter.ToPhysical(LogicalOffset(inline_end, block_end),
+                                        PhysicalSize()),
+                   PhysicalSize()));
+  return overflow;
 }
 
-LayoutUnit GapGeometry::GetCrossingGapSize(
+LayoutUnit GapGeometry::MaxInsetWidthBound(
     GridTrackSizingDirection direction) const {
   // Column rules cross row gaps; row rules cross column gaps.
   const LayoutUnit base_size =
@@ -292,14 +367,37 @@ LayoutUnit GapGeometry::GetCrossingGapSize(
     return base_size;
   }
 
-  const std::optional<LayoutUnit> max_cross_gap_size = MaxCrossGapSize();
-  if (!max_cross_gap_size) {
-    return base_size;
-  }
+  const LayoutUnit single_gap_size =
+      std::max(base_size, MaxCrossGapSize().value_or(LayoutUnit::Min()));
 
-  // For flex containers, per-line cross gap sizes can differ due to content
-  // distribution. Use the max across all lines for a conservative bound.
-  return std::max(base_size, *max_cross_gap_size);
+  // Grid and multicol cross gaps align across the container, so junctions are
+  // never wider than one gap. In flex and grid-lanes, cross gaps on adjacent
+  // lines or lanes need not align and can overlap along a main gap, and
+  // percentage insets resolve against that combined overlap window.
+  if ((container_type_ == ContainerType::kFlex ||
+       container_type_ == ContainerType::kGridLanes) &&
+      !main_gaps_.empty()) {
+    const GridTrackSizingDirection cross_direction =
+        OppositeDirection(direction);
+    const wtf_size_t paintable_cross_gaps = PaintableGapCount(cross_direction);
+    if (paintable_cross_gaps >= 2) {
+      const LayoutUnit cross_min = cross_direction == kForColumns
+                                       ? min_gap_offset_.inline_offset
+                                       : min_gap_offset_.block_offset;
+      const LayoutUnit cross_max = cross_direction == kForColumns
+                                       ? max_gap_offset_.inline_offset
+                                       : max_gap_offset_.block_offset;
+      DCHECK_LE(cross_min, cross_max);
+      // An overlap window cannot exceed the outer extent from the first to the
+      // last cross gap, or the combined width of all paintable cross gaps.
+      const LayoutUnit first_to_last_gap_width =
+          (cross_max - cross_min) + single_gap_size;
+      const LayoutUnit total_cross_gap_width =
+          single_gap_size * paintable_cross_gaps;
+      return std::min(first_to_last_gap_width, total_cross_gap_width);
+    }
+  }
+  return single_gap_size;
 }
 
 String GapGeometry::ToString(bool verbose) const {
@@ -563,27 +661,58 @@ bool GapGeometry::IsCapIntersection(
              cross_rule_visibility, *this, intersections);
 }
 
+Vector<int> GapGeometry::ResolveCrossDecorationWidths(
+    GridTrackSizingDirection cross_direction,
+    const GapDataList<int>& cross_rule_widths) const {
+  Vector<int> widths = ResolveCrossDecorationWidthsForDirection(
+      cross_direction, cross_rule_widths);
+  CHECK_EQ(widths.size(), GapCount(cross_direction));
+  return widths;
+}
+
+Vector<int> GapGeometry::ResolveCrossDecorationWidthsForDirection(
+    GridTrackSizingDirection cross_direction,
+    const GapDataList<int>& cross_rule_widths) const {
+  // TODO(javiercon): Resolve multi-value widths using `IsPaintableGap`,
+  // `DecorationValueAssignmentForGap`, and fragmentation stitching for all
+  // containers (reversals, spanner main gaps, and fragmented row gaps), remove
+  // the `GridLanesGapGeometry` override, and add WPT coverage.
+  const wtf_size_t cross_gap_count = GapCount(cross_direction);
+  GapDataListValueAccessor<int> accessor(cross_rule_widths.GetGapDataList(),
+                                         cross_gap_count);
+  Vector<int> widths;
+  widths.ReserveInitialCapacity(cross_gap_count);
+  for (wtf_size_t index = 0; index < cross_gap_count; ++index) {
+    widths.push_back(accessor.ValueAt(index));
+  }
+  return widths;
+}
+
 LayoutUnit GapGeometry::GetCrossDecorationWidthForIntersection(
     wtf_size_t gap_index,
     wtf_size_t intersection_index,
     bool is_main_gap,
     const Vector<GapIntersection>& intersections,
-    bool is_cap_intersection,
     const Vector<int>& cross_decoration_widths) const {
-  if (is_cap_intersection) {
-    return LayoutUnit();
-  }
+  CHECK(!IsIntersectionAtContainerEdge(gap_index, intersection_index,
+                                       intersections.size(), is_main_gap,
+                                       intersections));
+  CHECK(!IsSpannerBoundaryIntersection(intersection_index, is_main_gap));
+  CHECK(!intersections[intersection_index].IsArtificial());
 
-  const GapIntersection& intersection = intersections[intersection_index];
-
-  if (GetContainerType() == ContainerType::kGridLanes && is_main_gap) {
-    // TODO(javiercon): Support main-gap `overlap-join` for grid-lanes.
-    return LayoutUnit();
+  if (is_main_gap) {
+    if (const std::optional<LayoutUnit> cross_decoration_width =
+            CrossDecorationWidthAtMainGapIntersection(
+                gap_index, intersection_index, intersections,
+                cross_decoration_widths)) {
+      return *cross_decoration_width;
+    }
   }
 
   // For flex cross gaps, the intersection carries the associated main gap
   // index directly, since cross gaps don't map 1:1 to main gaps by position.
   // Grid-lanes `CrossGap` interior points likewise carry a `main_gap_index`.
+  const GapIntersection& intersection = intersections[intersection_index];
   if (intersection.HasMainGapIndex()) {
     CHECK(GetContainerType() == ContainerType::kGridLanes ||
           GetContainerType() == ContainerType::kFlex);
@@ -592,6 +721,7 @@ LayoutUnit GapGeometry::GetCrossDecorationWidthForIntersection(
 
   // For grid and multicol, junction intersection `i` corresponds to cross gap
   // `i - 1`.
+  CHECK_GT(intersection_index, 0u);
   return LayoutUnit(cross_decoration_widths[intersection_index - 1]);
 }
 

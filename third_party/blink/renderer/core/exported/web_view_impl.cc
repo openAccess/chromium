@@ -34,10 +34,12 @@
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
 #include "base/command_line.h"
 #include "base/debug/crash_logging.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/no_destructor.h"
 #include "base/observer_list.h"
 #include "base/task/common/task_annotator.h"
 #include "base/time/time.h"
@@ -133,6 +135,7 @@
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
 #include "third_party/blink/renderer/core/frame/web_remote_frame_impl.h"
 #include "third_party/blink/renderer/core/fullscreen/fullscreen.h"
+#include "third_party/blink/renderer/core/geometry/dom_rect.h"
 #include "third_party/blink/renderer/core/html/forms/html_text_area_element.h"
 #include "third_party/blink/renderer/core/html/html_image_element.h"
 #include "third_party/blink/renderer/core/html/html_plugin_element.h"
@@ -192,9 +195,11 @@
 #include "third_party/blink/renderer/platform/wtf/casting.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_to_number.h"
+#include "third_party/blink/renderer/platform/wtf/wtf.h"
 #include "third_party/icu/source/common/unicode/uscript.h"
 #include "ui/base/mojom/menu_source_type.mojom-blink.h"
 #include "ui/base/ui_base_features.h"
+#include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/skia_conversions.h"
 
 #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
@@ -255,8 +260,9 @@ const double WebView::kMaxTextSizeMultiplier = 3.0;
 
 // static
 HashSet<WebViewImpl*>& WebViewImpl::AllInstances() {
-  DEFINE_STATIC_LOCAL(HashSet<WebViewImpl*>, all_instances, ());
-  return all_instances;
+  DCHECK(IsMainThread());
+  static base::NoDestructor<HashSet<WebViewImpl*>> all_instances;
+  return *all_instances;
 }
 
 namespace {
@@ -1073,27 +1079,61 @@ WebPagePopupImpl* WebViewImpl::OpenPagePopup(PagePopupClient* client) {
   // through this early return. Note that `WebPagePopupImpl::Create` call below
   // asynchronously prevents multiple popups with a single user activation
   // anyway.
-  if (page_popup_) {
+  if (is_closing_ || page_popup_) {
     return nullptr;
   }
+
+  auto get_valid_opener_frame = [&]() -> LocalFrame* {
+    if (!client->HasOwnerElement()) {
+      return nullptr;
+    }
+    Document& owner_document = client->OwnerElement().GetDocument();
+    LocalFrame* opener_frame = owner_document.GetFrame();
+    if (!opener_frame || opener_frame->GetPage() != page_.Get() ||
+        !owner_document.IsActive() || !owner_document.View()) {
+      return nullptr;
+    }
+    return opener_frame;
+  };
 
   // CancelPagePopup() above (and NotifyPopupOpeningObservers() in the callers)
   // can run author script synchronously, before the popup client has recorded
-  // the popup it is about to open. That script may move the owner element into
-  // a document that belongs to a different WebView, or into one that is no
-  // longer active. A popup created in that state would be bound to `this`
-  // through `opener_web_view_` while ChromeClientImpl::DocumentDetached() no
-  // longer recognizes it as ours, so it would outlive `this`. Refuse to open
-  // the popup unless the owner still lives in an active document of our Page.
-  Document& owner_document = client->OwnerElement().GetDocument();
-  LocalFrame* opener_frame = owner_document.GetFrame();
-  if (!opener_frame || opener_frame->GetPage() != page_.Get() ||
-      !owner_document.IsActive()) {
+  // the popup it is about to open. That script may detach the owner element
+  // from its client, move it into a document that belongs to a different
+  // WebView, or into one that is no longer active. A popup created in that
+  // state would be bound to `this` through `opener_web_view_` while
+  // ChromeClientImpl::DocumentDetached() no longer recognizes it as ours, so it
+  // would outlive `this`. Refuse to open the popup unless the owner still lives
+  // in an active document of our Page.
+  if (!get_valid_opener_frame()) {
     return nullptr;
   }
 
+  // Compute the owner element's bounding rect before creating the popup widget
+  // or sending CreateNewPopupWidget(). Updating opener style/layout can
+  // synchronously run author script (e.g., blur events and nested run loops,
+  // see crbug.com/586391223). Re-validate all invariants afterward.
+  Element& owner_element = client->OwnerElement();
+  owner_element.GetDocument().UpdateStyleAndLayoutForNode(
+      &owner_element, DocumentUpdateReason::kPagePopup);
+  if (is_closing_ || page_popup_) {
+    return nullptr;
+  }
+
+  LocalFrame* opener_frame = get_valid_opener_frame();
+  if (!opener_frame) {
+    return nullptr;
+  }
+
+  gfx::RectF owner_client_rect =
+      client->OwnerElement().GetBoundingClientRectNoLifecycleUpdate();
+
   WebLocalFrameImpl* web_opener_frame =
       WebLocalFrameImpl::FromFrame(opener_frame);
+  WebFrameWidgetImpl* opener_widget = web_opener_frame->LocalRootFrameWidget();
+  if (!opener_widget) {
+    return nullptr;
+  }
 
   mojo::PendingAssociatedRemote<mojom::blink::Widget> widget;
   mojo::PendingAssociatedReceiver<mojom::blink::Widget> widget_receiver =
@@ -1112,18 +1152,29 @@ WebPagePopupImpl* WebViewImpl::OpenPagePopup(PagePopupClient* client) {
   opener_frame->GetLocalFrameHostRemote().CreateNewPopupWidget(
       std::move(popup_widget_host_receiver), std::move(widget_host_receiver),
       std::move(widget));
-  WebFrameWidgetImpl* opener_widget = web_opener_frame->LocalRootFrameWidget();
 
   AgentGroupScheduler& agent_group_scheduler =
       opener_frame->GetPage()->GetPageScheduler()->GetAgentGroupScheduler();
-  // The returned WebPagePopup is self-referencing, so the pointer here is not
-  // an owning pointer. It is de-referenced by the PopupWidgetHost disconnecting
-  // and calling Close().
-  page_popup_ = WebPagePopupImpl::Create(
+  // The returned WebPagePopup is self-referencing, so the reference held by
+  // `page_popup_` is only one of two references. The self-reference is released
+  // when PopupWidgetHost disconnects and calls Close().
+  scoped_refptr<WebPagePopupImpl> popup = WebPagePopupImpl::Create(
       std::move(popup_widget_host), std::move(widget_host),
       std::move(widget_receiver), this, agent_group_scheduler,
-      opener_widget->GetOriginalScreenInfos(), client);
-  EnablePopupMouseWheelEventListener(web_opener_frame->LocalRoot());
+      opener_widget->GetOriginalScreenInfos(), client, owner_client_rect);
+  if (!popup) {
+    return nullptr;
+  }
+  LocalFrame* current_opener_frame = get_valid_opener_frame();
+  if (is_closing_ || page_popup_ || !current_opener_frame) {
+    popup->ClearOpenerWebView();
+    popup->ClosePopup();
+    return nullptr;
+  }
+  page_popup_ = std::move(popup);
+  EnablePopupMouseWheelEventListener(
+      WebLocalFrameImpl::FromFrame(current_opener_frame)->LocalRoot());
+  page_popup_->Show();
   return page_popup_.get();
 }
 
@@ -2125,24 +2176,6 @@ WebSettings* WebViewImpl::GetSettings() {
   return SettingsImpl();
 }
 
-WebString WebViewImpl::PageEncoding() const {
-  if (!page_) {
-    return WebString();
-  }
-
-  auto* main_frame = DynamicTo<LocalFrame>(page_->MainFrame());
-  if (!main_frame) {
-    return WebString();
-  }
-
-  // FIXME: Is this check needed?
-  if (!main_frame->GetDocument()->Loader()) {
-    return WebString();
-  }
-
-  return main_frame->GetDocument()->EncodingName();
-}
-
 WebFrame* WebViewImpl::MainFrame() {
   Page* page = page_.Get();
   return WebFrame::FromCoreFrame(page ? page->MainFrame() : nullptr);
@@ -2189,6 +2222,10 @@ void WebViewImpl::DidAttachLocalMainFrame() {
               ->GetPageScheduler()
               ->GetAgentGroupScheduler()
               .DefaultTaskRunner()));
+
+  if (local_frame->GetDocument()->IsActive()) {
+    UpdateEncoding(local_frame->GetDocument()->EncodingName());
+  }
 
   auto& viewport = GetPage()->GetVisualViewport();
   if (does_composite_) {
@@ -3370,6 +3407,12 @@ void WebViewImpl::DidChangeBackgroundColor(SkColor4f background_color,
                                                           color_adjust);
 }
 
+void WebViewImpl::UpdateEncoding(const String& encoding_name) {
+  if (local_main_frame_host_remote_) {
+    local_main_frame_host_remote_->UpdateEncoding(encoding_name);
+  }
+}
+
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 void WebViewImpl::Minimize(WindowingControlsChangeCallback callback) {
   DCHECK(local_main_frame_host_remote_);
@@ -3959,6 +4002,12 @@ const web_pref::WebPreferences& WebViewImpl::GetWebPreferences() {
   return web_preferences_;
 }
 
+void WebViewImpl::SetInitialAutoplayRestriction(
+    const base::UnguessableToken& id,
+    bool restricted) {
+  page_->SetInitialAutoplayRestriction(id, restricted);
+}
+
 void WebViewImpl::UpdateWebPreferences(
     const blink::web_pref::WebPreferences& preferences) {
   web_preferences_ = preferences;
@@ -4387,14 +4436,6 @@ void WebViewImpl::SetPageFrozen(bool frozen) {
 
 WebFrameWidget* WebViewImpl::MainFrameWidget() {
   return web_widget_;
-}
-
-void WebViewImpl::AddAutoplayFlags(int32_t value) {
-  page_->AddAutoplayFlags(value);
-}
-
-void WebViewImpl::ClearAutoplayFlags() {
-  page_->ClearAutoplayFlags();
 }
 
 int32_t WebViewImpl::AutoplayFlagsForTest() const {

@@ -45,6 +45,7 @@ import org.chromium.chrome.browser.omnibox.R;
 import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.components.omnibox.OmniboxFeatureList;
+import org.chromium.omnibox.mojom.NavigationPredictor;
 import org.chromium.ui.AsyncViewStub;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 
@@ -254,6 +255,14 @@ public class AutocompleteCoordinatorUnitTest {
         assertNull(overlay.getParent());
         overlay.getInputThreadForTesting().join();
         assertFalse(overlay.getInputThreadForTesting().isAlive());
+    }
+
+    @Test
+    public void testPrefetchDefaultMatch() {
+        mAutocompleteCoordinator.prefetchDefaultMatch(1234L, NavigationPredictor.ENTER_KEY_DOWN);
+
+        verify(mAutocompleteMediator)
+                .prefetchDefaultMatch(1234L, NavigationPredictor.ENTER_KEY_DOWN);
     }
 
     private AutocompleteCoordinator createCoordinatorWithSuggestionsStub() {

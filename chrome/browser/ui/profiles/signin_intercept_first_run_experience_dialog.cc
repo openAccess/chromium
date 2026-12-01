@@ -27,12 +27,12 @@
 #include "chrome/browser/ui/webui/signin/history_sync_optin_service.h"
 #include "chrome/browser/ui/webui/signin/history_sync_optin_service_factory.h"
 #include "chrome/browser/ui/webui/signin/profile_customization_ui.h"
+#include "chrome/browser/ui/webui/signin/signin_url_utils.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/prefs/pref_service.h"
 #include "components/signin/public/base/signin_metrics.h"
 #include "components/signin/public/base/signin_switches.h"
-#include "components/sync/base/features.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/base/page_transition_types.h"
@@ -64,8 +64,6 @@ class SigninInterceptFirstRunExperienceDialog::
       signin::SigninChoiceCallback on_account_management_screen_closed)
       override;
   void FinishFlowWithoutHistorySyncOptin() override;
-  void ShowSignInCelebration(
-      base::OnceClosure celebration_finished) override;
 
   HistorySyncOptinHelper::FlowCompletedCallback
   MoveHistorySyncOptinCompletionCallback();
@@ -92,9 +90,7 @@ SigninInterceptFirstRunExperienceDialog::
     InterceptHistorySyncOptinHelperDelegate::
         InterceptHistorySyncOptinHelperDelegate(
             base::WeakPtr<SigninInterceptFirstRunExperienceDialog> dialog)
-    : dialog_(std::move(dialog)) {
-  CHECK(base::FeatureList::IsEnabled(syncer::kUnoPhase2FollowUp));
-}
+    : dialog_(std::move(dialog)) {}
 
 SigninInterceptFirstRunExperienceDialog::
     InterceptHistorySyncOptinHelperDelegate::
@@ -105,14 +101,6 @@ void SigninInterceptFirstRunExperienceDialog::
         signin::SigninChoiceCallback on_account_management_screen_closed) {
   // This flow marks the management as approved and does not invoke this
   // method.
-  NOTREACHED();
-}
-
-void SigninInterceptFirstRunExperienceDialog::
-    InterceptHistorySyncOptinHelperDelegate::ShowSignInCelebration(
-        base::OnceClosure celebration_finished) {
-  // The celebration screen is not available for the sign-in intercept access
-  // point.
   NOTREACHED();
 }
 
@@ -267,10 +255,7 @@ SigninInterceptFirstRunExperienceDialog::
 
 void SigninInterceptFirstRunExperienceDialog::Show() {
   RecordDialogEvent(DialogEvent::kStart);
-  Step next_step = base::FeatureList::IsEnabled(syncer::kUnoPhase2FollowUp)
-                       ? Step::kStartHistorySyncOptin
-                       : Step::kWaitForSyncedTheme;
-  DoNextStep(Step::kStart, next_step);
+  DoNextStep(Step::kStart, Step::kStartHistorySyncOptin);
 }
 
 SigninInterceptFirstRunExperienceDialog::
@@ -316,11 +301,9 @@ void SigninInterceptFirstRunExperienceDialog::DoNextStep(
     case Step::kStart:
       NOTREACHED();
     case Step::kStartHistorySyncOptin:
-      CHECK(base::FeatureList::IsEnabled(syncer::kUnoPhase2FollowUp));
       DoStartHistorySync();
       return;
     case Step::kShowHistorySyncScreen:
-      CHECK(base::FeatureList::IsEnabled(syncer::kUnoPhase2FollowUp));
       DoShowHistorySyncOptin();
       return;
     case Step::kWaitForSyncedTheme:
@@ -397,8 +380,7 @@ void SigninInterceptFirstRunExperienceDialog::DoProfileCustomization() {
     // pass it to `ProfileCustomizationUI::Initialize()`.
     SetDialogDelegate(
         SigninViewControllerDelegate::CreateProfileCustomizationDelegate(
-            browser_, /*is_local_profile_creation=*/false,
-            /*show_profile_switch_iph=*/true,
+            browser_, ProfileCustomizationStyle::kSignedInProfileCreation,
             // TODO(crbug.com/351333491) Clarify if we want the IPH when a new
             // profile is created following a context-signin.
             /*show_supervised_user_iph=*/false));
@@ -431,8 +413,10 @@ void SigninInterceptFirstRunExperienceDialog::PreloadProfileCustomizationUI() {
           browser_->GetProfile(),
           content::SiteInstance::Create(browser_->GetProfile())));
   profile_customization_preloaded_contents_->GetController().LoadURL(
-      GURL(chrome::kChromeUIProfileCustomizationURL), content::Referrer(),
-      ui::PAGE_TRANSITION_AUTO_TOPLEVEL, std::string());
+      AppendProfileCustomizationQueryParams(
+          GURL(chrome::kChromeUIProfileCustomizationURL),
+          ProfileCustomizationStyle::kSignedInProfileCreation),
+      content::Referrer(), ui::PAGE_TRANSITION_AUTO_TOPLEVEL, std::string());
   ProfileCustomizationUI* web_ui =
       profile_customization_preloaded_contents_->GetWebUI()
           ->GetController()

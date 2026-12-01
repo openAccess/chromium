@@ -803,10 +803,12 @@ bool AHardwareBufferImageBacking::UploadFromMemoryGraphite(
     }
   }
 
-  if (!GraphiteFlushAndSubmit(context_state->graphite_shared_context(),
-                              context_state->gpu_main_graphite_recorder())) {
-    return false;
+  if (!GraphiteFlush(context_state->graphite_shared_context(),
+                     context_state->gpu_main_graphite_recorder())) {
+    written = false;
   }
+  dest_scoped_access->ApplyBackendSurfaceEndState();
+  context_state->graphite_shared_context()->submit();
 
   if (written && !IsCleared()) {
     SetCleared();
@@ -854,11 +856,11 @@ bool AHardwareBufferImageBacking::ReadbackToMemoryGraphite(
       break;
     }
 
-    if (!GraphiteReadPixelsSync(context_state->graphite_shared_context(),
-                                context_state->gpu_main_graphite_recorder(),
-                                sk_image.get(), pixmaps[plane].info(),
-                                pixmaps[plane].writable_addr(),
-                                pixmaps[plane].rowBytes(), 0, 0)) {
+    if (!GraphiteReadPixelsSync(
+            context_state->graphite_shared_context(),
+            context_state->gpu_main_graphite_recorder(),
+            src_scoped_access.get(), sk_image.get(), pixmaps[plane].info(),
+            pixmaps[plane].writable_addr(), pixmaps[plane].rowBytes(), 0, 0)) {
       LOG(ERROR) << "GraphiteReadPixelsSync failed for plane: " << plane;
       success = false;
       break;

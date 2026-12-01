@@ -14,7 +14,8 @@ use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{Duration, Time, TimeBase};
 use symphonia_demuxer_bridge::{
-    convert_track_info, ffi, map_codec_params, to_demuxer_init_status, to_seek_status, SourceHandle,
+    convert_track_info, ffi, map_codec_params, to_demuxer_init_status, to_read_packet_status,
+    to_seek_status, SourceHandle,
 };
 
 fn create_test_wav(
@@ -288,6 +289,10 @@ fn test_error_mapping() {
 
     let err = Error::IoError(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
     let (status, _) = to_demuxer_init_status(&err);
+    expect_eq!(status, ffi::SymphoniaDemuxerInitStatus::DecodeError);
+
+    let err = Error::IoError(std::io::Error::other("read failed"));
+    let (status, _) = to_demuxer_init_status(&err);
     expect_eq!(status, ffi::SymphoniaDemuxerInitStatus::ReadError);
 
     let err = Error::LimitError("too large");
@@ -322,7 +327,30 @@ fn test_seek_error_mapping() {
     }
 
     let (status, _) = to_seek_status(&Error::DecodeError("corrupt"));
-    expect_eq!(status, ffi::SymphoniaSeekStatus::Error);
+    expect_eq!(status, ffi::SymphoniaSeekStatus::ParseError);
+
+    let (status, _) = to_seek_status(&Error::IoError(std::io::Error::other("io failed")));
+    expect_eq!(status, ffi::SymphoniaSeekStatus::ReadError);
+
+    let (status, _) =
+        to_seek_status(&Error::IoError(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)));
+    expect_eq!(status, ffi::SymphoniaSeekStatus::ParseError);
+}
+
+#[gtest(SymphoniaDemuxerBridgeTest, ReadPacketErrorMapping)]
+fn test_read_packet_error_mapping() {
+    use symphonia::core::errors::Error;
+
+    let (status, _) = to_read_packet_status(&Error::IoError(std::io::Error::other("io failed")));
+    expect_eq!(status, ffi::SymphoniaReadPacketStatus::ReadError);
+
+    let (status, _) = to_read_packet_status(&Error::IoError(std::io::Error::from(
+        std::io::ErrorKind::UnexpectedEof,
+    )));
+    expect_eq!(status, ffi::SymphoniaReadPacketStatus::ParseError);
+
+    let (status, _) = to_read_packet_status(&Error::DecodeError("corrupt"));
+    expect_eq!(status, ffi::SymphoniaReadPacketStatus::ParseError);
 }
 
 #[gtest(SymphoniaDemuxerBridgeTest, ProbeWavMultiPacketAndSeek)]
@@ -378,4 +406,41 @@ fn test_source_handle_unconnected_and_reset() {
     let res2 = handle.with_bridge(|_| Ok(()));
     expect_true!(res2.is_err());
     expect_eq!(res2.unwrap_err().kind(), std::io::ErrorKind::NotConnected);
+}
+
+#[gtest(SymphoniaDemuxerBridgeTest, TrimmedPacketDurWorksAroundMp3Bug)]
+fn test_trimmed_packet_dur_works_around_mp3_bug() {
+    use symphonia::core::packet::PacketBuilder;
+    use symphonia::core::units::{Duration, Timestamp};
+    use symphonia_demuxer_bridge::trimmed_packet_dur;
+
+    let partial = PacketBuilder::new()
+        .track_id(0)
+        .pts(Timestamp::new(-576))
+        .trimmed_dur(Duration::new(1152), Some(Timestamp::new(1000)))
+        .data(vec![0u8; 4])
+        .build();
+    // MP1/MP2/MP3 subtract `trim_start` (576) from the untrimmed `dur` (1152).
+    expect_eq!(trimmed_packet_dur("mp1", &partial), 576);
+    expect_eq!(trimmed_packet_dur("mp2", &partial), 576);
+    expect_eq!(trimmed_packet_dur("mp3", &partial), 576);
+
+    // Trailing MP3 padding packet past `end_pts` clamps to 0.
+    let all_padding = PacketBuilder::new()
+        .track_id(0)
+        .pts(Timestamp::new(1500))
+        .trimmed_dur(Duration::new(1152), Some(Timestamp::new(1000)))
+        .data(vec![0u8; 4])
+        .build();
+    expect_eq!(trimmed_packet_dur("mp3", &all_padding), 0);
+
+    // Other containers already exclude trim from `packet.dur`, so leave as-is.
+    let ogg_packet = PacketBuilder::new()
+        .track_id(0)
+        .pts(Timestamp::new(0))
+        .dur(Duration::new(384))
+        .trim_end(Duration::new(576))
+        .data(vec![0u8; 4])
+        .build();
+    expect_eq!(trimmed_packet_dur("ogg", &ogg_packet), 384);
 }

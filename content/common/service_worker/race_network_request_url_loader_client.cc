@@ -82,9 +82,11 @@ enum class DataTransferCompletionResult {
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/service/enums.xml:RaceNetworkRequestDataTransferResult)
 
-// Omit navigation-only fields before forwarding the response head to the fetch
-// handler. The fetch handler observes the response as a subresource fetch and
-// does not require internal timing or SSL info.
+// Omit navigation-only and browser-only fields before forwarding the response
+// head to the fetch handler. The fetch handler observes the response as a
+// subresource fetch and does not require internal timing or SSL info, and
+// `request_cookies` may contain `HttpOnly` cookies that must not be forwarded
+// to an untrusted renderer.
 void SanitizeResponseHeadForFetchHandler(
     network::mojom::URLResponseHeadPtr& head) {
   if (!head) {
@@ -92,6 +94,7 @@ void SanitizeResponseHeadForFetchHandler(
   }
   head->load_timing_internal_info.reset();
   head->ssl_info.reset();
+  head->request_cookies.clear();
 }
 
 }  // namespace
@@ -244,6 +247,17 @@ void ServiceWorkerRaceNetworkRequestURLLoaderClient::OnReceiveResponse(
       ForwardResponseToClient(std::move(head), std::move(body),
                               std::move(cached_metadata));
       break;
+    case DataConsumePolicy::kForwardToOwner:
+      CHECK(!is_main_resource_);
+      CHECK_EQ(owner_->commit_responsibility(),
+               FetchResponseFrom::kWithoutServiceWorker);
+      head_ = std::move(head);
+      head_->load_timing.request_start = request_start_;
+      TransitionState(State::kResponseCommitted);
+      owner_->RecordFetchResponseFrom();
+      owner_->CommitResponseBody(head_, std::move(body),
+                                 std::move(cached_metadata));
+      break;
   }
 }
 
@@ -317,6 +331,25 @@ void ServiceWorkerRaceNetworkRequestURLLoaderClient::OnReceiveRedirect(
       // This happens when the fetch handler is faster and the result is
       // fallback. In this case in-flight RaceNetworkRequest will be used as a
       // fallback request.
+      if (!is_main_resource_) {
+        const bool can_forward_to_fetch_handler =
+            forwarding_client_ && !connection_to_fetch_handler_closed_;
+        if (owner_->PrepareSubresourceRedirectWithoutServiceWorker()) {
+          data_consume_policy_ = DataConsumePolicy::kForwardToOwner;
+          head_ = std::move(head);
+          forwarding_client_.reset();
+          write_buffer_manager_for_race_network_request_.Abort();
+          write_buffer_manager_for_fetch_handler_.Abort();
+          HandleRedirect(redirect_info, head_);
+          return;
+        }
+        if (can_forward_to_fetch_handler) {
+          SanitizeResponseHeadForFetchHandler(head);
+          forwarding_client_->OnReceiveRedirect(forwarding_redirect_info,
+                                                std::move(head));
+        }
+        return;
+      }
       HandleRedirect(redirect_info, head);
       return;
     case FetchResponseFrom::kAutoPreloadHandlingFallback:
@@ -347,6 +380,17 @@ void ServiceWorkerRaceNetworkRequestURLLoaderClient::OnComplete(
       break;
     case DataConsumePolicy::kForwardingOnly:
       forwarding_client_->OnComplete(status);
+      if (!is_main_resource_) {
+        MaybeRunCloneCompletedForFetchHandlerCallback();
+      }
+      break;
+    case DataConsumePolicy::kForwardToOwner:
+      CHECK(!is_main_resource_);
+      CHECK_EQ(owner_->commit_responsibility(),
+               FetchResponseFrom::kWithoutServiceWorker);
+      TransitionState(State::kCompleted);
+      owner_->CommitCompleted(status.error_code,
+                              "RaceNetworkRequest has completed.");
       break;
   }
 }
@@ -612,6 +656,12 @@ void ServiceWorkerRaceNetworkRequestURLLoaderClient::Read(
   }
 
   CHECK(read_buffer_manager_.has_value());
+  if (!write_buffer_manager_for_race_network_request_.IsWatching() &&
+      !write_buffer_manager_for_fetch_handler_.IsWatching()) {
+    TransitionState(State::kAborted);
+    Abort();
+    return;
+  }
   if (read_buffer_manager_->BytesRemaining() > 0) {
     ArmOrNotifyWriter();
     return;
@@ -697,8 +747,15 @@ void ServiceWorkerRaceNetworkRequestURLLoaderClient::TwoPhaseWrite(
       case MOJO_RESULT_OK:
         break;
       case MOJO_RESULT_FAILED_PRECONDITION:
-        TransitionState(State::kAborted);
-        Abort();
+        // The fetch-handler consumer pipe is closed (for example, the fetch
+        // handler finished without calling `fetch(event.request)`). End the
+        // active write on the navigation pipe, stop writing to the
+        // fetch-handler pipe, and continue transferring data to navigation.
+        write_buffer_manager_for_race_network_request_.EndWriteData(0);
+        write_buffer_manager_for_fetch_handler_.CancelWatching();
+        write_buffer_manager_for_fetch_handler_.ResetProducer();
+        clone_response_for_fetch_handler_cancelled_ = true;
+        write_buffer_manager_for_race_network_request_.ArmOrNotify();
         return;
       case MOJO_RESULT_SHOULD_WAIT:
         // When the data pipe returns MOJO_RESULT_SHOULD_WAIT, the data pipe is
@@ -769,6 +826,10 @@ void ServiceWorkerRaceNetworkRequestURLLoaderClient::TwoPhaseWrite(
     num_bytes_to_consume =
         write_buffer_manager_for_fetch_handler_.CopyAndCompleteWriteData(
             read_buffer);
+  } else {
+    TransitionState(State::kAborted);
+    Abort();
+    return;
   }
   CompleteReadData(num_bytes_to_consume);
 }
@@ -940,7 +1001,9 @@ void ServiceWorkerRaceNetworkRequestURLLoaderClient::TransitionState(
       break;
     case State::kResponseCommitted:
       CHECK(state_ == State::kDataTransferStarted ||
-            state_ == State::kDataTransferFinished)
+            state_ == State::kDataTransferFinished ||
+            (data_consume_policy_ == DataConsumePolicy::kForwardToOwner &&
+             state_ == State::kResponseReceived))
           << "state_:" << static_cast<int>(state_);
       break;
     case State::kDataTransferFinished:
@@ -949,7 +1012,7 @@ void ServiceWorkerRaceNetworkRequestURLLoaderClient::TransitionState(
           << "state_:" << static_cast<int>(state_);
       break;
     case State::kCompleted:
-      CHECK(state_ == State::kWaitForBody ||
+      CHECK(state_ == State::kWaitForBody || state_ == State::kRedirect ||
             state_ == State::kResponseReceived ||
             state_ == State::kDataTransferStarted ||
             state_ == State::kResponseCommitted ||
@@ -990,6 +1053,12 @@ void ServiceWorkerRaceNetworkRequestURLLoaderClient::CancelWriteData(
   // handle |body_|. Even though one data pipe is canceled, the data transfer
   // process to the other data pipe has to be continued.
   if (read_buffer_manager_.has_value() && read_buffer_manager_->IsWatching()) {
+    if (!write_buffer_manager_for_race_network_request_.IsWatching() &&
+        !write_buffer_manager_for_fetch_handler_.IsWatching()) {
+      TransitionState(State::kAborted);
+      Abort();
+      return;
+    }
     read_buffer_manager_->ArmOrNotify();
   }
 }

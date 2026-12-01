@@ -832,7 +832,7 @@ void GetCookies(const GURL& url,
   }
 }
 
-const std::vector<raw_ptr<task_manager::WebContentsTag, VectorExperimental>>
+const std::vector<raw_ptr<task_manager::WebContentsTag, DanglingUntriaged>>
 GetAllTrackedTags(bool exclude_web_ui) {
   auto all_tags =
       task_manager::WebContentsTagsManager::GetInstance()->tracked_tags();
@@ -840,7 +840,7 @@ GetAllTrackedTags(bool exclude_web_ui) {
     return all_tags;
   }
 
-  std::vector<raw_ptr<task_manager::WebContentsTag, VectorExperimental>>
+  std::vector<raw_ptr<task_manager::WebContentsTag, DanglingUntriaged>>
       filtered_tags;
   std::ranges::copy_if(
       all_tags, std::back_inserter(filtered_tags),
@@ -1181,21 +1181,19 @@ BrowserCreatedObserver::~BrowserCreatedObserver() = default;
 
 BrowserWindowInterface* BrowserCreatedObserver::Wait() {
   if (!browser_) {
-    run_loop_.Run();
+    run_loop_.emplace(base::RunLoop::Type::kNestableTasksAllowed);
+    run_loop_->Run();
+    run_loop_.reset();
   }
   CHECK(browser_);
-  return browser_;
+  return std::exchange(browser_, nullptr).get();
 }
 
 void BrowserCreatedObserver::OnBrowserCreated(BrowserWindowInterface* browser) {
-  browser_ = browser;
-  run_loop_.Quit();
-}
-
-void BrowserCreatedObserver::OnBrowserClosed(BrowserWindowInterface* browser) {
-  // Clear `browser_` in the event of a removal to mitigate the risk of dangling
-  // refs.
-  browser_ = nullptr;
+  browser_ = browser->GetWeakPtr();
+  if (run_loop_) {
+    run_loop_->Quit();
+  }
 }
 
 ///////////////////////////////////////////////////////////////////////////////

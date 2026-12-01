@@ -41,6 +41,7 @@
 #include "base/memory/read_only_shared_memory_region.h"
 #include "base/memory/structured_shared_memory.h"
 #include "base/memory/unsafe_shared_memory_region.h"
+#include "base/memory_coordinator/memory_pressure_source.h"
 #include "base/message_loop/message_pump_type.h"
 #include "base/metrics/histogram_base.h"
 #include "base/metrics/histogram_functions.h"
@@ -148,6 +149,7 @@
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/child_process_host.h"
+#include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/gpu_client.h"
@@ -166,6 +168,7 @@
 #include "content/public/browser/tracing_support.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/webrtc_log.h"
+#include "content/public/browser/webui_config_map.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/content_switches.h"
@@ -207,6 +210,7 @@
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_registry.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/page/launching_process_state.h"
+#include "third_party/blink/public/common/renderer_process_security_state.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/blink/public/common/switches.h"
 #include "third_party/blink/public/common/tokens/tokens.h"
@@ -237,11 +241,10 @@
 #include <sys/resource.h>
 
 #include "components/services/font/public/mojom/font_service.mojom.h"  // nogncheck
-#include "content/browser/font_service.h"  // nogncheck
-#include "third_party/blink/public/mojom/memory_usage_monitor_linux.mojom.h"  // nogncheck
-
 #include "content/browser/child_thread_type_switcher_linux.h"
+#include "content/browser/font_service.h"
 #include "content/common/thread_type_switcher.mojom.h"
+#include "third_party/blink/public/mojom/memory_usage_monitor_linux.mojom.h"  // nogncheck
 #endif
 
 #if BUILDFLAG(ENABLE_OOP_VIDEO_DECODER)
@@ -295,7 +298,7 @@
 #endif  // BUILDFLAG(IS_P2P_ENABLED)
 
 #if BUILDFLAG(ENABLE_VRP_FLAGS)
-#include "components/vrp_flags/vrp_flags.h"  // nogncheck
+#include "components/vrp_flags/vrp_flags.h"
 #endif
 
 // VLOG additional statements in Fuchsia release builds.
@@ -335,13 +338,6 @@ const void* const kSubframeProcessReuseOverLimitUmaLoggedKey =
 // about how this was picked, see https://crbug.com/40259123 and
 // https://crbug.com/4348963. Can be overridden in tests.
 uint64_t g_subframe_process_reuse_memory_threshold = 512 * 1024 * 1024u;
-
-#if BUILDFLAG(IS_WIN)
-// This is from extensions/common/switches.cc
-// Marks a renderer as extension process.
-// TODO(joel@microsoft.com): Replace this with a layer-respecting alternative.
-const char kExtensionProcess[] = "extension-process";
-#endif
 
 // the global list of all renderer processes
 base::IDMap<RenderProcessHost*, ChildProcessId>& GetAllHosts() {
@@ -388,8 +384,7 @@ std::ostream& operator<<(std::ostream& o,
 // site in process-per-site mode.  Each map is specific to a BrowserContext.
 class SiteProcessMap : public base::SupportsUserData::Data {
  public:
-  typedef std::map<SiteInfo, raw_ptr<RenderProcessHost, CtnExperimental>>
-      SiteToProcessMap;
+  typedef std::map<SiteInfo, raw_ptr<RenderProcessHost>> SiteToProcessMap;
   SiteProcessMap() = default;
 
   void RegisterProcess(const SiteInfo& site_info, RenderProcessHost* process) {
@@ -1260,12 +1255,6 @@ void LogDelayReasonForFastShutdown(
       "BrowserRenderProcessHost.FastShutdownIfPossible.DelayReason", reason);
 }
 
-void LogDelayReasonForCleanup(
-    const RenderProcessHostImpl::DelayShutdownReason& reason) {
-  UMA_HISTOGRAM_ENUMERATION("BrowserRenderProcessHost.Cleanup.DelayReason",
-                            reason);
-}
-
 #if BUILDFLAG(ENABLE_OOP_VIDEO_DECODER)
 RenderProcessHostImpl::VideoDecoderFactoryCreationCB&
 GetVideoDecoderFactoryCreationCB() {
@@ -1663,15 +1652,6 @@ RenderProcessHost* RenderProcessHostImpl::CreateRenderProcessHost(
 
   if (site_instance && site_instance->GetSecurityPrincipal().IsGuest()) {
     flags |= RenderProcessFlags::kForGuestsOnly;
-
-    // If we've made a StoragePartition for guests (e.g., for the <webview>
-    // tag), make the StoragePartition aware of that.  This will be consulted
-    // when we start a service worker inside this StoragePartition, so that we
-    // can create the appropriate SiteInstance (e.g., we will try to start a
-    // worker from "https://example.com/sw.js" but need to use the guest's
-    // StoragePartitionConfig to get a process in the guest's
-    // StoragePartition.)
-    storage_partition_impl->set_is_guest();
   }
 
   if (site_instance) {
@@ -1691,7 +1671,7 @@ RenderProcessHost* RenderProcessHostImpl::CreateRenderProcessHost(
 
   if (site_instance &&
       GetContentClient()->browser()->DisallowV8FeatureFlagOverridesForSite(
-          site_instance->GetSiteInfo().GetProcessLockURL())) {
+          site_instance->GetSiteInfo().site_url())) {
     flags |= RenderProcessFlags::kDisallowV8FeatureFlagOverrides;
   }
 
@@ -1924,23 +1904,22 @@ bool RenderProcessHostImpl::Init() {
   if (IsInitializedAndNotDead())
     return true;
 
-#if !BUILDFLAG(IS_ANDROID)
-  bool is_initial_web_ui = false;
-  // If `use_separate_process` is true, the initial WebUI has its own process
-  // lock URL (e.g. chrome://webui-toolbar.top-chrome/), which can be uniquely
-  // identified using `IsInitialWebUIURL`.
-  // If `use_separate_process` is false, it shares the generic process lock
-  // `chrome://top-chrome/` with other Top Chrome WebUIs. In this case, we
-  // cannot distinguish it by lock URL and must fallback to checking if it is a
-  // Top Chrome WebUI process in general.
-  if (features::kInitialWebUIUseSeparateProcess.Get()) {
-    is_initial_web_ui = GetContentClient()->browser()->IsInitialWebUIURL(
-        GetProcessLock().GetProcessLockURL());
-  } else {
-    is_initial_web_ui = IsForTopChromeWebUI();
+  auto renderer_process_security_state =
+      blink::RendererProcessSecurityStateMemory::Create(
+          granted_renderer_process_capabilities_);
+  if (!renderer_process_security_state) {
+    return false;
   }
+  base::ReadOnlySharedMemoryRegion read_only_renderer_process_security_state =
+      renderer_process_security_state->TakeReadOnlyRegion();
+  renderer_process_security_state_ =
+      std::move(*renderer_process_security_state);
 
-  if (is_initial_web_ui) {
+#if !BUILDFLAG(IS_ANDROID)
+  // The initial WebUI shares the process lock (e.g. `chrome://top-chrome/`)
+  // with other Top Chrome WebUIs, so its process cannot be distinguished by
+  // lock URL. Check if this is a Top Chrome WebUI process in general instead.
+  if (IsForTopChromeWebUI()) {
     bool existing_found = false;
     auto* browser_context = GetBrowserContext();
     for (auto it = RenderProcessHost::AllHostsIterator(); !it.IsAtEnd();
@@ -2098,7 +2077,8 @@ bool RenderProcessHostImpl::Init() {
     in_process_renderer_.reset(g_renderer_main_thread_factory(
         InProcessChildThreadParams(GetIOThreadTaskRunner({}),
                                    &mojo_invitation_),
-        base::checked_cast<int32_t>(id_.GetUnsafeValue())));
+        base::checked_cast<int32_t>(id_.GetUnsafeValue()),
+        std::move(read_only_renderer_process_security_state)));
 
     base::Thread::Options options;
 #if BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_MAC)
@@ -2180,7 +2160,8 @@ bool RenderProcessHostImpl::Init() {
             PROCESS_TYPE_RENDERER)
             ? metrics_memory_region_
             : nullptr,
-        tracing_config_memory_region_, tracing_output_memory_region_);
+        tracing_config_memory_region_, tracing_output_memory_region_,
+        std::move(read_only_renderer_process_security_state));
     startup_timings_.init_start = child_process_launcher_->init_start_time();
 
     // Send initialization messages to the renderer, before any other messages
@@ -2319,8 +2300,12 @@ void RenderProcessHostImpl::InitializeChannelProxy() {
 
   // Must register after binding `child_process_`.
   if (!run_renderer_in_process()) {
-    memory_pressure_listener_registration_.emplace(
-        base::MemoryPressureListenerTag::kRenderProcessHostImpl, this);
+    if (auto* memory_pressure_source = base::MemoryPressureSource::MaybeGet()) {
+      memory_pressure_subscription_ =
+          memory_pressure_source->AddCallback(base::BindRepeating(
+              &RenderProcessHostImpl::OnMemoryPressureLevelUpdated,
+              base::Unretained(this)));
+    }
   }
 }
 
@@ -2375,6 +2360,12 @@ void RenderProcessHostImpl::BindCacheStorage(
     const storage::BucketLocator& bucket_locator,
     mojo::PendingReceiver<blink::mojom::CacheStorage> receiver) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M152);
+  if (bucket_locator.storage_key.origin().opaque()) {
+    // Opaque origins aren't valid for CacheStorage access (and serializing an
+    // opaque StorageKey in QuotaDatabase hits a DCHECK), so drop the receiver
+    // matching BindIndexedDB() below.
+    return;
+  }
 
   storage_partition_impl_->GetCacheStorageControl()->AddReceiver(
       cross_origin_embedder_policy, std::move(coep_reporter_remote),
@@ -2989,7 +2980,7 @@ void RenderProcessHostImpl::RegisterCoordinatorClient(
   coordinator_connector_receiver_.reset();
 }
 
-void RenderProcessHostImpl::OnMemoryPressure(
+void RenderProcessHostImpl::OnMemoryPressureLevelUpdated(
     base::MemoryPressureLevel memory_pressure_level) {
   // Match the existing behavior of only sending the memory pressure level on
   // select platforms.
@@ -3181,6 +3172,17 @@ void RenderProcessHostImpl::UnregisterRenderFrameHost(
   }
 }
 
+void RenderProcessHostImpl::GrantRendererProcessCapability(
+    blink::RendererProcessCapability capability) {
+  CHECK(blink::IsValidRendererProcessCapability(capability));
+  const uint32_t mask = blink::RendererProcessCapabilityMask(capability);
+  granted_renderer_process_capabilities_ |= mask;
+  if (renderer_process_security_state_) {
+    renderer_process_security_state_->WritableRef().fetch_or(
+        mask, std::memory_order_release);
+  }
+}
+
 void RenderProcessHostImpl::OnRenderFrameHostPrerenderStateChanged(
     const GlobalRenderFrameHostId& render_frame_host_id,
     bool is_prerendering) {
@@ -3360,6 +3362,9 @@ void RenderProcessHostImpl::ShutdownForBadMessage(
     std::string site_isolation_mode;
     if (SiteIsolationPolicy::UseDedicatedProcessesForAllSites())
       site_isolation_mode += "spp ";
+    if (SiteIsolationPolicy::UseDedicatedProcessesForAllSitesExceptAds()) {
+      site_isolation_mode += "spp-ads ";
+    }
     if (SiteIsolationPolicy::AreIsolatedOriginsEnabled())
       site_isolation_mode += "io ";
     if (SiteIsolationPolicy::IsStrictOriginIsolationEnabled())
@@ -3706,16 +3711,6 @@ void RenderProcessHostImpl::NotifyRendererOfLockedStateUpdate() {
       base::CommandLine::ForCurrentProcess()->HasSwitch(
           switches::kDisableWebSecurity));
 
-  if (GetContentClient()->browser()->IsWebUIBundledCodeCachingEnabled(
-          process_lock.GetProcessLockURL())) {
-    auto url_to_code_cache_map =
-        GetContentClient()->browser()->GetWebUIResourceUrlToCodeCacheMap();
-    if (!url_to_code_cache_map.empty()) {
-      GetRendererInterface()->SetWebUIResourceUrlToCodeCacheMap(
-          std::move(url_to_code_cache_map));
-    }
-  }
-
   if (process_lock.IsASiteOrOrigin()) {
     CHECK(process_lock.IsLockedToSite());
     GetRendererInterface()->SetIsLockedToSite();
@@ -3851,13 +3846,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
   }
 
 #if BUILDFLAG(IS_WIN)
-  if (command_line->HasSwitch(kExtensionProcess)) {
-    command_line->AppendArgNative(app_launch_prefetch::GetPrefetchSwitch(
-        app_launch_prefetch::SubprocessType::kExtension));
-  } else {
-    command_line->AppendArgNative(app_launch_prefetch::GetPrefetchSwitch(
-        app_launch_prefetch::SubprocessType::kRenderer));
-  }
+  command_line->AppendArgNative(app_launch_prefetch::GetPrefetchSwitch(
+      GetContentClient()->browser()->GetRendererSubprocessType(*command_line)));
 #endif  // BUILDFLAG(IS_WIN)
 
   // Now send any options from our own command line we want to propagate.
@@ -4035,7 +4025,6 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
       switches::kWebSettingsForTesting,
       // Please keep these in alphabetical order.
       blink::switches::kAllowPreCommitInput,
-      blink::switches::kAsyncTouchMoveThrottleTimeMs,
       blink::switches::kDisableBackForwardCacheForWebSockets,
       blink::switches::kBlinkSettings,
       blink::switches::kDarkModeSettings,
@@ -4547,10 +4536,8 @@ void RenderProcessHostImpl::Cleanup() {
   TRACE_EVENT("shutdown", "RenderProcessHostImpl::Cleanup",
               ChromeTrackEvent::kRenderProcessHost, *this);
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M152);
-  base::UmaHistogramBoolean("BrowserRenderProcessHost.Cleanup.Total", true);
   // Keep the one renderer thread around forever in single process mode.
   if (run_renderer_in_process()) {
-    LogDelayReasonForCleanup(DelayShutdownReason::kSingleProcess);
     return;
   }
 
@@ -4564,7 +4551,6 @@ void RenderProcessHostImpl::Cleanup() {
                 "RenderProcessHostImpl::Cleanup : within_process_died_observer",
                 ChromeTrackEvent::kRenderProcessHost, *this);
     delayed_cleanup_needed_ = true;
-    LogDelayReasonForCleanup(DelayShutdownReason::kObserver);
     return;
   }
   delayed_cleanup_needed_ = false;
@@ -4593,7 +4579,6 @@ void RenderProcessHostImpl::Cleanup() {
               ctx.event<ChromeTrackEvent>()->set_render_process_host_cleanup();
           proto->set_listener_count(listeners_.size());
         });
-    LogDelayReasonForCleanup(DelayShutdownReason::kListener);
     return;
   }
   if (keep_alive_ref_count_ > 0) {
@@ -4606,7 +4591,6 @@ void RenderProcessHostImpl::Cleanup() {
               ctx.event<ChromeTrackEvent>()->set_render_process_host_cleanup();
           proto->set_keep_alive_ref_count(keep_alive_ref_count_);
         });
-    LogDelayReasonForCleanup(DelayShutdownReason::kFetchKeepAlive);
     return;
   }
   if (shutdown_delay_ref_count_ > 0) {
@@ -4618,7 +4602,6 @@ void RenderProcessHostImpl::Cleanup() {
               ctx.event<ChromeTrackEvent>()->set_render_process_host_cleanup();
           proto->set_shutdown_delay_ref_count(shutdown_delay_ref_count_);
         });
-    LogDelayReasonForCleanup(DelayShutdownReason::kShutdownDelay);
     return;
   }
   if (worker_ref_count_ > 0) {
@@ -4630,7 +4613,6 @@ void RenderProcessHostImpl::Cleanup() {
               ctx.event<ChromeTrackEvent>()->set_render_process_host_cleanup();
           proto->set_worker_ref_count(worker_ref_count_);
         });
-    LogDelayReasonForCleanup(DelayShutdownReason::kWorker);
     return;
   }
   if (pending_reuse_ref_count_ > 0) {
@@ -4642,7 +4624,6 @@ void RenderProcessHostImpl::Cleanup() {
               ctx.event<ChromeTrackEvent>()->set_render_process_host_cleanup();
           proto->set_pending_reuse_ref_count(pending_reuse_ref_count_);
         });
-    LogDelayReasonForCleanup(DelayShutdownReason::kPendingReuse);
     return;
   }
   if (navigation_state_keepalive_count_ > 0) {
@@ -4656,11 +4637,8 @@ void RenderProcessHostImpl::Cleanup() {
           proto->set_navigation_state_keepalive_count(
               navigation_state_keepalive_count_);
         });
-    LogDelayReasonForCleanup(DelayShutdownReason::kNavigationStateKeepAlive);
     return;
   }
-
-  LogDelayReasonForCleanup(DelayShutdownReason::kNoDelay);
 
   // If there are listeners but they do not include any live RenderFrameHosts
   // (and there aren't other reasons to keep the process around), then it is
@@ -4973,7 +4951,7 @@ RenderProcessHost::FilterURLResult RenderProcessHostImpl::FilterURL(
 
   ChildProcessSecurityPolicyImpl* policy =
       ChildProcessSecurityPolicyImpl::GetInstance();
-  if (!policy->CanRequestURL(rph->GetDeprecatedID(), *url)) {
+  if (!policy->CanRequestURL(rph->GetID(), *url)) {
     // If this renderer is not permitted to request this URL, we invalidate
     // the URL.  This prevents us from storing the blocked URL and becoming
     // confused later.
@@ -5061,7 +5039,7 @@ bool RenderProcessHostImpl::IsSuitableHost(
   // can't be reused.
   if (host->DisallowV8FeatureFlagOverrides() !=
       GetContentClient()->browser()->DisallowV8FeatureFlagOverridesForSite(
-          site_info.GetProcessLockURL())) {
+          site_info.site_url())) {
     return false;
   }
 
@@ -5545,20 +5523,17 @@ RenderProcessHost* RenderProcessHostImpl::GetProcessHostForSiteInstance(
         FindEmptyBackgroundHostForReuse(browser_context, site_instance);
   }
 
+  // WebUIs that specify a shared process lock host should try to share an
+  // existing RenderProcessHost with other WebUIs using the same lock host.
+  if (!render_process_host && WebUIConfigMap::GetInstance()
+                                  .GetProcessLockHost(site_info.site_url())
+                                  .has_value()) {
+    render_process_host = GetExistingProcessHost(site_instance);
+  }
+
   if (render_process_host) {
     site_instance->set_process_assignment(
         SiteInstanceProcessAssignment::REUSED_EXISTING_PROCESS);
-  }
-
-  // See if the embedder prefers using an existing process.
-  if (!render_process_host &&
-      GetContentClient()->browser()->ShouldTryToUseExistingProcessHost(
-          browser_context, site_info.site_url())) {
-    render_process_host = GetExistingProcessHost(site_instance);
-    if (render_process_host) {
-      site_instance->set_process_assignment(
-          SiteInstanceProcessAssignment::REUSED_EXISTING_PROCESS);
-    }
   }
 
   // If not (or if none found), see if the spare RenderProcessHost can be used.
@@ -5799,6 +5774,7 @@ void RenderProcessHostImpl::ProcessDied(
   CHECK(!deleting_soon_, base::NotFatalUntil::M152);
 
   child_process_launcher_.reset();
+  renderer_process_security_state_.reset();
   is_dead_ = true;
   // Make sure no IPCs or mojo calls from the old process get dispatched after
   // it has died.

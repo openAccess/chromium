@@ -30,6 +30,7 @@
 #include "chrome/browser/ui/tabs/split_tab_util.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
+#include "chrome/browser/ui/tabs/tab_group_strings.h"
 #include "chrome/browser/ui/tabs/tab_group_theme.h"
 #include "chrome/browser/ui/tabs/tab_menu_model.h"
 #include "chrome/browser/ui/tabs/tab_menu_model_delegate.h"
@@ -47,7 +48,6 @@
 #include "chrome/browser/ui/views/tabs/common/tab_drag_handler.h"
 #include "chrome/browser/ui/views/tabs/common/tab_group_view.h"
 #include "chrome/browser/ui/views/tabs/common/tab_view.h"
-#include "chrome/browser/ui/views/tabs/groups/tab_group_accessibility.h"
 #include "chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.h"
 #include "chrome/browser/ui/views/tabs/horizontal/horizontal_tab_closing_helper.h"
 #include "chrome/browser/ui/views/tabs/tab/tab_context_menu_controller.h"
@@ -1142,8 +1142,23 @@ base::AutoReset<bool> TabStripCollectionController::ScopedAnimateLayout() {
   return base::AutoReset<bool>(&is_animating_layout_change_, true);
 }
 
+bool TabStripCollectionController::IsDragging() const {
+  return drag_handler_->IsDragging();
+}
+
+bool TabStripCollectionController::IsViewDragging(
+    const views::View& child_view) const {
+  return drag_handler_->IsViewDragging(child_view);
+}
+
 bool TabStripCollectionController::ShouldAnimateLayout() const {
   if (StartupBrowserCreator::InSynchronousProfileLaunch()) {
+    return false;
+  }
+  // Don't animate anything if the containing window isn't visible yet.
+  const views::Widget* widget =
+      browser_view_ ? browser_view_->GetWidget() : nullptr;
+  if (!widget || !widget->IsVisible()) {
     return false;
   }
   Profile* profile = GetBrowserView()->browser()->GetProfile();

@@ -22,7 +22,6 @@ import org.chromium.base.supplier.OneshotSupplierImpl;
 import org.chromium.base.supplier.SupplierUtils;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.settings.SettingsNavigationFactory;
 import org.chromium.chrome.browser.signin.services.BadgeConfig;
@@ -54,8 +53,6 @@ import org.chromium.chrome.browser.util.BrowserUiUtils;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.device_lock.DeviceLockActivityLauncher;
 import org.chromium.components.browser_ui.settings.SettingsNavigation;
-import org.chromium.components.feature_engagement.EventConstants;
-import org.chromium.components.feature_engagement.Tracker;
 import org.chromium.components.signin.SigninFeatureMap;
 import org.chromium.components.signin.SigninFeatures;
 import org.chromium.components.signin.base.AccountInfo;
@@ -71,8 +68,6 @@ import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.listmenu.ListMenuButton;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modelutil.PropertyModel;
-
-import java.util.Objects;
 
 /**
  * The mediator for a signin button on the NTP toolbar. Listens for sign in state changes and drives
@@ -170,9 +165,9 @@ final class SigninButtonMediator
         mThemeColorProvider = themeColorProvider;
         mOnSigninTapped = onSigninTapped;
         mActivityFocusTint = mThemeColorProvider.getActivityFocusTint();
-        mModel.set(
-                SigninButtonProperties.IS_ENABLED,
-                hasActivityFocusTint(mThemeColorProvider.getTint(), mActivityFocusTint));
+        float unfocusedAlpha = mThemeColorProvider.getUnfocusedAlpha();
+        mModel.set(SigninButtonProperties.IS_ENABLED, unfocusedAlpha == 1.0f);
+        mModel.set(SigninButtonProperties.BUTTON_ALPHA, unfocusedAlpha);
     }
 
     /**
@@ -229,20 +224,16 @@ final class SigninButtonMediator
     public void onTintChanged(
             @Nullable ColorStateList tint,
             @Nullable ColorStateList activityFocusTint,
+            float unfocusedAlpha,
             @BrandedColorScheme int brandedColorScheme) {
-        boolean isWindowActive = hasActivityFocusTint(tint, activityFocusTint);
-        mModel.set(SigninButtonProperties.IS_ENABLED, isWindowActive);
+        mModel.set(SigninButtonProperties.IS_ENABLED, unfocusedAlpha == 1.0f);
+        mModel.set(SigninButtonProperties.BUTTON_ALPHA, unfocusedAlpha);
 
         // The avatar icon tint needs to be manually set.
         mActivityFocusTint = activityFocusTint;
         if (mProfile != null && !mProfile.isOffTheRecord()) {
             updateButtonState();
         }
-    }
-
-    private static boolean hasActivityFocusTint(
-            @Nullable ColorStateList tint, @Nullable ColorStateList activityFocusTint) {
-        return activityFocusTint == null || Objects.equals(tint, activityFocusTint);
     }
 
     boolean hasSpaceToShow() {
@@ -400,7 +391,7 @@ final class SigninButtonMediator
         }
 
         mOnSigninTapped.run();
-        recordSigninButtonUsed(mProfile);
+        recordSigninButtonUsed();
 
         // TODO(crbug.com/551756560): Use a delegate pattern to handle form-factor-based behavior
         // instead of branching here.
@@ -423,6 +414,9 @@ final class SigninButtonMediator
 
     /** Whether taps on the button open the account menu instead of starting the sign-in flow. */
     static boolean isAccountMenuEnabled() {
+        if (SigninFeatureMap.isEnabled(SigninFeatures.ENABLE_ACCOUNT_MENU)) {
+            return SigninFeatureMap.isEnabled(SigninFeatures.SIGNIN_BUTTON_PROFILE_MENU);
+        }
         return DeviceInfo.isDesktop()
                 && SigninFeatureMap.isEnabled(SigninFeatures.SIGNIN_BUTTON_PROFILE_MENU);
     }
@@ -488,15 +482,9 @@ final class SigninButtonMediator
         }
     }
 
-    /**
-     * Records SigninButton usage with feature engagement tracker. This signal can be used to decide
-     * whether to show in-product help. We also record the clicking actions on the profile icon in
-     * histograms.
-     */
-    private void recordSigninButtonUsed(Profile profile) {
+    /** Records the clicking actions on the profile icon in histograms and user actions. */
+    private void recordSigninButtonUsed() {
         BrowserUiUtils.recordIdentityDiscClicked(true);
-        Tracker tracker = TrackerFactory.getTrackerForProfile(profile);
-        tracker.notifyEvent(EventConstants.IDENTITY_DISC_USED);
         RecordUserAction.record("MobileToolbarIdentityDiscTap");
     }
 

@@ -167,7 +167,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ContentSettings.RegularProfile.DefaultAutoVerifySetting"
-    enum="ContentSetting" expires_after="2027-03-28">
+    enum="ContentSetting" expires_after="2027-05-30">
   <owner>ryankalla@google.com</owner>
   <owner>src/components/permissions/PERMISSIONS_OWNERS</owner>
   <summary>
@@ -293,6 +293,8 @@ chromium-metrics-reviews@google.com.
     <variant name="protected-media-identifier"
         summary="Protected media exceptions"/>
     <variant name="protocol-handler" summary="Protocol handler exceptions"/>
+    <variant name="publickey-credentials-remote-client-data-json"
+        summary="WebAuthn remoteClientDataJSON exceptions"/>
     <variant name="push-messaging" summary="Push messaging exceptions"/>
     <variant name="request-desktop-site"
         summary="Request desktop site exceptions"/>

@@ -27,6 +27,7 @@
 #include "chrome/browser/glic/public/features.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
+#include "chrome/browser/glic/public/provider_features.h"
 #include "chrome/browser/glic/public/service/glic_instance_coordinator.h"
 #include "chrome/browser/glic/service/glic_instance_coordinator_impl.h"
 #include "chrome/browser/glic/service/glic_instance_impl.h"
@@ -503,7 +504,8 @@ void GlicE2ETest::WebUiStateChanged(glic::mojom::WebUiState state) {
     case glic::mojom::WebUiState::kIneligibleAccount:
     case glic::mojom::WebUiState::kOffline:
     case glic::mojom::WebUiState::kUnavailable:
-    case glic::mojom::WebUiState::kPendingProviderChangeGeminiToGeic: {
+    case glic::mojom::WebUiState::kPendingProviderChangeGeminiToGeic:
+    case glic::mojom::WebUiState::kProviderSwitchNoticeGeicToGemini: {
       FailEarly(base::StringPrintf("Glic WebUI entered error state: %d",
                                    static_cast<int>(state)));
       break;

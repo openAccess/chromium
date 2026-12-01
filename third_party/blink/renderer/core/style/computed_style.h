@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <ranges>
 
 #include "base/check_op.h"
@@ -93,6 +94,7 @@ namespace blink {
 
 using std::max;
 
+class AnimatedColor;
 class AppliedTextDecoration;
 class ContentData;
 class CounterDirectives;
@@ -329,6 +331,23 @@ class ComputedStyle final : public ComputedStyleBase {
 
   CORE_EXPORT AppliedTextDecorationVector* EnsureAppliedTextDecorationsCache()
       const;
+
+  // Returns true if a text decoration with `line` and `color` is visible: it
+  // has lines, and a color that isn't transparent.
+  CORE_EXPORT static bool IsVisibleTextDecoration(TextDecorationLine line,
+                                                  const StyleColor& color);
+
+  // Returns true if `hover_style`, the precomputed :hover style of this box,
+  // changes its text decoration.
+  bool PrecomputedHoverChangesTextDecoration(
+      const ComputedStyle& hover_style) const;
+
+  // If the precomputed :hover style changes the text decoration, builds and
+  // caches the decoration this box adds, with its precomputed :hover state,
+  // whose source is `element`, the element with this style. It's built when
+  // the style is resolved, as the element isn't known when the applied text
+  // decorations are built.
+  void CachePrecomputedHoverTextDecoration(Element& element) const;
 
  private:
   // TODO(sashab): Move these private members to the bottom of ComputedStyle.
@@ -658,8 +677,9 @@ class ComputedStyle final : public ComputedStyleBase {
       return true;
     }
     return OutlineWidth() == other.OutlineWidth() &&
-           ResolvedColor(OutlineColor()) ==
-               other.ResolvedColor(other.OutlineColor()) &&
+           OutlineColor().Resolve(GetCurrentColor(), UsedColorScheme()) ==
+               other.OutlineColor().Resolve(other.GetCurrentColor(),
+                                            other.UsedColorScheme()) &&
            OutlineStyle() == other.OutlineStyle() &&
            OutlineOffset() == other.OutlineOffset() &&
            OutlineStyleIsAuto() == other.OutlineStyleIsAuto();
@@ -1453,7 +1473,8 @@ class ComputedStyle final : public ComputedStyleBase {
         return true;
       }
       return width == other_width && style == other_style &&
-             ResolvedColor(color) == o.ResolvedColor(other_color);
+             color.Resolve(GetCurrentColor(), UsedColorScheme()) ==
+                 other_color.Resolve(o.GetCurrentColor(), o.UsedColorScheme());
     };
 
     return BorderSideVisuallyEqual(BorderTopColor(), o.BorderTopColor(),
@@ -1939,7 +1960,12 @@ class ComputedStyle final : public ComputedStyleBase {
     }
     const ComputedStyle* hover_style =
         GetCachedPseudoElementStyle(kPseudoIdPrecomputedHover);
-    return hover_style && hover_style->IsDecoratingBox();
+    // Hovering wouldn't show an invisible decoration (e.g. a transparent one),
+    // so the precomputed style only makes this a decorating box if its
+    // decoration is visible.
+    return hover_style &&
+           IsVisibleTextDecoration(hover_style->GetTextDecorationLine(),
+                                   hover_style->TextDecorationColor());
   }
 
   // Returns true if there are any text decorations.
@@ -1959,9 +1985,8 @@ class ComputedStyle final : public ComputedStyleBase {
     if (HasAppliedTextDecorations()) {
       for (const AppliedTextDecoration& decoration :
            std::views::reverse(AppliedTextDecorations())) {
-        // Skip decorations that only apply on hover (see
-        // IsDecoratingBoxIncludingPrecomputedHover()).
-        if (decoration.Lines() != TextDecorationLine::kNone) {
+        // Skip decorations that aren't in effect.
+        if (decoration.IsInEffect()) {
           return decoration;
         }
       }
@@ -2470,6 +2495,9 @@ class ComputedStyle final : public ComputedStyleBase {
       const Longhand& color_property,
       bool* is_current_color = nullptr) const;
 
+  CORE_EXPORT AnimatedColor
+  VisitedDependentAnimatedColor(const Longhand& color_property) const;
+
   // Used to resolve gap decoration colors for painting.
   CORE_EXPORT blink::Color VisitedDependentGapColor(const StyleColor& gap_color,
                                                     bool is_column_rule) const;
@@ -2879,14 +2907,6 @@ class ComputedStyle final : public ComputedStyleBase {
   blink::Color VisitedDependentContextPaint(
       const SVGPaint& context_paint,
       const SVGPaint& context_visited_paint) const;
-
-  // Helper for resolving a StyleColor which may contain currentColor or a
-  // system color keyword. This is intended for cases where a given property
-  // consists of a StyleColor plus additional information. For <color>
-  // properties, prefer VisitedDependentColor() or
-  // Longhand::ColorIncludingFallback() instead.
-  blink::Color ResolvedColor(const StyleColor& color,
-                             bool* is_current_color = nullptr) const;
 
   static bool ShadowListHasCurrentColor(const ShadowList*);
 
@@ -3430,6 +3450,12 @@ class ComputedStyleBuilder final : public ComputedStyleBuilderBase {
   void SetOpacity(float f) {
     float v = ClampTo<float>(f, 0, 1);
     SetOpacityInternal(v);
+    SetOpacityIsAuto(false);
+  }
+
+  void SetOpacity(std::optional<float> opacity) {
+    SetOpacity(opacity.value_or(1));
+    SetOpacityIsAuto(!opacity.has_value());
   }
 
   // Sets the element animating the given property.

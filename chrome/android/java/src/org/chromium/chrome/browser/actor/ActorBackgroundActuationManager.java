@@ -4,29 +4,25 @@
 
 package org.chromium.chrome.browser.actor;
 
-import android.app.Activity;
 import android.text.TextUtils;
 import android.util.ArrayMap;
+import android.util.SparseBooleanArray;
 
 import org.chromium.base.Callback;
 import org.chromium.base.Log;
 import org.chromium.base.ThreadUtils;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.actor.background_tabs.ActorTabStateHelper;
 import org.chromium.chrome.browser.actor.background_tabs.BackgroundSession;
 import org.chromium.chrome.browser.actor.background_tabs.OffscreenRenderingManager;
-import org.chromium.chrome.browser.app.tabmodel.TabModelOrchestrator;
 import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
 import org.chromium.chrome.browser.profiles.Profile;
-import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabDelegateFactory;
 import org.chromium.chrome.browser.tab.TabObserver;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
-import org.chromium.chrome.browser.tabmodel.TabPersistentStore;
 import org.chromium.chrome.browser.tabwindow.TabWindowInfo;
 import org.chromium.chrome.browser.tabwindow.TabWindowManager;
 import org.chromium.ui.base.WindowAndroid;
@@ -58,12 +54,6 @@ public class ActorBackgroundActuationManager {
     /** Returns the list of currently active background sessions. */
     public List<BackgroundSession> getBackgroundSessions() {
         return Collections.unmodifiableList(mBackgroundSessions);
-    }
-
-    /** Removes the specified background sessions from the active list. */
-    public void removeBackgroundSessions(List<BackgroundSession> sessionsToRemove) {
-        mBackgroundSessions.removeAll(sessionsToRemove);
-        ActorMetrics.getInstance().refreshActiveTaskModes();
     }
 
     /** Default constructor. */
@@ -210,17 +200,18 @@ public class ActorBackgroundActuationManager {
             return;
         }
 
-        Set<Integer> fcmTaskIds = new HashSet<>();
+        SparseBooleanArray fcmTaskIds = new SparseBooleanArray();
         for (BackgroundSession session : detachedSessions) {
-            if (session.getTaskId() != null && isFcmInitiatedSession(session)) {
-                fcmTaskIds.add(session.getTaskId());
+            Integer taskId = session.getTaskId();
+            if (taskId != null && isFcmInitiatedSession(session)) {
+                fcmTaskIds.put(taskId, true);
             }
         }
 
         for (BackgroundSession session : detachedSessions) {
             Integer taskId = session.getTaskId();
             if (taskId != null) {
-                if (fcmTaskIds.contains(taskId)) {
+                if (fcmTaskIds.get(taskId)) {
                     ActorMetrics.markBackgroundActuationTriggerRecorded(taskId);
                     for (Tab tab : session.getTabs()) {
                         if (tab != null) {
@@ -293,7 +284,7 @@ public class ActorBackgroundActuationManager {
                     mFcmInitiatedTabIds.remove(tab.getId());
                 }
             }
-            restoreWarmSession(session);
+            restoreSession(session);
             if (mBackgroundSessions.contains(session)) {
                 for (Tab tab : session.getTabs()) {
                     if (tab != null) {
@@ -362,22 +353,17 @@ public class ActorBackgroundActuationManager {
      * Handles task completion by restoring any warm background sessions for the task and stopping
      * offscreen rendering.
      *
+     * @param service The {@link ActorKeyedService} that owns the completed task.
      * @param taskId The ID of the task that completed.
      */
-    public void onTaskCompleted(int taskId) {
+    public void onTaskCompleted(ActorKeyedService service, int taskId) {
         ThreadUtils.assertOnUiThread();
-        if (ProfileManager.isInitialized()) {
-            Profile profile = ProfileManager.getLastUsedRegularProfile();
-            ActorKeyedService service = ActorKeyedServiceFactory.getForProfile(profile);
-            if (service != null) {
-                ActorTask task = service.getTask(taskId);
-                if (task != null) {
-                    mFcmInitiatedTabIds.removeAll(task.getTabs());
-                    int lastActuatedTabId = task.getLastActuatedTabId();
-                    if (lastActuatedTabId != Tab.INVALID_TAB_ID) {
-                        mFcmInitiatedTabIds.remove(lastActuatedTabId);
-                    }
-                }
+        ActorTask task = service.getTask(taskId);
+        if (task != null) {
+            mFcmInitiatedTabIds.removeAll(task.getTabs());
+            int lastActuatedTabId = task.getLastActuatedTabId();
+            if (lastActuatedTabId != Tab.INVALID_TAB_ID) {
+                mFcmInitiatedTabIds.remove(lastActuatedTabId);
             }
         }
 
@@ -392,7 +378,7 @@ public class ActorBackgroundActuationManager {
                 mFcmInitiatedTabIds.remove(tab.getId());
             }
         }
-        restoreWarmSession(session);
+        restoreSession(session);
         if (mBackgroundSessions.contains(session)) {
             // If no activity was alive to restore into, stop offscreen rendering on all
             // session tabs. Persistence is handled by the caller
@@ -411,7 +397,7 @@ public class ActorBackgroundActuationManager {
         mTabProvisioner.destroyPendingTabs();
         mFcmInitiatedTabIds.clear();
 
-        restoreWarmSessions();
+        BackgroundSessionTabRestorer.restoreSessions(mBackgroundSessions);
         // Copy to avoid ConcurrentModificationException when onDestroyed triggers callback
         List<BackgroundSession> sessions = new ArrayList<>(mBackgroundSessions);
         mBackgroundSessions.clear();
@@ -443,69 +429,28 @@ public class ActorBackgroundActuationManager {
             TabDelegateFactory tabDelegateFactory,
             long waitDurationMs,
             boolean isColdStart) {
-        return WarmBackgroundTabRestorer.restoreTabsForWindow(
+        if (mBackgroundSessions.isEmpty()) {
+            return false;
+        }
+        int restoredTabCount =
+                BackgroundSessionTabRestorer.restoreSessionsIntoWindow(
+                        mBackgroundSessions,
                         selector,
                         activeWindowId,
                         window,
-                        mBackgroundSessions,
                         tabDelegateFactory,
                         waitDurationMs,
-                        isColdStart,
-                        this::removeBackgroundSessions)
-                > 0;
+                        isColdStart);
+        mBackgroundSessions.removeIf(s -> s.getTabDataList().isEmpty());
+        ActorMetrics.getInstance().refreshActiveTaskModes();
+        return restoredTabCount > 0;
     }
 
-    /**
-     * Restores background tabs belonging to the active window context from the given sessions.
-     *
-     * @param selector The TabModelSelector of the active foreground window.
-     * @param activeWindowId The WindowId of the active foreground window.
-     * @param window The WindowAndroid instance of the active foreground window.
-     * @param backgroundSessions The list of currently tracked active background sessions.
-     * @param tabDelegateFactory The delegate factory for the foreground window.
-     * @return List of BackgroundSession instances that have been completely restored.
-     */
-    // TODO(crbug.com/585091618): Call WarmBackgroundTabRestorer directly from tests and remove
-    // this wrapper.
-    public static List<BackgroundSession> restoreActiveWindowBackgroundTabsForTesting(
-            TabModelSelector selector,
-            int activeWindowId,
-            WindowAndroid window,
-            List<BackgroundSession> backgroundSessions,
-            TabDelegateFactory tabDelegateFactory) {
-        return WarmBackgroundTabRestorer.restoreActiveWindowBackgroundTabs(
-                selector, activeWindowId, window, backgroundSessions, tabDelegateFactory);
-    }
-
-    private void restoreWarmSessions() {
-        WarmBackgroundTabRestorer.restoreWarmSessions(
-                mBackgroundSessions,
-                mBackgroundSessions,
-                this::removeBackgroundSessions,
-                ActorBackgroundActuationManager::flushTabStateToDisk);
-    }
-
-    private void restoreWarmSession(BackgroundSession session) {
-        WarmBackgroundTabRestorer.restoreWarmSessions(
-                Collections.singletonList(session),
-                mBackgroundSessions,
-                this::removeBackgroundSessions,
-                ActorBackgroundActuationManager::flushTabStateToDisk);
-    }
-
-    // TODO(crbug.com/585189803): Move flushTabStateToDisk into WarmBackgroundTabRestorer and drop
-    // flushStateCallback once the ChromeTabbedActivity DEPS restriction is removed.
-    private static void flushTabStateToDisk(Activity activity) {
-        if (!(activity instanceof ChromeTabbedActivity cta)) {
-            return;
+    private void restoreSession(BackgroundSession session) {
+        if (BackgroundSessionTabRestorer.restoreSession(session)) {
+            mBackgroundSessions.remove(session);
         }
-        TabModelOrchestrator orchestrator = cta.getTabModelOrchestratorSupplier().get();
-        if (orchestrator != null) {
-            TabPersistentStore store = orchestrator.getTabPersistentStore();
-            if (store != null) {
-                store.saveState();
-            }
-        }
+        ActorMetrics.getInstance().refreshActiveTaskModes();
     }
 
     private @Nullable BackgroundSession findSessionByMessageId(String messageId) {

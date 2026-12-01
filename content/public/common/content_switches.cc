@@ -371,7 +371,7 @@ const char kEnablePluginPlaceholderTesting[] =
 const char kEnablePreciseMemoryInfo[] = "enable-precise-memory-info";
 
 // Enables Privacy Sandbox APIs: Attribution Reporting, Fledge, Topics, Fenced
-// Frames, Shared Storage, Private Aggregation, and their associated features.
+// Frames, Private Aggregation, and their associated features.
 const char kEnablePrivacySandboxAdsApis[] = "enable-privacy-sandbox-ads-apis";
 
 // Set options to cache V8 data. (none, code, or default)
@@ -618,6 +618,11 @@ const char kGpuChannelRequestStartTimeTicks[] =
 // Very high values for this setting can lead to high memory/resource usage
 // or instability.
 const char kRendererProcessLimit[]          = "renderer-process-limit";
+
+// Handle to a browser-owned read-only shared memory region containing
+// security-sensitive renderer process capabilities.
+const char kRendererProcessSecurityStateHandle[] =
+    "renderer-process-security-state-handle";
 
 // Causes the renderer process to display a dialog on launch. Passing this flag
 // also adds sandbox::policy::kNoSandbox on Windows non-official builds, since

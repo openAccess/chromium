@@ -9,14 +9,15 @@
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/toolbar/webui_toolbar_web_view.h"
 #include "chrome/browser/ui/waap/initial_webui_profile_service.h"
-#include "chrome/browser/ui/waap/initial_webui_profile_service_factory.h"
 #include "chrome/browser/ui/waap/initial_webui_window_metrics_manager.h"
 #include "chrome/browser/ui/waap/waap_utils.h"
 #include "chrome/browser/ui/webui/webui_embedding_context.h"
 #include "chrome/common/chrome_features.h"
+#include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/generated_resources.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+#include "url/gurl.h"
 
 DEFINE_USER_DATA(InitialWebUIManager);
 
@@ -32,11 +33,8 @@ InitialWebUIManager::InitialWebUIManager(BrowserWindowInterface* browser)
       // If `WebUIReloadButtonProfilePrewarming` is enabled, the WebContents is
       // created and pre-navigated in the profile service (or the unbound
       // TopChromeWebUIProfile service), so we just take it from there.
-      InitialWebUIProfileService* profile_service =
-          InitialWebUIProfileService::IsUnboundPrerenderingEnabled()
-              ? InitialWebUIProfileService::GetForTopChromeWebUIProfile()
-              : InitialWebUIProfileServiceFactory::GetForProfile(profile);
-      if (profile_service) {
+      if (InitialWebUIProfileService* profile_service =
+              InitialWebUIProfileService::GetForWindowProfile(*profile)) {
         toolbar_web_contents_ = profile_service->TakeToolbarContents(*profile);
       }
     }
@@ -58,8 +56,9 @@ InitialWebUIManager::InitialWebUIManager(BrowserWindowInterface* browser)
 
     const bool pre_navigate =
         features::kWebUIReloadButtonPrewarmWebUIPreNavigate.Get();
-    toolbar_web_contents_ =
-        waap::PrewarmHelper::PrewarmWebUIContents(profile, pre_navigate);
+    toolbar_web_contents_ = waap::PrewarmHelper::PrewarmWebUiContents(
+        profile, GURL(chrome::kChromeUIWebUIToolbarURL),
+        IDS_TASK_MANAGER_WEBUI_TOOLBAR, pre_navigate);
     webui::SetBrowserWindowInterface(toolbar_web_contents_.get(), browser);
   }
 }
@@ -88,23 +87,24 @@ void InitialWebUIManager::ConfigureToolbarWebContents(
   webui::SetBrowserWindowInterface(web_contents, browser);
 }
 
+bool InitialWebUIManager::ShouldDeferShow() const {
+  return base::FeatureList::IsEnabled(features::kWebUIReloadButton) &&
+         features::kWebUIReloadButtonDeferBrowserViewShow.Get() &&
+         is_initial_web_ui_pending_;
+}
+
 bool InitialWebUIManager::RequestDeferShow(base::OnceClosure unsafe_callback) {
   if (metrics_manager_) {
     metrics_manager_->OnBrowserWindowShowRequested(base::TimeTicks::Now());
   }
-  if (!base::FeatureList::IsEnabled(features::kWebUIReloadButton) ||
-      !features::kWebUIReloadButtonDeferBrowserViewShow.Get()) {
-    // Do not defer if the experiment is disabled or the param is false.
+  if (!ShouldDeferShow()) {
     return false;
   }
-  if (is_initial_web_ui_pending_) {
-    is_show_pending_ = true;
-    if (unsafe_callback) {
-      web_ui_ready_callbacks_.AddUnsafe(std::move(unsafe_callback));
-    }
-    return true;
+  is_show_pending_ = true;
+  if (unsafe_callback) {
+    web_ui_ready_callbacks_.AddUnsafe(std::move(unsafe_callback));
   }
-  return false;
+  return true;
 }
 
 bool InitialWebUIManager::RegisterWebUIReadyCallback(

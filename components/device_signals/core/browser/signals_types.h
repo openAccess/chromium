@@ -6,9 +6,9 @@
 #define COMPONENTS_DEVICE_SIGNALS_CORE_BROWSER_SIGNALS_TYPES_H_
 
 #include <optional>
-#include <unordered_set>
 #include <vector>
 
+#include "base/containers/enum_set.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "components/device_signals/core/common/common_types.h"
@@ -36,6 +36,7 @@ enum class Trigger {
 // value here.
 enum class SignalName {
   kAntiVirus,
+  kMinValue = kAntiVirus,
   kHotfixes,
   kFileSystemInfo,
   kSystemSettings,
@@ -68,8 +69,32 @@ enum class SignalCollectionError {
 // Enum representing the type of signals the AgentSignalCollector can collect.
 enum class AgentSignalCollectionType {
   kDetectedAgents,
+  kMinValue = kDetectedAgents,
   kCrowdstrikeIdentifiers,
   kMaxValue = kCrowdstrikeIdentifiers
+};
+
+// Values representing the state of App-Bound Encryption on Windows.
+// Numeric values are part of the wire contract for Device Trust signals and
+// Chrome Enterprise reporting (`AppBoundEncryptionState` in
+// `device_management_backend.proto`), and must not be renumbered.
+enum class AppBoundEncryptionState {
+  // Default/unset state; never emitted by signal collectors.
+  kUnspecified = 0,
+  // The `"v20"` App-Bound Encryption key provider is registered and actively
+  // used for encryption in `OSCryptAsync`.
+  kEnabled = 1,
+  // Disabled via the `ApplicationBoundEncryptionEnabled` enterprise policy.
+  kDisabledByPolicy = 2,
+  // Disabled because the Windows user profile or Chrome profile is roaming.
+  kUnsupportedRoamingProfile = 3,
+  // Unsupported install location or user-data-dir path (e.g. user-level
+  // install, non-local disk, or non-default `--user-data-dir`).
+  kUnsupportedInstallOrPath = 4,
+  // Environment/API check failed or the elevation service failed to initialize
+  // the `"v20"` key despite prerequisites being met.
+  kServiceFailure = 5,
+  kMaxValue = kServiceFailure,
 };
 
 const std::string ErrorToString(SignalCollectionError error);
@@ -283,6 +308,8 @@ struct ProfileSignalsResponse : BaseSignalResponse {
   bool site_isolation_enabled = false;
   bool is_isolated_mode = false;
   std::optional<std::string> profile_id = std::nullopt;
+  std::optional<AppBoundEncryptionState> app_bound_encryption_state =
+      std::nullopt;
 
   // Enterprise cloud content analysis exclusives
   enterprise_connectors::EnterpriseRealTimeUrlCheckMode
@@ -364,14 +391,14 @@ struct SignalsAggregationRequest {
   ~SignalsAggregationRequest();
 
   // Names of the signals that need to be collected.
-  std::unordered_set<SignalName> signal_names{};
+  base::EnumSet<SignalName> signal_names;
 
   // Parameters required when requesting the collection of signals living on
   // the device's file system.
   std::vector<GetFileSystemInfoOptions> file_system_signal_parameters;
 
   // Parameters required when requesting the collection of agent signals.
-  std::unordered_set<AgentSignalCollectionType> agent_signal_parameters;
+  base::EnumSet<AgentSignalCollectionType> agent_signal_parameters;
 
   // Parameters required when requesting the collection of client certificates.
   std::vector<GetCertificateOptions> certificate_signal_parameters;

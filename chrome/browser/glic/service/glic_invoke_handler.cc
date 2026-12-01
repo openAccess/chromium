@@ -65,6 +65,7 @@ ShowOptions CreateShowOptions(
             // from the invocation source.
             side_panel_options.pin_trigger = GlicPinTrigger::kInstanceCreation;
             side_panel_options.pin_on_bind = options.pin_on_bind;
+            side_panel_options.prefer_peek = options.prefer_peek;
             return ShowOptions(side_panel_options);
           },
           [&](Floating) {
@@ -160,6 +161,26 @@ std::string_view ClientLoadErrorReasonToDiagnosticString(
       return "GUEST_HTTP_CLIENT_ERROR";
     case ClientLoadErrorReason::kGuestHttpServerError:
       return "GUEST_HTTP_SERVER_ERROR";
+    case ClientLoadErrorReason::kGuestProcessCrashed:
+      return "GUEST_PROCESS_CRASHED";
+    case ClientLoadErrorReason::kGuestProcessKilled:
+      return "GUEST_PROCESS_KILLED";
+    case ClientLoadErrorReason::kGuestProcessOom:
+      return "GUEST_PROCESS_OOM";
+    case ClientLoadErrorReason::kGuestProcessLaunchFailed:
+      return "GUEST_PROCESS_LAUNCH_FAILED";
+    case ClientLoadErrorReason::kGuestProcessIntegrityFailure:
+      return "GUEST_PROCESS_INTEGRITY_FAILURE";
+    case ClientLoadErrorReason::kClientLoadTimeoutNavigationInProgress:
+      return "CLIENT_LOAD_TIMEOUT_NAVIGATION_IN_PROGRESS";
+    case ClientLoadErrorReason::kClientLoadTimeoutNavigationNotCommitted:
+      return "CLIENT_LOAD_TIMEOUT_NAVIGATION_NOT_COMMITTED";
+    case ClientLoadErrorReason::kClientLoadTimeoutBeforeOnload:
+      return "CLIENT_LOAD_TIMEOUT_BEFORE_ONLOAD";
+    case ClientLoadErrorReason::kClientLoadTimeoutAfterOnload:
+      return "CLIENT_LOAD_TIMEOUT_AFTER_ONLOAD";
+    case ClientLoadErrorReason::kProviderSwitchNotice:
+      return "PROVIDER_SWITCH_NOTICE";
   }
   NOTREACHED();
 }
@@ -655,6 +676,13 @@ void GlicInvokeHandler::OnSuccess() {
     main_task_->NotifySequenceCompleted(/*success=*/true);
   }
 
+  // A show-only invocation completes when the host stops on the sign-in panel
+  // (`SignInBehavior::kCompletes`), leaving the host in `kError` (`kSignIn`).
+  if (instance_->host().client_load_state() == ClientLoadState::kError &&
+      instance_->host().client_load_error_reason().has_value()) {
+    metrics_->SetClientLoadErrorReason(
+        *instance_->host().client_load_error_reason());
+  }
   metrics_->RecordSuccess(GetLastActiveTaskType());
   instance_->instance_metrics().SetActiveInvocationId(std::nullopt);
 
@@ -689,6 +717,13 @@ void GlicInvokeHandler::OnError(GlicInvokeError error) {
   }
 
   const std::optional<GlicTaskType> last_active_task = GetLastActiveTaskType();
+  const std::optional<ClientLoadErrorReason> client_load_error_reason =
+      instance_->host().client_load_state() == ClientLoadState::kError
+          ? instance_->host().client_load_error_reason()
+          : std::nullopt;
+  if (client_load_error_reason.has_value()) {
+    metrics_->SetClientLoadErrorReason(*client_load_error_reason);
+  }
   metrics_->RecordError(error, last_active_task);
   instance_->instance_metrics().SetActiveInvocationId(std::nullopt);
 
@@ -697,10 +732,6 @@ void GlicInvokeHandler::OnError(GlicInvokeError error) {
         FROM_HERE, base::BindOnce(std::move(options_.on_error), error));
   }
   if (options_.on_error_with_diagnostics_) {
-    const std::optional<ClientLoadErrorReason> client_load_error_reason =
-        instance_->host().client_load_state() == ClientLoadState::kError
-            ? instance_->host().client_load_error_reason()
-            : std::nullopt;
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
         base::BindOnce(std::move(options_.on_error_with_diagnostics_), error,

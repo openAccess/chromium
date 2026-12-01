@@ -99,7 +99,7 @@ export function getHtml(this: SettingsPaymentsPageElement) {
             this.onCanMakePaymentSettingsBooleanControlChange_}">
     </settings-toggle-button>
 
-    <div id="manageLink" class="cr-row">
+    <div id="manageLink" class="cr-row section-row-sublabel">
       <!-- This span lays out the link correctly, relative to the text. -->
       <div class="cr-padded-text">$i18nRaw{manageCreditCardsLabel}</div>
     </div>
@@ -191,10 +191,19 @@ export function getHtml(this: SettingsPaymentsPageElement) {
     </cr-lazy-render-lit>
 
     ${this.showCreditCardDialog_ ? html`
-      <settings-credit-card-edit-dialog .creditCard="${this.activeCreditCard_!}"
-          @close="${this.onCreditCardDialogClose_}"
-          @save-credit-card="${this.onSaveCreditCard_}">
-      </settings-credit-card-edit-dialog>
+      ${this.settingsRefresh2026Enabled_ ? html`
+        <settings-credit-card-edit-dialog-v2
+            .creditCard="${this.activeCreditCard_!}"
+            @close="${this.onCreditCardDialogClose_}"
+            @save-credit-card="${this.onSaveCreditCard_}">
+        </settings-credit-card-edit-dialog-v2>
+      ` : html`
+        <settings-credit-card-edit-dialog
+            .creditCard="${this.activeCreditCard_!}"
+            @close="${this.onCreditCardDialogClose_}"
+            @save-credit-card="${this.onSaveCreditCard_}">
+        </settings-credit-card-edit-dialog>
+      `}
     ` : ''}
     ${this.showIbanDialog_ ? html`
       <settings-iban-edit-dialog .iban="${this.activeIban_}"
@@ -232,12 +241,11 @@ export function getHtml(this: SettingsPaymentsPageElement) {
     ${this.showBulkRemoveCvcConfirmationDialog_ ? html`
       <settings-simple-confirmation-dialog id="bulkDeleteCvcConfirmDialog"
           title-text="$i18n{bulkRemoveCvcConfirmationTitle}"
-          body-text="${this.getCvcDeletionDialogBodyText_()}"
+          body-text="$i18n{bulkRemoveCvcFromWalletConfirmationDescription}"
           confirm-text="$i18n{delete}"
           @close="${this.onShowBulkRemoveCvcConfirmationDialogClose_}">
       </settings-simple-confirmation-dialog>
     ` : ''}
-
   </div>
 
 </settings-subpage>

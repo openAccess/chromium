@@ -1505,9 +1505,8 @@
       },
       "exceptions": [
         {
-          "comment": "Snapdragon X Elite supports D3D12 feature level 12.0+, but reports D3D11 feature level 11.1.",
+          "comment": "Use Qualcomm driver 31.0.117.0+ as the Snapdragon X-and-later baseline, allowing D3D12 feature level 12.0+ even when D3D11 reports 11.1.",
           "vendor_id": "0x4d4f4351",
-          "device_id": [ "0x36334330" ],
           "driver_version": {
             "op": ">=",
             "value": "31.0.117.0"
@@ -1530,6 +1529,23 @@
       "gl_renderer": ".*PowerVR.*",
       "features": [
         "skia_graphite"
+      ]
+    },
+    {
+      "id": 190,
+      "cr_bugs": [574079186],
+      "description": "GPU process stalls and the compositor misrenders (red windows, GUI freezes) on first-generation AMD GCN (FirePro D300, PCI 0x1002:0x6810) running macOS 13 or newer, where the Monterey-era AMDMTLBronzeDriver has been reinstalled by OpenCore Legacy Patcher. Apple does not support this GPU on macOS 13+.",
+      "os": {
+        "type": "macosx",
+        "version": {
+          "op": ">=",
+          "value": "13.0"
+        }
+      },
+      "vendor_id": "0x1002",
+      "device_id": ["0x6810"],
+      "features": [
+        "accelerated_gl"
       ]
     }
   ]

@@ -92,6 +92,7 @@ source_set("unit_tests") {
     "//components/ttc/app",
     "//components/ttc/app:test_support",
     "//components/ttc/app/public",
+    "//components/ttc/app/public:test_support",
     "//content/test:test_support",
     "//media",
     "//media:test_support",
@@ -141,6 +142,7 @@ if (!is_android) {
     defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
     sources = [
       "audio_controller_browsertest.cc",
+      "hotl_protocol_browsertest.cc",
       "page_context_protocol_browsertest.cc",
       "protocol_browsertest.cc",
       "speaker_state_browsertest.cc",
@@ -157,6 +159,9 @@ if (!is_android) {
       "//chrome/browser/profiles:profile",
       "//chrome/browser/ttc/core",
       "//chrome/browser/ttc/core:impl",
+      "//chrome/browser/ui/browser_window",
+      "//chrome/browser/ui/tabs:tab_enums",
+      "//chrome/browser/ui/tabs:tab_strip",
       "//chrome/test:test_support",
       "//components/actor/core",
       "//components/history/core/browser",
@@ -164,11 +169,14 @@ if (!is_android) {
       "//components/optimization_guide/proto:optimization_guide_proto",
       "//components/ttc/app",
       "//content/public/browser",
+      "//content/public/common",
       "//content/test:test_support",
       "//net:test_support",
+      "//pdf:buildflags",
       "//testing/gmock",
       "//testing/gtest",
       "//third_party/protobuf:protobuf_lite",
+      "//ui/base",
       "//url",
     ]
   }

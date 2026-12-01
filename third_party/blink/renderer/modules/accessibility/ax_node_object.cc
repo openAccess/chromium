@@ -37,10 +37,12 @@
 #include <queue>
 
 #include "base/auto_reset.h"
+#include "base/containers/enum_set.h"
 #include "base/containers/fixed_flat_set.h"
 #include "base/containers/span.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/no_destructor.h"
 #include "base/numerics/safe_conversions.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/input/web_keyboard_event.h"
@@ -122,6 +124,7 @@
 #include "third_party/blink/renderer/core/html/html_menu_item_element_base.h"
 #include "third_party/blink/renderer/core/html/html_menu_item_radio_element.h"
 #include "third_party/blink/renderer/core/html/html_menu_list_element.h"
+#include "third_party/blink/renderer/core/html/html_menu_owner_element.h"
 #include "third_party/blink/renderer/core/html/html_meter_element.h"
 #include "third_party/blink/renderer/core/html/html_olist_element.h"
 #include "third_party/blink/renderer/core/html/html_paragraph_element.h"
@@ -925,9 +928,9 @@ bool AXNodeObject::ShouldIncludeCustomElement() const {
   //   kept in tree to pass AutomationApiTest.LocationInWebView).
   //   Custom elements in actual web content always have a hyphenated name,
   //   and therefore <webview> in real web content cannot be a custom element.
-  DEFINE_STATIC_LOCAL(const AtomicString, web_view_tag,
-                      (AtomicString::FromLiteral<"webview">()));
-  if (element->HasLocalName(web_view_tag)) {
+  static const base::NoDestructor<AtomicString> web_view_tag(
+      AtomicString::FromLiteral<"webview">());
+  if (element->HasLocalName(*web_view_tag)) {
     return true;
   }
 
@@ -1231,12 +1234,23 @@ AXObjectInclusion AXNodeObject::ShouldIncludeBasedOnSemantics(
   }
 
   if (IsImage() && !IsA<SVGElement>(node)) {
-    String alt = GetElement()->FastGetAttribute(kAltAttr);
+    const AtomicString& alt = GetElement()->FastGetAttribute(kAltAttr);
     // A null alt attribute means the attribute is not present. We assume this
     // is a mistake, and expose the image so that it can be repaired.
     // In contrast, alt="" is treated as intentional markup to ignore the image.
-    if (!alt.empty() || alt.IsNull())
+    // An alt that contains only whitespace is treated like alt="" for tree
+    // inclusion so the image is ignored as decorative (matching WebKit and the
+    // HTML-AAM WPT per w3c/aria#2706).
+    if (alt.IsNull()) {
       return kIncludeObject;
+    }
+    const bool alt_is_empty =
+        RuntimeEnabledFeatures::AccessibilityWhitespaceOnlyAltIsEmptyEnabled()
+            ? alt.GetString().ContainsOnlyWhitespaceOrEmpty()
+            : alt.empty();
+    if (!alt_is_empty) {
+      return kIncludeObject;
+    }
     if (ignored_reasons)
       ignored_reasons->push_back(IgnoredReason(kAXEmptyAlt));
     return kIgnoreObject;
@@ -1642,7 +1656,7 @@ String AXNodeObject::GetCSSContentText(const Element* element) {
 
   StringBuilder builder;
   CollectLayoutTextContentRecursive(builder, element->GetLayoutObject());
-  return builder.ToString();
+  return builder.ReleaseString();
 }
 
 // The following lists are for deciding whether the tags aside,
@@ -1651,50 +1665,41 @@ String AXNodeObject::GetCSSContentText(const Element* element) {
 // sectionfooter.
 // This function only handles the complementary, banner, and contentInfo roles,
 // which belong to the landmark roles set.
-static HashSet<ax::mojom::blink::Role>& GetLandmarkIsNotAllowedAncestorRoles(
-    ax::mojom::blink::Role landmark) {
-  // clang-format off
-  DEFINE_STATIC_LOCAL(
-      // https://html.spec.whatwg.org/multipage/dom.html#sectioning-content-2
-      // The aside element should not assume the complementary role when nested
-      // within the following sectioning content elements.
-      HashSet<ax::mojom::blink::Role>, complementary_is_not_allowed_roles,
-      ({
-        ax::mojom::blink::Role::kArticle,
-        ax::mojom::blink::Role::kComplementary,
-        ax::mojom::blink::Role::kNavigation,
-        ax::mojom::blink::Role::kSection
-      }));
-      // https://w3c.github.io/html-aam/#el-header-ancestorbody
-      // The header and footer elements should not assume the banner and
-      // contentInfo roles, respectively, when nested within any of the
-      // sectioning content elements or the main element.
-  DEFINE_STATIC_LOCAL(
-      HashSet<ax::mojom::blink::Role>, landmark_is_not_allowed_roles,
-      ({
-        ax::mojom::blink::Role::kArticle,
-        ax::mojom::blink::Role::kComplementary,
-        ax::mojom::blink::Role::kMain,
-        ax::mojom::blink::Role::kNavigation,
-        ax::mojom::blink::Role::kSection
-      }));
-  // clang-format on
-
+static base::EnumSet<ax::mojom::blink::Role>
+GetLandmarkIsNotAllowedAncestorRoles(ax::mojom::blink::Role landmark) {
   if (landmark == ax::mojom::blink::Role::kComplementary) {
-    return complementary_is_not_allowed_roles;
+    // https://html.spec.whatwg.org/multipage/dom.html#sectioning-content-2
+    // The aside element should not assume the complementary role when nested
+    // within the following sectioning content elements.
+    constexpr base::EnumSet<ax::mojom::blink::Role>
+        kComplementaryIsNotAllowedRoles = {
+            ax::mojom::blink::Role::kArticle,
+            ax::mojom::blink::Role::kComplementary,
+            ax::mojom::blink::Role::kNavigation,
+            ax::mojom::blink::Role::kSection};
+    return kComplementaryIsNotAllowedRoles;
   }
-  return landmark_is_not_allowed_roles;
+  // https://w3c.github.io/html-aam/#el-header-ancestorbody
+  // The header and footer elements should not assume the banner and
+  // contentInfo roles, respectively, when nested within any of the
+  // sectioning content elements or the main element.
+  constexpr base::EnumSet<ax::mojom::blink::Role> kLandmarkIsNotAllowedRoles = {
+      ax::mojom::blink::Role::kArticle, ax::mojom::blink::Role::kComplementary,
+      ax::mojom::blink::Role::kMain, ax::mojom::blink::Role::kNavigation,
+      ax::mojom::blink::Role::kSection};
+  return kLandmarkIsNotAllowedRoles;
 }
 
 bool AXNodeObject::IsDescendantOfLandmarkDisallowedElement() const {
   if (!GetNode())
     return false;
 
-  auto role_names = GetLandmarkIsNotAllowedAncestorRoles(RoleValue());
+  const base::EnumSet<ax::mojom::blink::Role> role_names =
+      GetLandmarkIsNotAllowedAncestorRoles(RoleValue());
 
   for (AXObject* parent = ParentObjectUnignored(); parent;
        parent = parent->ParentObjectUnignored()) {
-    if (role_names.Contains(parent->RoleValue())) {
+    if (role_names.Has(parent->RoleValue())) {
       return true;
     }
   }
@@ -2617,15 +2622,17 @@ ax::mojom::blink::Role AXNodeObject::NativeRoleIgnoringAria() const {
 
   if (auto* menu_item = DynamicTo<HTMLMenuItemElementBase>(*GetNode())) {
     // When the content model is violated, the whole menu tree drops its menu
-    // semantics. Checkable items become plain checkboxes and radios rather
-    // than list items, because a list item cannot carry a checked state and
-    // the item's checkability would otherwise be lost entirely.
+    // semantics. <menuitem> becomes a button, and <menuitemcheckbox> and
+    // <menuitemradio> become a checkbox and a radio.
     const HTMLMenuOwnerElement* owner = menu_item->OwningMenuElement();
     const bool is_in_violation_mode = owner && owner->IsInViolationMode();
 
     if (IsA<HTMLMenuItemRadioElement>(*menu_item)) {
-      return is_in_violation_mode ? ax::mojom::blink::Role::kRadioButton
-                                  : ax::mojom::blink::Role::kMenuItemRadio;
+      if (!is_in_violation_mode) {
+        return ax::mojom::blink::Role::kMenuItemRadio;
+      }
+      AXObjectCache().SetHasMenuRadioInViolationMode();
+      return ax::mojom::blink::Role::kRadioButton;
     }
 
     if (IsA<HTMLMenuItemCheckboxElement>(*menu_item)) {
@@ -2634,7 +2641,9 @@ ax::mojom::blink::Role AXNodeObject::NativeRoleIgnoringAria() const {
     }
 
     if (IsA<HTMLMenuItemElement>(*menu_item)) {
-      return is_in_violation_mode ? ax::mojom::blink::Role::kListItem
+      // A submenu invoker has haspopup=menu, so it is exposed the same way as
+      // <button aria-haspopup=menu>.
+      return is_in_violation_mode ? ButtonRoleType()
                                   : ax::mojom::blink::Role::kMenuItem;
     }
     NOTREACHED();
@@ -2642,14 +2651,14 @@ ax::mojom::blink::Role AXNodeObject::NativeRoleIgnoringAria() const {
 
   if (auto* menu_bar = DynamicTo<HTMLMenuBarElement>(GetNode())) {
     if (menu_bar->IsInViolationMode()) {
-      return ax::mojom::blink::Role::kList;
+      return ax::mojom::blink::Role::kGroup;
     }
     return ax::mojom::blink::Role::kMenuBar;
   }
 
   if (auto* menu_list = DynamicTo<HTMLMenuListElement>(GetNode())) {
     if (menu_list->IsInViolationMode()) {
-      return ax::mojom::blink::Role::kList;
+      return ax::mojom::blink::Role::kGroup;
     }
     return ax::mojom::blink::Role::kMenu;
   }
@@ -3093,26 +3102,31 @@ bool AXNodeObject::IsLineBreakingObject() const {
   // According to Blink Editing, objects without an associated DOM node such as
   // pseudo-elements and list bullets, are never considered as paragraph
   // boundaries.
-  if (IsDetached() || !GetNode())
+  const Node* node = GetNode();
+  if (!node) {
     return false;
+  }
 
   // Presentational objects should not contribute any of their semantic meaning
   // to the accessibility tree, including to its text representation.
   if (IsPresentational())
     return false;
 
-  // `IsEnclosingBlock` includes all elements with display block, inline block,
-  // table related, flex, grid, list item, flow-root, webkit-box, and display
-  // contents. This is the same function used by Blink > Editing for determining
-  // paragraph boundaries, i.e. line breaking objects.
-  if (IsEnclosingBlock(GetNode()))
+  // Mirrors `IsEnclosingBlock()` that core/editing uses for paragraph-boundary
+  // testing, inlined here for speed. Keep in sync. False for inline-level
+  // objects, including inline-block and other atomic inlines, and for
+  // `display: contents`.
+  if (const LayoutObject* node_layout_object = node->GetLayoutObject();
+      node_layout_object && !node_layout_object->IsInline()) {
     return true;
+  }
 
   // Not all <br> elements have an associated layout object. They might be
   // "visibility: hidden" or within a display locked region. We need to check
   // their DOM node first.
-  if (IsA<HTMLBRElement>(GetNode()))
+  if (IsA<HTMLBRElement>(node)) {
     return true;
+  }
 
   const LayoutObject* layout_object = GetLayoutObject();
   if (!layout_object)
@@ -3132,10 +3146,8 @@ bool AXNodeObject::IsLineBreakingObject() const {
   // Line 2</pre>
   if (const LayoutText* layout_text = DynamicTo<LayoutText>(layout_object)) {
     const ComputedStyle& style = layout_object->Style();
-    if (layout_text->HasNonCollapsedText() && style.ShouldPreserveBreaks() &&
-        layout_text->PlainText().contains('\n')) {
-      return true;
-    }
+    return style.ShouldPreserveBreaks() && layout_text->HasNonCollapsedText() &&
+           layout_text->PlainText().contains('\n');
   }
 
   // Rely on the ARIA role to figure out if this object is line breaking.
@@ -3267,44 +3279,47 @@ bool AXNodeObject::IsClickable() const {
   // Determine whether the element is clickable either because there is a
   // mouse button handler or because it has a native element where click
   // performs an action. Disabled nodes are never considered clickable.
-  // Note: we can't call |node->WillRespondToMouseClickEvents()| because that
+  // Note: we can't call `node->WillRespondToMouseClickEvents()` because that
   // triggers a style recalc and can delete this.
 
-  // Treat mouse button listeners on the |window|, |document| as if they're on
-  // the |documentElement|.
-  if (GetNode() == GetDocument()->documentElement()) {
-    return GetNode()->HasAnyEventListeners(
-               event_util::MouseButtonEventTypes()) ||
+  // Look for mouse listeners only on element nodes, e.g. skip text nodes.
+  const Element* element = GetElement();
+  if (!element) {
+    return false;
+  }
+
+  // Treat mouse button listeners on the `window`, `document` as if they're on
+  // the `documentElement`.
+  if (element == GetDocument()->documentElement()) [[unlikely]] {
+    return element->HasAnyEventListeners(event_util::MouseButtonEventTypes()) ||
            GetDocument()->HasAnyEventListeners(
                event_util::MouseButtonEventTypes()) ||
            GetDocument()->domWindow()->HasAnyEventListeners(
                event_util::MouseButtonEventTypes());
   }
 
-  // Look for mouse listeners only on element nodes, e.g. skip text nodes.
-  const Element* element = GetElement();
-  if (!element)
+  if (IsDisabled()) {
     return false;
+  }
 
-  if (IsDisabled())
-    return false;
-
-  if (element->HasAnyEventListeners(event_util::MouseButtonEventTypes()))
+  // Only use native roles. For ARIA elements, require a click listener.
+  if (ui::IsClickable(native_role_)) {
     return true;
+  }
 
-  if (HasContentEditableAttributeSet())
+  if (element->HasAnyEventListeners(event_util::MouseButtonEventTypes())) {
     return true;
+  }
+
+  if (HasContentEditableAttributeSet()) {
+    return true;
+  }
 
   // Certain user-agent shadow DOM elements are expected to be clickable but
   // they do not have event listeners attached or a clickable native role. We
   // whitelist them here.
-  if (element->ShadowPseudoId() ==
-      shadow_element_names::kPseudoCalendarPickerIndicator) {
-    return true;
-  }
-
-  // Only use native roles. For ARIA elements, require a click listener.
-  return ui::IsClickable(native_role_);
+  return element->ShadowPseudoId() ==
+         shadow_element_names::kPseudoCalendarPickerIndicator;
 }
 
 bool AXNodeObject::IsFocused() const {
@@ -3813,9 +3828,8 @@ String AXNodeObject::AutoComplete() const {
   return String();
 }
 
-// TODO(nektar): Consider removing this method in favor of
-// AXInlineTextBox::GetDocumentMarkers, or add document markers to the tree data
-// instead of nodes objects.
+// TODO(nektar): Consider adding document markers to the tree data instead of
+// node objects.
 void AXNodeObject::SerializeMarkerAttributes(ui::AXNodeData* node_data) const {
   if (!GetNode() || !GetDocument() || !GetDocument()->View())
     return;
@@ -4131,6 +4145,21 @@ AXObject::AXObjectVector AXNodeObject::RadioButtonsInGroup() const {
     return radio_buttons;
   }
 
+  // A <menuitemradio> is exposed as a radio button when its menu violates its
+  // content model. Group it with the radios that it is mutually exclusive
+  // with, i.e. those with the same radio group ancestor. Otherwise, e.g. for
+  // <menuitemradio role=radio> in a valid menu, use the ARIA path below.
+  if (auto* menu_radio = DynamicTo<HTMLMenuItemRadioElement>(node_.Get())) {
+    Element* group = menu_radio->RadioGroupAncestor();
+    if (group && IsMenuRadioGroupInViolationMode(*group)) {
+      // Serializing a group's N radios is O(N^2 * depth) because each radio
+      // collects the whole group. A per-group cache could avoid that, but it
+      // probably isn't worth the added complexity: this only runs for menus
+      // that violate their content model.
+      return CollectMenuRadioButtonsInGroup(AXObjectCache(), *group);
+    }
+  }
+
   // For ARIA radio buttons, find the containing radiogroup and collect all
   // radio buttons within it, but not in nested radiogroups.
   AXObject* radiogroup = NearestAriaRadioGroupAncestor(this);
@@ -4190,6 +4219,60 @@ HeapVector<Member<AXObject>> AXNodeObject::CollectAriaRadioButtonsInGroup(
     }
   }
   return radio_buttons;
+}
+
+// static
+HeapVector<Member<AXObject>> AXNodeObject::CollectMenuRadioButtonsInGroup(
+    AXObjectCacheImpl& cache,
+    Element& group) {
+  HeapVector<Member<AXObject>> radio_buttons;
+  for (HTMLMenuItemRadioElement& radio :
+       Traversal<HTMLMenuItemRadioElement>::DescendantsOf(group)) {
+    if (radio.RadioGroupAncestor() != &group) {
+      continue;
+    }
+    AXObject* ax_radio = cache.Get(&radio);
+    if (ax_radio && !ax_radio->IsIgnored() &&
+        ax_radio->RoleValue() == ax::mojom::blink::Role::kRadioButton) {
+      radio_buttons.push_back(ax_radio);
+    }
+  }
+  return radio_buttons;
+}
+
+// static
+Element* AXNodeObject::MenuRadioGroupForChildrenChanged(const AXObject& obj) {
+  // Skip the DOM walks below on pages that have never had a <menuitemradio>
+  // exposed as a radio button.
+  if (!obj.AXObjectCache().HasMenuRadioInViolationMode()) {
+    return nullptr;
+  }
+  // The radio group of a <menuitemradio> is its nearest <fieldset>,
+  // <menulist>, or <menubar> ancestor. See
+  // HTMLMenuItemRadioElement::RadioGroupAncestor().
+  Element* group = nullptr;
+  for (Node* node = obj.GetNode(); node; node = node->parentNode()) {
+    if (IsA<HTMLFieldSetElement>(*node) || IsA<HTMLMenuListElement>(*node) ||
+        IsA<HTMLMenuBarElement>(*node)) {
+      group = To<Element>(node);
+      break;
+    }
+  }
+  if (!group) {
+    return nullptr;
+  }
+  return IsMenuRadioGroupInViolationMode(*group) ? group : nullptr;
+}
+
+// static
+bool AXNodeObject::IsMenuRadioGroupInViolationMode(const Element& group) {
+  // Only radios in a menu in violation mode are exposed as radio buttons.
+  for (const Node* node = &group; node; node = node->parentNode()) {
+    if (auto* owner = DynamicTo<HTMLMenuOwnerElement>(*node)) {
+      return owner->IsInViolationMode();
+    }
+  }
+  return false;
 }
 
 // static
@@ -4324,6 +4407,9 @@ void AXNodeObject::GetTextStyleAndTextDecorationStyle(
   }
 
   for (const auto& decoration : style.AppliedTextDecorations()) {
+    if (!decoration.IsInEffect()) {
+      continue;
+    }
     if (EnumHasFlags(decoration.Lines(), TextDecorationLine::kOverline)) {
       *text_style |= TextStyleFlag(ax::mojom::blink::TextStyle::kOverline);
       *text_overline_style =
@@ -4605,6 +4691,9 @@ float AXNodeObject::FontWeight() const {
 }
 
 ax::mojom::blink::AriaCurrentState AXNodeObject::GetAriaCurrentState() const {
+  if (!GetElement()) {
+    return ax::mojom::blink::AriaCurrentState::kNone;
+  }
   const AtomicString& attribute_value =
       AriaTokenAttribute(html_names::kAriaCurrentAttr);
   if (attribute_value.IsNull()) {
@@ -4647,6 +4736,10 @@ ax::mojom::blink::AriaCurrentState AXNodeObject::GetAriaCurrentState() const {
 }
 
 ax::mojom::blink::InvalidState AXNodeObject::GetInvalidState() const {
+  Element* element = GetElement();
+  if (!element) {
+    return AXObject::GetInvalidState();
+  }
   // First check aria-invalid.
   if (const AtomicString& attribute_value =
           AriaTokenAttribute(html_names::kAriaInvalidAttr)) {
@@ -4673,13 +4766,10 @@ ax::mojom::blink::InvalidState AXNodeObject::GetInvalidState() const {
   }
 
   // Next check for native the invalid state.
-  if (GetElement()) {
-    ListedElement* form_control = ListedElement::From(*GetElement());
-    if (form_control) {
-      return IsValidFormControl(form_control)
-                 ? ax::mojom::blink::InvalidState::kFalse
-                 : ax::mojom::blink::InvalidState::kTrue;
-    }
+  if (ListedElement* form_control = ListedElement::From(*element)) {
+    return IsValidFormControl(form_control)
+               ? ax::mojom::blink::InvalidState::kFalse
+               : ax::mojom::blink::InvalidState::kTrue;
   }
 
   return AXObject::GetInvalidState();
@@ -5056,7 +5146,7 @@ String AXNodeObject::GetValueForControl(AXObjectSet& visited) const {
     masked_text.ReserveCapacity(unmasked_text_length);
     for (unsigned int i = 0; i < unmasked_text_length; ++i)
       masked_text.Append(mask_character);
-    return masked_text.ToString();
+    return masked_text.ReleaseString();
   }
 
   // Handle other HTML input elements that aren't text controls, like date and
@@ -5829,7 +5919,7 @@ String AXNodeObject::TextFromDescendants(
       last_used_name_from = child_name_from;
   }
 
-  return accumulated_text.ToString();
+  return accumulated_text.ReleaseString();
 }
 
 // static
@@ -6859,8 +6949,9 @@ Element* AXNodeObject::ActionElement() const {
       DCHECK(click_element) << "Only elements are clickable";
       // Only return if the click element is a DOM ancestor as well, because
       // the click handler won't propagate down via aria-owns.
-      if (!GetNode() || click_element->contains(GetNode()))
+      if (current == this || !GetNode() || click_element->contains(GetNode())) {
         return click_element;
+      }
       return nullptr;
     }
     current = current->ParentObject();
@@ -6898,10 +6989,6 @@ Document* AXNodeObject::GetDocument() const {
     return &GetLayoutObject()->GetDocument();
   }
   return nullptr;
-}
-
-LayoutObject* AXNodeObject::GetLayoutObject() const {
-  return layout_object_;
 }
 
 bool AXNodeObject::OnNativeBlurAction() {
@@ -7125,18 +7212,23 @@ void AXNodeObject::HandleActiveDescendantChanged() {
 }
 
 AXObject::AXObjectVector AXNodeObject::ErrorMessage() const {
-  if (GetInvalidState() == ax::mojom::blink::InvalidState::kFalse)
+  if (!GetElement()) {
     return AXObjectVector();
+  }
 
   AXObjectVector aria_error_messages =
       RelationVectorFromAria(html_names::kAriaErrormessageAttr);
-  if (aria_error_messages.size() > 0) {
-    return aria_error_messages;
+  if (!aria_error_messages.empty()) {
+    return GetInvalidState() != ax::mojom::blink::InvalidState::kFalse
+               ? aria_error_messages
+               : AXObjectVector();
   }
 
-  AXObjectVector html_error_messages = ErrorMessageFromHTML();
-  if (html_error_messages.size() > 0) {
-    return html_error_messages;
+  if (GetNode() == GetDocument()->FocusedElement()) [[unlikely]] {
+    if (GetInvalidState() == ax::mojom::blink::InvalidState::kFalse) {
+      return AXObjectVector();
+    }
+    return ErrorMessageFromHTML();
   }
 
   return AXObjectVector();
@@ -8542,7 +8634,7 @@ String AXNodeObject::GetValueContributionToName(AXObjectSet& visited) const {
           accumulated_text.Append(child->ComputedName());
         }
       }
-      return accumulated_text.ToString();
+      return accumulated_text.ReleaseString();
     }
   }
 

@@ -34,21 +34,11 @@ if (is_android) {
 
 build_ime = !is_ios
 
-# As part of building Chrome on iOS, it is necessary to run a tool on
-# the host to load datapack and generate output in a format defined
-# by the platform (this is to support notifications).
-#
-# Introduce a standalone target that can build on both 'host' and 'target'
-# toolchains that just builds the support to load datapacks. The dependencies
-# should be kept minimal to not have to build too many targets with multiple
-# toolchains.
-#
-# Any other target should depend on //ui/base instead, except when needed to
+# Targets should depend on //ui/base instead, except when needed to
 # avoid circular dependencies.
 component("ui_data_pack") {
   visibility = [
     ":base",
-    "//ios/chrome/tools/strings:generate_localizable_strings",
     "//third_party/blink/renderer/core",
     "//third_party/blink/renderer/platform",
     "//ui/gfx:*",
@@ -156,6 +146,8 @@ component("base") {
     "l10n/l10n_util.cc",
     "l10n/l10n_util.h",
     "l10n/l10n_util_collator.h",
+    "l10n/localized_strings.cc",
+    "l10n/localized_strings.h",
     "l10n/time_format.cc",
     "l10n/time_format.h",
     "layout.cc",
@@ -512,6 +504,7 @@ component("base") {
     "//third_party/modp_b64",
     "//third_party/zlib",
     "//third_party/zlib/google:compression_utils",
+    "//third_party/zstd:decompress",
     "//ui/base:data_exchange",
     "//ui/base/clipboard:clipboard_types",
     "//ui/base/dragdrop/mojom",
@@ -818,13 +811,6 @@ static_library("test_support") {
     ]
   }
 
-  if (is_win) {
-    sources += [
-      "test/ui_controls_internal_win.cc",
-      "test/ui_controls_internal_win.h",
-    ]
-  }
-
   if (!is_ios) {
     sources += [
       "accelerators/test_accelerator_target.cc",
@@ -1033,6 +1019,7 @@ test("ui_base_unittests") {
     "class_property_unittest.cc",
     "clipboard/file_info_unittest.cc",
     "l10n/l10n_util_unittest.cc",
+    "l10n/localized_strings_unittest.cc",
     "l10n/time_format_unittest.cc",
     "models/image_model_unittest.cc",
     "models/simple_combobox_model_unittest.cc",
@@ -1278,12 +1265,14 @@ test("ui_base_unittests") {
   if (is_win) {
     sources += [
       "dragdrop/os_exchange_data_win_unittest.cc",
+      "fullscreen_win_unittest.cc",
       "view_prop_unittest.cc",
       "win/hwnd_subclass_unittest.cc",
       "win/shell_unittest.cc",
       "win/win_cursor_factory_unittest.cc",
     ]
     deps += [
+      ":fullscreen_win",
       "//ui/base/cursor",
       "//ui/base/cursor/mojom:cursor_type_shared",
       "//ui/base/idle:unit_tests",
@@ -1368,6 +1357,9 @@ test("ui_base_unittests") {
       "glib/glib_callback_unittest.cc",
       "glib/scoped_gsignal_unittest.cc",
     ]
+    if (use_gio) {
+      sources += [ "glib/gsettings_unittest.cc" ]
+    }
     deps += [ "//ui/base/glib" ]
   }
 
@@ -1412,6 +1404,7 @@ if (is_win) {
       "fullscreen_win.cc",
       "fullscreen_win.h",
     ]
+    deps = [ "//base" ]
   }
 }
 

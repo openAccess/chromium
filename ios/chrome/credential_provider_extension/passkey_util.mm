@@ -4,16 +4,19 @@
 
 #import "ios/chrome/credential_provider_extension/passkey_util.h"
 
+#import <vector>
+
 #import "base/apple/foundation_util.h"
+#import "base/containers/adapters.h"
 #import "base/containers/span.h"
 #import "base/strings/string_number_conversions.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/time/time.h"
 #import "components/cbor/writer.h"
 #import "components/sync/protocol/webauthn_credential_specifics.pb.h"
+#import "components/trusted_vault/trusted_vault_key_and_version.h"
 #import "components/webauthn/core/browser/gpm_user_verification_policy.h"
 #import "components/webauthn/core/browser/passkey_model_utils.h"
-#import "device/fido/fido_user_verification_requirement.h"
 #import "device/fido/public/fido_types.h"
 #import "ios/chrome/common/app_group/app_group_constants.h"
 #import "ios/chrome/common/credential_provider/ASPasskeyCredentialIdentity+credential.h"
@@ -146,8 +149,9 @@ void SaveToIdentityStore(id<Credential> credential,
 }  // namespace
 
 std::optional<sync_pb::WebauthnCredentialSpecifics_Encrypted>
-DecryptCredentialSecrets(id<Credential> credential,
-                         webauthn::SharedKeyList trusted_vault_keys) {
+DecryptCredentialSecrets(
+    id<Credential> credential,
+    std::vector<trusted_vault::TrustedVaultKeyAndVersion> trusted_vault_keys) {
   if (trusted_vault_keys.empty()) {
     return std::nullopt;
   }
@@ -164,11 +168,21 @@ DecryptCredentialSecrets(id<Credential> credential,
     return std::nullopt;
   }
 
-  for (const webauthn::SharedKey& trusted_vault_key : trusted_vault_keys) {
+  if (credential.trustedVaultKeyVersion) {
+    credential_specifics.set_key_version(
+        credential.trustedVaultKeyVersion.intValue);
+  }
+
+  for (const trusted_vault::TrustedVaultKeyAndVersion& trusted_vault_key :
+       base::Reversed(trusted_vault_keys)) {
+    if (credential_specifics.has_key_version() &&
+        trusted_vault_key.version != credential_specifics.key_version()) {
+      continue;
+    }
     sync_pb::WebauthnCredentialSpecifics_Encrypted credential_secrets;
     // TODO(crbug.com/405036154): Pass the device authorization key.
     if (webauthn::passkey_model_utils::DecryptWebauthnCredentialSpecificsData(
-            trusted_vault_key, /*device_authorization_key=*/{},
+            trusted_vault_key.key, /*device_authorization_key=*/{},
             credential_specifics, &credential_secrets)) {
       return credential_secrets;
     }
@@ -183,7 +197,7 @@ PasskeyCreationOutput PerformPasskeyCreation(
     NSString* user_name,
     NSData* user_handle,
     NSString* gaia,
-    webauthn::SharedKeyList trusted_vault_keys,
+    std::vector<trusted_vault::TrustedVaultKeyAndVersion> trusted_vault_keys,
     NSArray<NSData*>* prf_inputs,
     bool did_complete_uv) {
   if (trusted_vault_keys.empty()) {
@@ -207,7 +221,7 @@ PasskeyCreationOutput PerformPasskeyCreation(
           rp_id_str,
           webauthn::PasskeyModel::UserEntity(user_id, user_name_str,
                                              user_name_str),
-          std::move(trusted_vault_keys[0]), /*trusted_vault_key_version=*/0,
+          trusted_vault_keys.back(),
           /*device_authorization_key=*/std::nullopt, extension_input_data,
           &extension_output_data);
 
@@ -243,7 +257,7 @@ PasskeyAssertionOutput PerformPasskeyAssertion(
     id<Credential> credential,
     NSData* client_data_hash,
     NSArray<NSData*>* allowed_credentials,
-    webauthn::SharedKeyList trusted_vault_keys,
+    std::vector<trusted_vault::TrustedVaultKeyAndVersion> trusted_vault_keys,
     NSArray<NSData*>* prf_inputs,
     bool did_complete_uv) {
   if (trusted_vault_keys.empty()) {
@@ -300,13 +314,9 @@ BOOL ShouldPerformUserVerificationForPreference(
     return NO;
   }
 
-  // Fall back to the `kPreferred` UV requirement as per the WebAuthn spec.
-  std::string user_verification_requirement_string =
-      SysNSStringToUTF8(user_verification_preference_string);
   return webauthn::GpmWillDoUserVerification(
-      device::ConvertToUserVerificationRequirement(
-          user_verification_requirement_string)
-          .value_or(device::UserVerificationRequirement::kPreferred),
+      webauthn::UserVerificationRequirementFromString(
+          SysNSStringToUTF8(user_verification_preference_string)),
       is_biometric_authentication_enabled);
 }
 

@@ -25,6 +25,7 @@
 #include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/memory/raw_ref.h"
+#include "base/memory/raw_span.h"
 #include "base/metrics/histogram.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/notreached.h"
@@ -33,7 +34,6 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversion_utils.h"
-#include "base/timer/elapsed_timer.h"
 #include "base/types/optional_ref.h"
 #include "components/pdf/renderer/pdf_accessibility_metrics.h"
 #include "components/pdf/renderer/pdf_accessibility_table_detector.h"
@@ -190,6 +190,14 @@ constexpr size_t kMaxSuperOrSubScriptCharCount = 8;
 // checking whether a superscript or subscript run stays near the host run's
 // vertical span.
 constexpr float kSuperOrSubScriptVerticalToleranceRatio = 0.10f;
+
+// Maximum horizontal gap (as a fraction of the host run's height) between a
+// superscript or subscript run and its host run.
+//
+// Leaves room for a word space between them. A host with no capitals or
+// descenders, such as "with", has a glyph box well under its font size, while a
+// space in a monospace font such as Courier is 0.6 em wide.
+constexpr float kMaxSuperOrSubScriptHorizontalGapRatio = 1.5f;
 
 // Tolerance used for comparisons, so that values that differ only by floating
 // point imprecision compare as equal.
@@ -370,6 +378,25 @@ struct ListPlacement {
   ListPlacementKind kind;
   // For `kNested` or `kExistingLevel`, the index of the level the item joins.
   size_t level_index = 0;
+};
+
+// Page inputs shared by the list marker checks.
+struct ListMarkerContext {
+  const raw_ref<const PageLayoutData> layout;
+  const raw_ref<const HeuristicPageProperties> page_properties;
+  // The open list levels, outermost first.
+  base::raw_span<const ListLevel> list_levels;
+};
+
+// Result of `IsOrderedListStartConfirmed()` and
+// `ContinuesOrConfirmsOrderedList()`.
+struct OrderedListCheck {
+  // The checked marker, or empty if it doesn't continue or start a list.
+  ListMarkerKind kind;
+  // Lines scanned by `IsOrderedListStartConfirmed()` before the next marker
+  // confirmed the list, or the overflow bucket when it hit the limit. Unset
+  // otherwise.
+  std::optional<size_t> lookahead_lines;
 };
 
 // Returns whether `heading_level` is in bounds, i.e. whether it corresponds to
@@ -944,7 +971,8 @@ ax::mojom::TextPosition ClassifySuperOrSubScriptRelativeToHost(
   const float horizontal_gap =
       std::max(candidate.bounds.x() - host.bounds.right(),
                host.bounds.x() - candidate.bounds.right());
-  if (horizontal_gap > host.bounds.height()) {
+  if (horizontal_gap >
+      host.bounds.height() * kMaxSuperOrSubScriptHorizontalGapRatio) {
     return ax::mojom::TextPosition::kNone;
   }
 
@@ -1705,18 +1733,36 @@ const ListLevel* GetParentListLevel(base::span<const ListLevel> list_levels,
   return nullptr;
 }
 
-// Returns the font size of the item text for a list marker of `form`. A
-// standalone marker's font size can differ from its item text's because some
-// authoring tools size bullets separately. For example, PowerPoint sizes
-// bullets as a percentage of the text size, so a 20pt item with a 70% bullet
-// has a 14pt marker run. Standalone markers therefore use the following run.
-float GetListItemFontSize(const TextRunContext& run_context,
-                          ListMarkerForm form) {
+// Returns the last marker of the list that a marker at `run_x` would join. This
+// is the innermost list whose markers are in the same column as `run_x`.
+//
+// Returns std::nullopt if no list is in that column, or if that list is
+// unordered.
+base::optional_ref<const OrderedMarker> GetAlignedListMarker(
+    base::span<const ListLevel> list_levels,
+    float run_x) {
+  for (const ListLevel& list_level : std::views::reverse(list_levels)) {
+    if (std::abs(run_x - list_level.marker_x) <= kListIndentThreshold) {
+      return list_level.last_ordered_marker;
+    }
+  }
+  return std::nullopt;
+}
+
+// Returns the largest indent that nests a list marker of `form`
+// (`kMaxListNestingIndentEm` of the item text's font size). A standalone
+// marker's font size can differ from its item text's because some authoring
+// tools size bullets separately. For example, PowerPoint sizes bullets as a
+// percentage of the text size, so a 20pt item with a 70% bullet has a 14pt
+// marker run. Standalone markers therefore use the following run.
+float GetMaxListNestingIndent(const TextRunContext& run_context,
+                              ListMarkerForm form) {
+  float font_size = run_context.run->style.font_size;
   if (form == ListMarkerForm::kStandalone) {
     CHECK(run_context.next_run);
-    return run_context.next_run->style.font_size;
+    font_size = run_context.next_run->style.font_size;
   }
-  return run_context.run->style.font_size;
+  return kMaxListNestingIndentEm * font_size;
 }
 
 // Classifies `text` as a marker used only for nested list levels, without
@@ -1792,20 +1838,85 @@ ListPlacement GetListPlacement(
           .level_index = target_level};
 }
 
-// Classifies `run_context` as an ordered list marker: 1-3 digits or a single
-// ASCII lowercase letter, followed by one of `kOrderedMarkerDelimiters` (e.g.
-// "1.", "12)", "a.") or wrapped in parentheses (e.g. "(1)", "(a)"). On a match,
-// returns `ordered_marker` set to the marker's type and value (the number, or
-// the letter's position in the alphabet), and form `kStandalone` if the marker
-// is alone in its run with item text in the next run on the same line, or
-// `kCombined` if whitespace and item text follow it in the same run.
-// Otherwise, returns form `kNone` with no `ordered_marker`, e.g. for years
-// ("2023.", "(2020)"), decimals ("1.5"), abbreviations ("e.g."), or a marker
-// with no item text after it.
-ListMarkerKind ClassifyOrderedMarker(const TextRunContext& run_context) {
+// Returns the ASCII lowercase letters at the start of `text`.
+std::string_view GetLeadingLowercaseLetters(std::string_view text) {
+  size_t end = 0;
+  while (end < text.size() && base::IsAsciiLower(text[end])) {
+    ++end;
+  }
+  return text.substr(0, end);
+}
+
+// Returns the ordered marker for lowercase `letters`: a Roman numeral, or the
+// first letter's position in the alphabet. The caller sets `parenthesized`.
+//
+// "i", "v" and "x" are both, so they follow the style of `list_marker`, the
+// last marker of the list they would join. Without a lettered or Roman list,
+// only "i" is a Roman numeral.
+OrderedMarker GetLetterMarker(
+    std::string_view letters,
+    base::optional_ref<const OrderedMarker> list_marker) {
+  const OrderedMarker letter_marker = {
+      .value = letters.front() - 'a' + 1,
+      .type = {.counter_style = OrderedMarkerType::CounterStyle::kLowerAlpha}};
+  const std::optional<int> roman_value = ParseRomanNumeral(letters);
+  if (!roman_value.has_value()) {
+    return letter_marker;
+  }
+
+  const OrderedMarker roman_marker = {
+      .value = *roman_value,
+      .type = {.counter_style = OrderedMarkerType::CounterStyle::kLowerRoman}};
+  // Letter markers are one letter, so longer numerals such as "iv" are Roman.
+  if (letters.size() > 1) {
+    return roman_marker;
+  }
+
+  // "i", "v" and "x" are the only single letters that are also supported Roman
+  // numerals.
+  CHECK(letters == "i" || letters == "v" || letters == "x");
+
+  // A lone "i", "v" or "x" takes the style of the lettered or Roman list it
+  // joins, e.g. "i" after "h" is a letter, and "v" after "iv" is Roman.
+  if (list_marker.has_value()) {
+    switch (list_marker->type.counter_style) {
+      case OrderedMarkerType::CounterStyle::kLowerRoman:
+        return roman_marker;
+      case OrderedMarkerType::CounterStyle::kLowerAlpha:
+        return letter_marker;
+      case OrderedMarkerType::CounterStyle::kDecimal:
+        break;
+    }
+  }
+  // Otherwise, the marker likely starts a new list. Lists usually start at
+  // their first item, which "i" is as a Roman numeral.
+  //
+  // "v" and "x" would start partway through either kind of list, so they're
+  // read as letters. If this guess doesn't confirm a list,
+  // `CheckOrderedMarkerInEitherStyle()` tries the other style.
+  return letters == "i" ? roman_marker : letter_marker;
+}
+
+// Classifies `run_context` as an ordered list marker: 1-3 digits, a single
+// ASCII lowercase letter, or a lowercase Roman numeral up to
+// `kMaxRomanNumeralValue`, followed by one of `kOrderedMarkerDelimiters` (e.g.
+// "1.", "12)", "a.", "iv.") or wrapped in parentheses (e.g. "(1)", "(a)",
+// "(iv)"). On a match, returns `ordered_marker` set to the marker's type and
+// value (the number, the letter's position in the alphabet, or the Roman
+// numeral's value), and form `kStandalone` if the marker is alone in its run
+// with item text in the next run on the same line, or `kCombined` if
+// whitespace and item text follow it in the same run. Otherwise, returns form
+// `kNone` with no `ordered_marker`, e.g. for years ("2023.", "(2020)"),
+// decimals ("1.5"), abbreviations ("e.g."), or a marker with no item text after
+// it.
+//
+// `list_marker` is the last marker of the list the run would join. See
+// `GetLetterMarker()` for how it settles "i", "v" and "x".
+ListMarkerKind ClassifyOrderedMarker(
+    const TextRunContext& run_context,
+    base::optional_ref<const OrderedMarker> list_marker) {
   const std::string text = GetTrimmedText(run_context.chars);
-  // TODO(crbug.com/525509231): Support uppercase and roman numeral markers
-  // (e.g. "B)", "iv.").
+  // TODO(crbug.com/525509231): Support uppercase markers (e.g. "B)").
   const bool is_parenthesized = text.starts_with('(');
   const size_t value_start = is_parenthesized ? 1 : 0;
   size_t i = value_start;
@@ -1816,20 +1927,25 @@ ListMarkerKind ClassifyOrderedMarker(const TextRunContext& run_context) {
   if (digit_count > kMaxOrderedMarkerDigits) {
     return {};
   }
-  OrderedMarkerType::CounterStyle counter_style;
-  int value;
+  OrderedMarker marker;
   if (digit_count > 0) {
-    if (!base::StringToInt(text.substr(value_start, digit_count), &value)) {
+    if (!base::StringToInt(text.substr(value_start, digit_count),
+                           &marker.value)) {
       return {};
     }
-    counter_style = OrderedMarkerType::CounterStyle::kDecimal;
+    marker.type.counter_style = OrderedMarkerType::CounterStyle::kDecimal;
   } else if (i < text.size() && base::IsAsciiLower(text[i])) {
-    counter_style = OrderedMarkerType::CounterStyle::kLowerAlpha;
-    value = text[i] - 'a' + 1;
-    ++i;
+    const std::string_view letters =
+        GetLeadingLowercaseLetters(std::string_view(text).substr(i));
+    marker = GetLetterMarker(letters, list_marker);
+    i += marker.type.counter_style ==
+                 OrderedMarkerType::CounterStyle::kLowerRoman
+             ? letters.size()
+             : 1;
   } else {
     return {};
   }
+  marker.type.parenthesized = is_parenthesized;
   // The marker ends at the first whitespace, or at the end of a standalone run.
   // This also rejects decimals such as "1.5".
   const size_t marker_size =
@@ -1840,23 +1956,19 @@ ListMarkerKind ClassifyOrderedMarker(const TextRunContext& run_context) {
           : !std::ranges::contains(kOrderedMarkerDelimiters, delimiter)) {
     return {};
   }
-  const OrderedMarkerType type = {.counter_style = counter_style,
-                                  .parenthesized = is_parenthesized};
   // A run containing only the marker is a standalone marker if the item text
   // follows in the next run on the same line.
   if (marker_size == text.size()) {
     if (!IsStandaloneMarkerFollowedByText(run_context)) {
       return {};
     }
-    return {.form = ListMarkerForm::kStandalone,
-            .ordered_marker = {{.value = value, .type = type}}};
+    return {.form = ListMarkerForm::kStandalone, .ordered_marker = marker};
   }
   // Otherwise, it is a combined run if item text follows the marker.
   if (!ContainsAlphanumeric(text.substr(marker_size))) {
     return {};
   }
-  return {.form = ListMarkerForm::kCombined,
-          .ordered_marker = {{.value = value, .type = type}}};
+  return {.form = ListMarkerForm::kCombined, .ordered_marker = marker};
 }
 
 // Returns whether `run_context` starts with an ordered marker of `level`'s
@@ -1864,7 +1976,8 @@ ListMarkerKind ClassifyOrderedMarker(const TextRunContext& run_context) {
 // such as "(2)" in a "1." item, may be wrapped item text.
 bool StartsWithOrderedMarkerOfLevelType(const TextRunContext& run_context,
                                         const ListLevel& level) {
-  const ListMarkerKind kind = ClassifyOrderedMarker(run_context);
+  const ListMarkerKind kind =
+      ClassifyOrderedMarker(run_context, level.last_ordered_marker);
   if (kind.form == ListMarkerForm::kNone) {
     return false;
   }
@@ -1912,23 +2025,21 @@ bool StartsIndentedSublist(const TextRunContext& run_context,
   if (form == ListMarkerForm::kNone) {
     return false;
   }
-  const float max_nest =
-      kMaxListNestingIndentEm * GetListItemFontSize(run_context, form);
+  const float max_nest = GetMaxListNestingIndent(run_context, form);
   return run_x <= marker_x + max_nest;
 }
 
-// Returns whether the first line after the marker run at `marker_run_index`
+// Checks whether the first line after the marker run at `marker_run_index`
 // that starts with an ordered marker of the same type continues
 // `marker_kind`'s numbering in the same column, within
-// `kMaxOrderedListLookaheadLines` lines. Records the lines scanned when
-// confirmed, or the overflow bucket when the limit is reached.
-bool IsOrderedListStartConfirmed(
-    const PageLayoutData& layout,
+// `kMaxOrderedListLookaheadLines` lines.
+OrderedListCheck IsOrderedListStartConfirmed(
+    const ListMarkerContext& context,
     size_t marker_run_index,
-    const ListMarkerKind& marker_kind,
-    const HeuristicPageProperties& page_properties,
-    std::optional<size_t>& last_recorded_lookahead_run_index) {
+    const ListMarkerKind& marker_kind) {
   CHECK(marker_kind.ordered_marker.has_value());
+  const PageLayoutData& layout = *context.layout;
+  const HeuristicPageProperties& page_properties = *context.page_properties;
   const float marker_x = layout.text_runs[marker_run_index].bounds.x();
 
   // Start after the item text run, which follows a standalone marker.
@@ -1939,7 +2050,7 @@ bool IsOrderedListStartConfirmed(
   for (size_t i = first_run_index; i < layout.text_runs.size(); ++i) {
     // A table ends the candidate list.
     if (layout.table_text_run_indices->contains(i)) {
-      return false;
+      return {};
     }
     const chrome_pdf::AccessibilityTextRunInfo& prev_run =
         layout.text_runs[i - 1];
@@ -1948,20 +2059,22 @@ bool IsOrderedListStartConfirmed(
       continue;
     }
     const TextRunContext run_context = GetTextRunContext(layout, i);
-    const ListMarkerKind next_marker_kind = ClassifyOrderedMarker(run_context);
+    // Only a line in the marker's column joins its list, so an indented "(i)"
+    // under "(a)" is read as a Roman numeral, not the letter "i".
+    const bool is_aligned =
+        std::abs(run.bounds.x() - marker_x) <= kListIndentThreshold;
+    const ListMarkerKind next_marker_kind = ClassifyOrderedMarker(
+        run_context, is_aligned ? marker_kind.ordered_marker : std::nullopt);
     // Markers of another type (e.g. "(1)" sub-items in a "1." list) are
     // scanned past like item text.
     if (next_marker_kind.form != ListMarkerForm::kNone &&
         next_marker_kind.ordered_marker->type ==
             marker_kind.ordered_marker->type) {
-      if (std::abs(run.bounds.x() - marker_x) > kListIndentThreshold ||
-          next_marker_kind.ordered_marker->value !=
-              marker_kind.ordered_marker->value + 1) {
-        return false;
+      if (!is_aligned || next_marker_kind.ordered_marker->value !=
+                             marker_kind.ordered_marker->value + 1) {
+        return {};
       }
-      RecordOrderedListLookaheadLines(marker_run_index, lines_count,
-                                      last_recorded_lookahead_run_index);
-      return true;
+      return {.kind = marker_kind, .lookahead_lines = lines_count};
     }
     // A paragraph gap right after the marker's line suggests a numbered
     // heading followed by body text (e.g. "1. Introduction").
@@ -1973,32 +2086,104 @@ bool IsOrderedListStartConfirmed(
             GetTextRunContext(layout, i - 1),
             page_properties.paragraph_spacing_threshold) &&
         !StartsIndentedSublist(run_context, next_marker_kind, marker_x)) {
-      return false;
+      return {};
     }
     // A heading-styled line ends the candidate list.
     if (ClassifyHeading(run_context, page_properties) !=
         HeadingClassifier::kNone) {
-      return false;
+      return {};
     }
     if (++lines_count > kMaxOrderedListLookaheadLines) {
-      RecordOrderedListLookaheadLines(marker_run_index,
-                                      kOrderedListLookaheadLinesHistogramMax,
-                                      last_recorded_lookahead_run_index);
-      return false;
+      return {.lookahead_lines = kOrderedListLookaheadLinesHistogramMax};
     }
   }
-  return false;
+  return {};
+}
+
+// Checks whether `ordered_kind`, the ordered marker of the run at `run_index`,
+// is next in sequence in the list it joins, or starts a new list that the next
+// marker confirms.
+OrderedListCheck ContinuesOrConfirmsOrderedList(
+    const ListMarkerContext& context,
+    size_t run_index,
+    const ListMarkerKind& ordered_kind) {
+  CHECK(ordered_kind.ordered_marker.has_value());
+  const PageLayoutData& layout = *context.layout;
+  const HeuristicPageProperties& page_properties = *context.page_properties;
+  const base::span<const ListLevel> list_levels = context.list_levels;
+  const TextRunContext run_context = GetTextRunContext(layout, run_index);
+  const float max_nest =
+      GetMaxListNestingIndent(run_context, ordered_kind.form);
+  const ListPlacement placement =
+      GetListPlacement(list_levels, run_context.run->bounds.x(), max_nest,
+                       ordered_kind.ordered_marker);
+
+  const int value = ordered_kind.ordered_marker->value;
+  if (placement.kind == ListPlacementKind::kExistingLevel) {
+    // Continuing a list requires the next number or letter in sequence.
+    if (list_levels[placement.level_index].last_ordered_marker->value !=
+        value - 1) {
+      return {};
+    }
+    return {.kind = ordered_kind};
+  }
+  // A new list may start at any positive number (e.g. when it resumes on a
+  // new page). "0." is excluded because table decimals such as "0.98" are
+  // often split into "0." and "98" runs. Heading-styled numbering (e.g. a
+  // bold "1. Introduction") cannot start a list, but may continue one, since
+  // a bold list's last item is heading-styled when body text follows.
+  if (value < 1 || ClassifyHeading(run_context, page_properties) !=
+                       HeadingClassifier::kNone) {
+    return {};
+  }
+  return IsOrderedListStartConfirmed(context, run_index, ordered_kind);
+}
+
+// Checks `ordered_kind` with `ContinuesOrConfirmsOrderedList()`, then tries the
+// other style if it doesn't match. A lone "i", "v" or "x" may be read in the
+// wrong style, e.g. letter "i" at the top of a page that continues an "h." list
+// from the previous page.
+//
+// Keeps the first check's lookahead if neither style matches.
+OrderedListCheck CheckOrderedMarkerInEitherStyle(
+    const ListMarkerContext& context,
+    size_t run_index,
+    const ListMarkerKind& ordered_kind) {
+  const PageLayoutData& layout = *context.layout;
+  const OrderedListCheck check =
+      ContinuesOrConfirmsOrderedList(context, run_index, ordered_kind);
+  const OrderedMarkerType::CounterStyle counter_style =
+      ordered_kind.ordered_marker->type.counter_style;
+  if (check.kind.form != ListMarkerForm::kNone ||
+      counter_style == OrderedMarkerType::CounterStyle::kDecimal) {
+    return check;
+  }
+  const OrderedMarker other_style_marker = {
+      .type = {.counter_style =
+                   counter_style == OrderedMarkerType::CounterStyle::kLowerRoman
+                       ? OrderedMarkerType::CounterStyle::kLowerAlpha
+                       : OrderedMarkerType::CounterStyle::kLowerRoman}};
+  const ListMarkerKind other_kind = ClassifyOrderedMarker(
+      GetTextRunContext(layout, run_index), other_style_marker);
+  // Changing the style keeps the same marker text, so it still matches.
+  CHECK(other_kind.ordered_marker.has_value());
+  if (other_kind.ordered_marker->type == ordered_kind.ordered_marker->type) {
+    return check;
+  }
+  const OrderedListCheck other_check =
+      ContinuesOrConfirmsOrderedList(context, run_index, other_kind);
+  return other_check.kind.form != ListMarkerForm::kNone ? other_check : check;
 }
 
 // Classifies whether the run at `run_index` is a standalone list marker run or
 // combines a list marker with item text.
 ListMarkerKind ClassifyListMarker(
-    const PageLayoutData& layout,
+    const ListMarkerContext& context,
     size_t run_index,
-    base::span<const ListLevel> list_levels,
-    const HeuristicPageProperties& page_properties,
     std::optional<size_t>& last_recorded_lookahead_run_index) {
   CHECK(features::IsPdfAccessibilityHeuristicEnhancementsEnabled());
+  const PageLayoutData& layout = *context.layout;
+  const base::span<const ListLevel> list_levels = context.list_levels;
   const TextRunContext run_context = GetTextRunContext(layout, run_index);
   if (!IsLeftToRightRun(*run_context.run)) {
     return {};
@@ -2035,47 +2220,26 @@ ListMarkerKind ClassifyListMarker(
     const ListMarkerForm nested_form =
         ClassifyNestedOnlyMarker(text, run_context);
     if (nested_form != ListMarkerForm::kNone) {
-      const float max_nest = kMaxListNestingIndentEm *
-                             GetListItemFontSize(run_context, nested_form);
+      const float max_nest = GetMaxListNestingIndent(run_context, nested_form);
       if (run_x <= parent->marker_x + max_nest) {
         return {.form = nested_form, .nested_only = true};
       }
     }
   }
 
-  const ListMarkerKind ordered_kind = ClassifyOrderedMarker(run_context);
+  const ListMarkerKind ordered_kind = ClassifyOrderedMarker(
+      run_context, GetAlignedListMarker(list_levels, run_x));
   if (ordered_kind.form == ListMarkerForm::kNone) {
     return {};
   }
 
-  const float item_font_size =
-      GetListItemFontSize(run_context, ordered_kind.form);
-  const float max_nest = kMaxListNestingIndentEm * item_font_size;
-  const ListPlacement placement = GetListPlacement(list_levels, run_x, max_nest,
-                                                   ordered_kind.ordered_marker);
-
-  const int value = ordered_kind.ordered_marker->value;
-  if (placement.kind == ListPlacementKind::kExistingLevel) {
-    // Continuing a list requires the next number or letter in sequence.
-    if (list_levels[placement.level_index].last_ordered_marker->value !=
-        value - 1) {
-      return {};
-    }
-  } else if (value < 1 ||
-             ClassifyHeading(run_context, page_properties) !=
-                 HeadingClassifier::kNone ||
-             !IsOrderedListStartConfirmed(layout, run_index, ordered_kind,
-                                          page_properties,
-                                          last_recorded_lookahead_run_index)) {
-    // A new list may start at any positive number (e.g. when it resumes on a
-    // new page). "0." is excluded because table decimals such as "0.98" are
-    // often split into "0." and "98" runs. Heading-styled numbering (e.g. a
-    // bold "1. Introduction") cannot start a list, but may continue one, since
-    // a bold list's last item is heading-styled when body text follows.
-    return {};
+  const OrderedListCheck check =
+      CheckOrderedMarkerInEitherStyle(context, run_index, ordered_kind);
+  if (check.lookahead_lines.has_value()) {
+    RecordOrderedListLookaheadLines(run_index, *check.lookahead_lines,
+                                    last_recorded_lookahead_run_index);
   }
-
-  return ordered_kind;
+  return check.kind;
 }
 
 struct ListMarkerPrefix {
@@ -2189,17 +2353,17 @@ void TrimTextRunPrefix(size_t prefix_char_count,
 // merges into the previous item's text or ends the list.
 // TODO(crbug.com/525509231): Investigate whether it's worth handling this.
 bool BreakAtListBoundary(
-    const PageLayoutData& layout,
+    const ListMarkerContext& context,
     size_t next_run_index,
     const ui::AXNodeData* block_node,
-    base::span<const ListLevel> list_levels,
-    const HeuristicPageProperties& page_properties,
     std::optional<size_t>& last_recorded_lookahead_run_index) {
   CHECK(features::IsPdfAccessibilityHeuristicEnhancementsEnabled());
   CHECK(block_node);
-  const ListMarkerKind kind =
-      ClassifyListMarker(layout, next_run_index, list_levels, page_properties,
-                         last_recorded_lookahead_run_index);
+  const PageLayoutData& layout = *context.layout;
+  const HeuristicPageProperties& page_properties = *context.page_properties;
+  const base::span<const ListLevel> list_levels = context.list_levels;
+  const ListMarkerKind kind = ClassifyListMarker(
+      context, next_run_index, last_recorded_lookahead_run_index);
   if (kind.form != ListMarkerForm::kNone) {
     return true;
   }
@@ -2278,8 +2442,11 @@ bool BreakParagraph(uint32_t text_run_index,
       return header_footer_break.value();
     }
 
-    if (BreakAtListBoundary(layout, text_run_index + 1, block_node, list_levels,
-                            page_properties,
+    const ListMarkerContext list_marker_context = {
+        .layout = raw_ref(layout),
+        .page_properties = raw_ref(page_properties),
+        .list_levels = list_levels};
+    if (BreakAtListBoundary(list_marker_context, text_run_index + 1, block_node,
                             last_recorded_lookahead_run_index)) {
       return true;
     }
@@ -2520,14 +2687,53 @@ base::flat_set<size_t> GetAnnotatedRunIndices(
   return base::flat_set<size_t>(std::move(indices));
 }
 
+// Records the size of `table` and how full its cells are.
+//
+// A very long cell suggests a paragraph next to the table was pulled into it.
+void RecordTableShapeMetrics(
+    const HeuristicTable& table,
+    base::span<const chrome_pdf::AccessibilityTextRunInfo> text_runs) {
+  base::UmaHistogramCounts100("Accessibility.PdfHeuristics.TableRowCount",
+                              table.rows.size());
+  base::UmaHistogramCounts100("Accessibility.PdfHeuristics.TableColumnCount",
+                              table.rows[0].cells.size());
+
+  size_t cell_count = 0;
+  size_t populated_cell_count = 0;
+  size_t max_cell_length = 0;
+  for (const HeuristicTableRow& row : table.rows) {
+    cell_count += row.cells.size();
+    for (const HeuristicTableCell& cell : row.cells) {
+      if (cell.text_run_indices.empty()) {
+        continue;
+      }
+      ++populated_cell_count;
+      size_t cell_length = 0;
+      for (size_t run_index : cell.text_run_indices) {
+        cell_length += text_runs[run_index].len;
+      }
+      max_cell_length = std::max(max_cell_length, cell_length);
+    }
+  }
+  base::UmaHistogramPercentage(
+      "Accessibility.PdfHeuristics.TablePopulatedCellPercentage",
+      base::ClampRound(100.0 * populated_cell_count / cell_count));
+  base::UmaHistogramCounts1000("Accessibility.PdfHeuristics.TableMaxCellLength",
+                               max_cell_length);
+}
+
 // Detects grid tables on the page and collects the text runs in them. Skips
 // tables with a run covered by a link, highlight, or graphic. Returns no
-// tables when heuristic enhancements are disabled.
+// tables when heuristic enhancements are disabled or the page has no text.
+// Records table metrics.
 PageTables ComputePageTables(
     const PdfAccessibilityTreeBuilder& builder,
     const std::vector<chrome_pdf::AccessibilityFormGraphicInfo>& graphics) {
   PageTables result;
-  if (!features::IsPdfAccessibilityHeuristicEnhancementsEnabled()) {
+  // Skip pages with no text, such as scanned pages without OCR, so they don't
+  // crowd the 0 bucket of Accessibility.PdfHeuristics.TableCountPerPage.
+  if (!features::IsPdfAccessibilityHeuristicEnhancementsEnabled() ||
+      builder.text_runs().empty()) {
     return result;
   }
   // Leave runs covered by annotations in normal flow so their nodes stay
@@ -2540,6 +2746,8 @@ PageTables ComputePageTables(
                              builder.highlights(), graphics);
   result.tables = DetectGridTables(builder.text_runs(), builder.ruling_lines(),
                                    annotated_run_indices);
+  base::UmaHistogramCounts100("Accessibility.PdfHeuristics.TableCountPerPage",
+                              result.tables.size());
   if (result.tables.empty()) {
     return result;
   }
@@ -2550,6 +2758,7 @@ PageTables ComputePageTables(
         result.tables.end());
   std::vector<size_t> table_text_run_indices;
   for (const HeuristicTable& table : result.tables) {
+    RecordTableShapeMetrics(table, builder.text_runs());
     base::Extend(table_text_run_indices, GetTableTextRunIndices(table));
   }
   result.table_text_run_indices =
@@ -2560,16 +2769,22 @@ PageTables ComputePageTables(
 void RecordListStartReason(const ListMarkerKind& kind) {
   ListStartReason reason;
   if (kind.ordered_marker.has_value()) {
-    // New ordered lists start at 1 or "a", or above that when resuming
+    // New ordered lists start at 1, "a" or "i", or above that when resuming
     // numbering (e.g. on a new page); see `ClassifyListMarker()`.
     const bool starts_at_one = kind.ordered_marker->value == 1;
-    if (kind.ordered_marker->type.counter_style ==
-        OrderedMarkerType::CounterStyle::kLowerAlpha) {
-      reason = starts_at_one ? ListStartReason::kLowerAlphaStartsAtA
-                             : ListStartReason::kLowerAlphaStartsAboveA;
-    } else {
-      reason = starts_at_one ? ListStartReason::kDecimalStartsAtOne
-                             : ListStartReason::kDecimalStartsAboveOne;
+    switch (kind.ordered_marker->type.counter_style) {
+      case OrderedMarkerType::CounterStyle::kDecimal:
+        reason = starts_at_one ? ListStartReason::kDecimalStartsAtOne
+                               : ListStartReason::kDecimalStartsAboveOne;
+        break;
+      case OrderedMarkerType::CounterStyle::kLowerAlpha:
+        reason = starts_at_one ? ListStartReason::kLowerAlphaStartsAtA
+                               : ListStartReason::kLowerAlphaStartsAboveA;
+        break;
+      case OrderedMarkerType::CounterStyle::kLowerRoman:
+        reason = starts_at_one ? ListStartReason::kLowerRomanStartsAtI
+                               : ListStartReason::kLowerRomanStartsAboveI;
+        break;
     }
   } else if (kind.nested_only) {
     reason = ListStartReason::kNestedOnlyMarker;
@@ -2628,6 +2843,13 @@ void RecordListEndMetrics(const ListLevel& level,
         "Accessibility.PdfHeuristics.ListMaxNestingDepth",
         level.max_nesting_depth, kListMaxNestingDepthHistogramMax);
   }
+}
+
+// Adds the character count of `level`'s last item, which ends at
+// `end_char_index`, to `level.item_char_counts`.
+void AddLastItemCharCount(ListLevel& level, size_t end_char_index) {
+  level.item_char_counts.push_back(end_char_index -
+                                   level.last_item_start_char_index);
 }
 
 // Ends all but the outermost `levels_to_keep` levels. All level removals must
@@ -2787,14 +3009,11 @@ PdfAccessibilityTreeBuilderHeuristic::~PdfAccessibilityTreeBuilderHeuristic() =
     default;
 
 void PdfAccessibilityTreeBuilderHeuristic::BuildPageTree() {
-  base::ElapsedTimer timer;
   std::optional<float> min_heading_ratio;
   std::optional<float> max_heading_ratio;
-  absl::Cleanup run_on_exit = [&timer, &min_heading_ratio, &max_heading_ratio] {
-    base::UmaHistogramTimes("Accessibility.PDF.Heuristic.BuildPageTreeTime",
-                            timer.Elapsed());
+  absl::Cleanup run_on_exit = [&min_heading_ratio, &max_heading_ratio] {
     if (features::IsPdfAccessibilityHeuristicEnhancementsEnabled() &&
-        min_heading_ratio && max_heading_ratio) {
+        min_heading_ratio.has_value() && max_heading_ratio.has_value()) {
       RecordHeadingToBodySizeRatioHistogram(
           "Accessibility.PdfHeuristics.HeadingToBodySizeRatioMax",
           static_cast<int>(std::round(*max_heading_ratio * 100.0f)));
@@ -2846,9 +3065,9 @@ void PdfAccessibilityTreeBuilderHeuristic::BuildPageTree() {
       previous_on_line_node = nullptr;
       current_heading_classifier = HeadingClassifier::kNone;
       if (!list_levels_.empty()) {
-        list_levels_.back().item_char_counts.push_back(
-            page_layout_.text_run_start_indices[text_run_index] -
-            list_levels_.back().last_item_start_char_index);
+        AddLastItemCharCount(
+            list_levels_.back(),
+            page_layout_.text_run_start_indices[text_run_index]);
         PopListLevels(list_levels_, /*levels_to_keep=*/0,
                       ListEndReason::kTable);
       }
@@ -2986,34 +3205,65 @@ void PdfAccessibilityTreeBuilderHeuristic::BuildPageTree() {
       }
     }
 
+    bool add_text_run = true;
+    if (features::IsPdfAccessibilityHeuristicEnhancementsEnabled()) {
+      // Add every link and image that starts at or before this run, without
+      // moving `text_run_index` backward.
+      size_t next_text_run_index = text_run_index;
+      while (true) {
+        if (IsObjectWithRangeInTextRun(builder_->links(), current_link_index_,
+                                       text_run_index)) {
+          BuildStaticNode(&static_text_state);
+          if (AddLinkToParaNode(builder_->links()[current_link_index_++],
+                                block_node, &previous_on_line_node,
+                                &line_helper, &next_text_run_index)) {
+            add_text_run = false;
+            text_run_index = next_text_run_index - 1;
+          }
+        } else if (IsObjectInTextRun(images, current_image_index_,
+                                     text_run_index)) {
+          BuildStaticNode(&static_text_state);
+          AddImageToParaNode(images[current_image_index_++], block_node,
+                             &text_run_index);
+        } else {
+          break;
+        }
+      }
+    }
+
+    // Handles one object per pass. For images and zero-length links, the
+    // helper steps `text_run_index` back, so `continue` revisits this run.
+    //
+    // When `kPdfAccessibilityHeuristicEnhancements` is enabled, the loop above
+    // already added every link and image at or before this run, so only the
+    // highlight or last branch can run. If a link already added this run, the
+    // highlight waits for the next run, since `AddHighlightToParaNode()` steps
+    // `text_run_index` back and would add this run again.
+    //
     // If the `text_run_index` is less than or equal to the link's
     // `text_run_index`, then push the link node in the block.
     if (IsObjectWithRangeInTextRun(builder_->links(), current_link_index_,
                                    text_run_index)) {
       BuildStaticNode(&static_text_state);
-      const chrome_pdf::AccessibilityLinkInfo& link =
-          (builder_->links())[current_link_index_++];
-      AddLinkToParaNode(link, block_node, &previous_on_line_node, &line_helper,
-                        &text_run_index);
-
-      if (link.text_range.count == 0) {
+      if (!AddLinkToParaNode((builder_->links())[current_link_index_++],
+                             block_node, &previous_on_line_node, &line_helper,
+                             &text_run_index)) {
         continue;
       }
-
     } else if (IsObjectInTextRun(images, current_image_index_,
                                  text_run_index)) {
       BuildStaticNode(&static_text_state);
       AddImageToParaNode(images[current_image_index_++], block_node,
                          &text_run_index);
       continue;
-    } else if (IsObjectWithRangeInTextRun(builder_->highlights(),
-                                          current_highlight_index_,
-                                          text_run_index)) {
+    } else if (add_text_run && IsObjectWithRangeInTextRun(
+                                   builder_->highlights(),
+                                   current_highlight_index_, text_run_index)) {
       BuildStaticNode(&static_text_state);
       AddHighlightToParaNode(
           (builder_->highlights())[current_highlight_index_++], block_node,
           &previous_on_line_node, &line_helper, &text_run_index);
-    } else {
+    } else if (add_text_run) {
       // A style, language, or text position change starts a new static text
       // node, which ends any heading the current block was classified as.
       if (BreaksStaticTextNode(
@@ -3103,9 +3353,7 @@ void PdfAccessibilityTreeBuilderHeuristic::BuildPageTree() {
   }
 
   if (!list_levels_.empty()) {
-    list_levels_.back().item_char_counts.push_back(
-        page_layout_.chars.size() -
-        list_levels_.back().last_item_start_char_index);
+    AddLastItemCharCount(list_levels_.back(), page_layout_.chars.size());
     PopListLevels(list_levels_, /*levels_to_keep=*/0, ListEndReason::kPageEnd);
   }
 
@@ -3175,9 +3423,8 @@ PdfAccessibilityTreeBuilderHeuristic::CreateBlockLevelNode(
   if (features::IsPdfAccessibilityHeuristicEnhancementsEnabled()) {
     std::swap(levels, list_levels_);
     if (!levels.empty()) {
-      levels.back().item_char_counts.push_back(
-          page_layout_.text_run_start_indices[text_run_index] -
-          levels.back().last_item_start_char_index);
+      AddLastItemCharCount(levels.back(),
+                           page_layout_.text_run_start_indices[text_run_index]);
     }
   }
   // Set on each path that returns with an open list.
@@ -3218,9 +3465,13 @@ PdfAccessibilityTreeBuilderHeuristic::CreateBlockLevelNode(
     // start a new list if there is none. The marker run itself becomes the
     // item's `kListMarker` in `BuildPageTree()`.
     if (!header_footer_ax_role.has_value()) {
-      result.list_marker_kind = ClassifyListMarker(
-          page_layout_, text_run_index, levels, page_properties,
-          last_recorded_lookahead_run_index_);
+      const ListMarkerContext list_marker_context = {
+          .layout = raw_ref(page_layout_),
+          .page_properties = raw_ref(page_properties),
+          .list_levels = levels};
+      result.list_marker_kind =
+          ClassifyListMarker(list_marker_context, text_run_index,
+                             last_recorded_lookahead_run_index_);
     }
     if (result.list_marker_kind.form != ListMarkerForm::kNone) {
       result.node = CreateListItemNode(run_context, result.list_marker_kind,
@@ -3297,8 +3548,7 @@ ui::AXNodeData* PdfAccessibilityTreeBuilderHeuristic::CreateListItemNode(
     const ListMarkerKind& marker_kind,
     std::vector<ListLevel> levels) {
   const float marker_x = run_context.run->bounds.x();
-  const float max_nest = kMaxListNestingIndentEm *
-                         GetListItemFontSize(run_context, marker_kind.form);
+  const float max_nest = GetMaxListNestingIndent(run_context, marker_kind.form);
   const std::optional<OrderedMarker>& ordered_marker =
       marker_kind.ordered_marker;
   const ListPlacement placement =
@@ -3564,7 +3814,49 @@ void PdfAccessibilityTreeBuilderHeuristic::AddTextToObjectNode(
       NormalizeTextRunIndex(object_end_text_run_index, *text_run_index);
 }
 
-void PdfAccessibilityTreeBuilderHeuristic::AddLinkToParaNode(
+bool PdfAccessibilityTreeBuilderHeuristic::AddTextToObjectNodeWithEnhancements(
+    size_t object_text_run_index,
+    uint32_t object_text_run_count,
+    ui::AXNodeData* object_node,
+    ui::AXNodeData* para_node,
+    ui::AXNodeData** previous_on_line_node,
+    LineHelper* line_helper,
+    size_t* text_run_index) {
+  CHECK_LE(object_text_run_index, *text_run_index);
+  if (object_text_run_count == 0) {
+    return false;
+  }
+
+  const size_t object_end_text_run_index =
+      std::min(object_text_run_index + object_text_run_count,
+               builder_->text_runs().size()) -
+      1;
+  if (object_end_text_run_index < *text_run_index) {
+    // The loop already passed this object's runs, so use a separate
+    // `LineHelper` to keep the outer block's line links unchanged.
+    ui::AXNodeData* inner_previous_on_line_node = nullptr;
+    LineHelper inner_line_helper(builder_->text_runs());
+    AddTextToAXNode(object_text_run_index, object_end_text_run_index,
+                    object_node, &inner_previous_on_line_node,
+                    &inner_line_helper);
+    para_node->relative_bounds.bounds.Union(
+        object_node->relative_bounds.bounds);
+    return false;
+  }
+
+  if (object_text_run_index < *text_run_index) {
+    // Partial overlap with runs already added: clear line state so the
+    // previous object does not link backward to `object_text_run_index`.
+    *previous_on_line_node = nullptr;
+  }
+  AddTextToAXNode(object_text_run_index, object_end_text_run_index, object_node,
+                  previous_on_line_node, line_helper);
+  para_node->relative_bounds.bounds.Union(object_node->relative_bounds.bounds);
+  *text_run_index = object_end_text_run_index + 1;
+  return true;
+}
+
+bool PdfAccessibilityTreeBuilderHeuristic::AddLinkToParaNode(
     const chrome_pdf::AccessibilityLinkInfo& link,
     ui::AXNodeData* para_node,
     ui::AXNodeData** previous_on_line_node,
@@ -3573,11 +3865,17 @@ void PdfAccessibilityTreeBuilderHeuristic::AddLinkToParaNode(
   ui::AXNodeData* link_node = builder_->CreateLinkNode(link);
   para_node->child_ids.push_back(link_node->id);
 
+  if (features::IsPdfAccessibilityHeuristicEnhancementsEnabled()) {
+    return AddTextToObjectNodeWithEnhancements(
+        link.text_range.index, link.text_range.count, link_node, para_node,
+        previous_on_line_node, line_helper, text_run_index);
+  }
+
   // If `link.text_range.count` == 0, then the link is not part of the page
   // text. Push it ahead of the current text run.
   if (link.text_range.count == 0) {
     --(*text_run_index);
-    return;
+    return false;
   }
 
   // Make the text runs contained by the link children of
@@ -3585,6 +3883,7 @@ void PdfAccessibilityTreeBuilderHeuristic::AddLinkToParaNode(
   AddTextToObjectNode(link.text_range.index, link.text_range.count, link_node,
                       para_node, previous_on_line_node, line_helper,
                       text_run_index);
+  return true;
 }
 
 void PdfAccessibilityTreeBuilderHeuristic::AddImageToParaNode(
@@ -3595,7 +3894,9 @@ void PdfAccessibilityTreeBuilderHeuristic::AddImageToParaNode(
   // index, then push the image ahead of the current text run.
   ui::AXNodeData* image_node = builder_->CreateImageNode(image);
   para_node->child_ids.push_back(image_node->id);
-  --(*text_run_index);
+  if (!features::IsPdfAccessibilityHeuristicEnhancementsEnabled()) {
+    --(*text_run_index);
+  }
 }
 
 void PdfAccessibilityTreeBuilderHeuristic::AddHighlightToParaNode(

@@ -16,7 +16,7 @@
 #include "partition_alloc/partition_alloc_config.h"
 #include "partition_alloc/partition_alloc_forward.h"
 #include "partition_alloc/pointers/instance_tracer.h"
-#include "partition_alloc/tagging.h"
+#include "partition_alloc/untagged_addr.h"
 
 #if !PA_BUILDFLAG(HAS_64_BIT_POINTERS)
 #include "partition_alloc/address_pool_manager_bitmap.h"
@@ -200,6 +200,21 @@ struct RawPtrBackupRefImpl {
     // resist the perf gain of a single relaxed store (in the above mentioned
     // function) over much more expensive two CAS operations, which we'd have to
     // use if we were to un-ban a super-page.
+  }
+
+  // Returns false only when `wrapped_ptr` is null or resides in the
+  // BackupRefPtr pool with its allocator-held bit cleared. Caller must hold a
+  // live BackupRefPtr reference if `wrapped_ptr` may be concurrently freed.
+  template <typename T>
+  PA_ALWAYS_INLINE static bool IsWrappedPtrAliveForTesting(T* wrapped_ptr) {
+    if (!wrapped_ptr) {
+      return false;
+    }
+    uintptr_t address = partition_alloc::UntagPtr(UnpoisonPtr(wrapped_ptr));
+    if (IsSupportedAndNotNull(address)) {
+      return IsPointeeAlive(address);
+    }
+    return true;
   }
 
   // Unwraps the pointer, while asserting that memory hasn't been freed. The

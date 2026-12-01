@@ -100,8 +100,8 @@ binary payloads.
   sequence number cannot stall teardown.
 - **Reply Correlation (`dispatching_sequence_number_`)**:
   While `TransportSessionImpl` is dispatching a downstream message with sequence
-  number $N$ (`0` on the out-of-band `OnMessage()` path, or `sequence_number` in
-  `ProcessDownstreamMessage()`), `dispatching_sequence_number_` is set to $N$ so
+  number $N$ (`0` on the out-of-band `OnWakeMessage()` path, or
+  `sequence_number` in `ProcessDownstreamMessage()`), `dispatching_sequence_number_` is set to $N$ so
   control and probe replies (`PayloadType::kControl`, `PayloadType::kProbe`)
   populate `responding_to_sequence_number = N` on the outgoing
   `ActuatorUpstreamMessage`.
@@ -185,7 +185,7 @@ it purely through `//components/stream_transport/public/proto_stream`
 - **`UpstreamMessageClient`** (`upstream_message_client/`):
   Assembles `ActuatorUpstreamMessage` envelopes and sends
   `SendSessionMessageRequest` protos over authenticated unary HTTPS `POST`
-  requests via `endpoint_fetcher::EndpointFetcher`, enforcing a bounded
+  requests via `network::SimpleURLLoader`, enforcing a bounded
   in-flight request cap and supporting `CancelPendingRequests()` on sign-out or
   primary-account change.
 

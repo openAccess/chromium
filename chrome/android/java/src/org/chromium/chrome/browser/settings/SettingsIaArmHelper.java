@@ -75,6 +75,18 @@ public final class SettingsIaArmHelper {
             createGroups(NESTED_IN_PRIVACY_DIRECTION_2);
     private static final List<Group> GROUPS_DIRECTION_3 = createGroups(Set.of());
 
+    /**
+     * Top-level rows with a one line summary of what they contain in main_preferences.xml, per UX
+     * spec. The summaries are only shown, and indexed for search, under SettingsIaReorganization.
+     */
+    static final Set<String> ROWS_WITH_SUMMARY =
+            Set.of(
+                    MainSettings.PREF_PRIVACY,
+                    MainSettings.PREF_APPEARANCE,
+                    MainSettings.PREF_TABS,
+                    MainSettings.PREF_LANGUAGES,
+                    MainSettings.PREF_ACCESSIBILITY);
+
     private SettingsIaArmHelper() {}
 
     /**
@@ -101,6 +113,7 @@ public final class SettingsIaArmHelper {
                         R.string.prefs_group_personalization,
                         List.of(
                                 MainSettings.PREF_GLIC,
+                                MainSettings.PREF_TTC,
                                 MainSettings.PREF_APPEARANCE,
                                 // Shown only until they move into appearance.
                                 MainSettings.PREF_ADDRESS_BAR,
@@ -176,6 +189,15 @@ public final class SettingsIaArmHelper {
     }
 
     /**
+     * Returns whether privacy and security shows the row of {@code mainSettingsKey}, a key of
+     * {@link MainSettings}, instead of the top level.
+     */
+    public static boolean isNestedInPrivacy(String mainSettingsKey) {
+        return ChromeFeatureList.isEnabled(ChromeFeatureList.SETTINGS_IA_REORGANIZATION)
+                && getRowsNestedInPrivacy().contains(mainSettingsKey);
+    }
+
+    /**
      * Updates the top-level settings search entries for the current arm: each row is shown under
      * its group's name, since the old category headers are no longer on the page, and rows nested
      * in privacy and security are removed from the top level.
@@ -195,6 +217,21 @@ public final class SettingsIaArmHelper {
                 indexData.updateEntry(
                         id, new SettingsIndexData.Entry.Builder(entry).setHeader(name).build());
             }
+        }
+    }
+
+    /**
+     * Removes the summaries of {@link #ROWS_WITH_SUMMARY} from the top-level settings search
+     * entries, for when SettingsIaReorganization is disabled and the summaries are not shown.
+     */
+    static void removeSummariesFromSearchIndex(
+            SettingsIndexData indexData, BaseSearchIndexProvider provider) {
+        for (String key : ROWS_WITH_SUMMARY) {
+            String id = provider.getUniqueId(key);
+            SettingsIndexData.Entry entry = indexData.getEntry(id);
+            if (entry == null) continue;
+            indexData.updateEntry(
+                    id, new SettingsIndexData.Entry.Builder(entry).setSummary(null).build());
         }
     }
 }

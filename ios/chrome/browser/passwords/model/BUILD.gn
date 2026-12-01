@@ -83,8 +83,6 @@ source_set("model") {
     "//components/browser_sync",
     "//components/device_reauth",
     "//components/enterprise/connectors/core",
-    "//components/image_fetcher/core",
-    "//components/image_fetcher/ios",
     "//components/password_manager/core/browser",
     "//components/password_manager/core/browser/affiliation:affiliation_fetching",
     "//components/password_manager/core/browser/features:password_features",
@@ -326,6 +324,7 @@ source_set("unit_tests") {
     "//components/strings",
     "//components/sync_preferences:test_support",
     "//components/test/ios",
+    "//components/translate/core/browser",
     "//components/trusted_vault",
     "//components/ukm:test_support",
     "//components/webauthn/ios:features",
@@ -333,7 +332,6 @@ source_set("unit_tests") {
     "//ios/chrome/browser/affiliations/model",
     "//ios/chrome/browser/autofill/form_input_accessory/coordinator",
     "//ios/chrome/browser/autofill/model",
-    "//ios/chrome/browser/autofill/model:features",
     "//ios/chrome/browser/autofill/model/bottom_sheet",
     "//ios/chrome/browser/autofill/ui_bundled:coordinator",
     "//ios/chrome/browser/enterprise/common/test",
@@ -351,6 +349,7 @@ source_set("unit_tests") {
     "//ios/chrome/browser/shared/ui/util",
     "//ios/chrome/browser/sync/model",
     "//ios/chrome/browser/sync/model:test_support",
+    "//ios/chrome/browser/translate/model",
     "//ios/chrome/browser/web/model:web_internal",
     "//ios/chrome/test:test_support",
     "//ios/testing:ocmock_support",
@@ -390,7 +389,7 @@ source_set("eg2_tests") {
     "//components/sync/service",
     "//ios/chrome/app/strings",
     "//ios/chrome/browser/authentication/test:eg_test_support+eg2",
-    "//ios/chrome/browser/autofill/ui_bundled:eg_test_support+eg2",
+    "//ios/chrome/browser/autofill/test:eg_test_support+eg2",
     "//ios/chrome/browser/badges/ui_bundled:public",
     "//ios/chrome/browser/infobars/ui_bundled/banners:public",
     "//ios/chrome/browser/metrics/model:eg_test_support+eg2",
@@ -424,6 +423,8 @@ source_set("eg_app_support+eg2") {
     "//components/password_manager/core/browser",
     "//components/password_manager/core/common",
     "//components/prefs",
+    "//ios/chrome/browser/autofill/model/bottom_sheet",
+    "//ios/chrome/browser/shared/model/prefs:pref_names",
     "//ios/chrome/browser/shared/model/profile",
     "//ios/chrome/browser/shared/public/features",
     "//ios/chrome/test/app:test_support",
@@ -441,4 +442,15 @@ source_set("eg_test_support+eg2") {
     "password_manager_app_interface_stub.mm",
   ]
   deps = [ "//ios/testing/earl_grey:eg_test_support+eg2" ]
+}
+
+source_set("saved_passwords_presenter_observer") {
+  sources = [
+    "saved_passwords_presenter_observer.h",
+    "saved_passwords_presenter_observer.mm",
+  ]
+  public_deps = [
+    "//base",
+    "//components/password_manager/core/browser/ui",
+  ]
 }

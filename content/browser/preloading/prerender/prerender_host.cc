@@ -278,10 +278,11 @@ PrerenderHost::PrerenderFrameTreeDelegate::GetPrerenderHostId() {
   return prerender_host_->prerender_host_id();
 }
 
-void PrerenderHost::PrerenderFrameTreeDelegate::
+bool PrerenderHost::PrerenderFrameTreeDelegate::
     ActivateAndShowRepostFormWarningDialog() {
   // Not supported, cancel pending reload.
   frame_tree_->controller().CancelPendingReload();
+  return false;
 }
 
 bool PrerenderHost::PrerenderFrameTreeDelegate::ShouldPreserveAbortedURLs() {
@@ -1721,6 +1722,7 @@ void PrerenderHost::SetFailureReason(const PrerenderCancellationReason& reason,
     case PrerenderFinalStatus::kFormSubmitWhenPrerendering:
     case PrerenderFinalStatus::kCrossDocumentRestart:
     case PrerenderFinalStatus::kUnexpectedMainFrameNavigation:
+    case PrerenderFinalStatus::kAudioOutput:
       if (attempt_) {
         attempt_->SetFailureReason(
             ToPreloadingFailureReason(reason.final_status()));

@@ -110,6 +110,7 @@
 #import "ios/chrome/browser/download/ui/features.h"
 #import "ios/chrome/browser/enterprise/connectors/device_trust/features.h"
 #import "ios/chrome/browser/enterprise/data_protection/public/features.h"
+#import "ios/chrome/browser/first_run/live_activity/public/features.h"
 #import "ios/chrome/browser/first_run/public/features.h"
 #import "ios/chrome/browser/flags/chrome_switches.h"
 #import "ios/chrome/browser/flags/ios_chrome_flag_descriptions.h"
@@ -117,12 +118,13 @@
 #import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/intelligence/page_classification/features.h"
 #import "ios/chrome/browser/lens/ui_bundled/features.h"
+#import "ios/chrome/browser/live_activity/public/features.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_feature.h"
 #import "ios/chrome/browser/omnibox/public/omnibox_ui_features.h"
 #import "ios/chrome/browser/policy/model/policy_util.h"
 #import "ios/chrome/browser/policy/model/reporting/features.h"
 #import "ios/chrome/browser/popup_menu/overflow_menu/public/features.h"
-#import "ios/chrome/browser/settings/ui_bundled/password/password_manager_ui_features.h"
+#import "ios/chrome/browser/settings/password/public/password_manager_ui_features.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/public/features/system_flags.h"
 #import "ios/chrome/browser/snapshots/model/features.h"
@@ -172,6 +174,52 @@ constexpr FeatureEntry::FeatureParam kActorToolsPageStabilityEnabled[] = {
 constexpr FeatureEntry::FeatureVariation kActorToolsPageStabilityVariations[] =
     {
         {"PageStabilityEnabled", kActorToolsPageStabilityEnabled, nullptr},
+};
+
+constexpr FeatureEntry::FeatureParam kFreLiveActivityNoDynamicIslandParams[] = {
+    {kFreLiveActivityDynamicIslandModeParam, kFreLiveActivityNoDynamicIsland},
+};
+constexpr FeatureEntry::FeatureParam
+    kFreLiveActivityShortDynamicIslandParams[] = {
+        {kFreLiveActivityDynamicIslandModeParam,
+         kFreLiveActivityShortDynamicIsland},
+        {kFreLiveActivityShortDynamicIslandGraceSecondsParam, "20"},
+};
+constexpr FeatureEntry::FeatureParam kFreLiveActivityLongDynamicIslandParams[] =
+    {
+        {kFreLiveActivityDynamicIslandModeParam,
+         kFreLiveActivityLongDynamicIsland},
+};
+constexpr FeatureEntry::FeatureParam
+    kFreLiveActivityNoDynamicIslandShortStaleParams[] = {
+        {kFreLiveActivityDynamicIslandModeParam,
+         kFreLiveActivityNoDynamicIsland},
+        {kFreLiveActivityStaleDurationSecondsParam, "60"},
+};
+constexpr FeatureEntry::FeatureParam
+    kFreLiveActivityShortDynamicIslandShortStaleParams[] = {
+        {kFreLiveActivityDynamicIslandModeParam,
+         kFreLiveActivityShortDynamicIsland},
+        {kFreLiveActivityStaleDurationSecondsParam, "60"},
+        {kFreLiveActivityShortDynamicIslandGraceSecondsParam, "20"},
+};
+constexpr FeatureEntry::FeatureParam
+    kFreLiveActivityLongDynamicIslandShortStaleParams[] = {
+        {kFreLiveActivityDynamicIslandModeParam,
+         kFreLiveActivityLongDynamicIsland},
+        {kFreLiveActivityStaleDurationSecondsParam, "60"},
+};
+
+constexpr FeatureEntry::FeatureVariation kFreLiveActivityVariations[] = {
+    {"No Dynamic Island", kFreLiveActivityNoDynamicIslandParams, nullptr},
+    {"Short Dynamic Island", kFreLiveActivityShortDynamicIslandParams, nullptr},
+    {"Long Dynamic Island", kFreLiveActivityLongDynamicIslandParams, nullptr},
+    {"No Dynamic Island - 1m Stale",
+     kFreLiveActivityNoDynamicIslandShortStaleParams, nullptr},
+    {"Short Dynamic Island - 1m Stale",
+     kFreLiveActivityShortDynamicIslandShortStaleParams, nullptr},
+    {"Long Dynamic Island - 1m Stale",
+     kFreLiveActivityLongDynamicIslandShortStaleParams, nullptr},
 };
 
 constexpr FeatureEntry::FeatureParam
@@ -248,6 +296,9 @@ constexpr FeatureEntry::Choice kOmniboxTruncateSearchUrlChoices[] = {
      "TruncateSearchUrlOq:truncate_search_url_oq_length/1024"},
     {"Enabled Oq2kQNoTruncation (2k oq, q disabled)", switches::kEnableFeatures,
      "TruncateSearchUrlOq:truncate_search_url_oq_length/2048"},
+    {"Enabled Oq1kQ9k (1k oq, 9k q)", switches::kEnableFeatures,
+     "TruncateSearchUrlOq:truncate_search_url_oq_length/1024,"
+     "TruncateSearchUrlQ:truncate_search_url_q_length/9216"},
     {flags_ui::kGenericExperimentChoiceDisabled, switches::kDisableFeatures,
      "TruncateSearchUrlOq,TruncateSearchUrlQ"},
 };
@@ -378,26 +429,6 @@ constexpr FeatureEntry::FeatureParam kDownloadListCustomUIParam[] = {
 constexpr FeatureEntry::FeatureVariation kDownloadListVariations[] = {
     {"Default UI", kDownloadListDefaultUIParam, nullptr},
     {"Custom UI", kDownloadListCustomUIParam, nullptr},
-};
-
-// Default browser promo refresh feature flag parameters.
-constexpr FeatureEntry::FeatureParam kDefaultBrowserPictureInPictureArm1[] = {
-    {kDefaultBrowserPictureInPictureParam,
-     kDefaultBrowserPictureInPictureParamEnabled}};
-constexpr FeatureEntry::FeatureParam kDefaultBrowserPictureInPictureArm2[] = {
-    {kDefaultBrowserPictureInPictureParam,
-     kDefaultBrowserPictureInPictureParamDisabledDefaultApps}};
-constexpr FeatureEntry::FeatureParam kDefaultBrowserPictureInPictureArm3[] = {
-    {kDefaultBrowserPictureInPictureParam,
-     kDefaultBrowserPictureInPictureParamEnabledDefaultApps}};
-constexpr FeatureEntry::FeatureVariation
-    kDefaultBrowserPictureInPictureVariations[] = {
-        {"Picture-in-picture instructions.",
-         kDefaultBrowserPictureInPictureArm1, nullptr},
-        {"No picture in picture, default apps destination.",
-         kDefaultBrowserPictureInPictureArm2, nullptr},
-        {"Picture-in-picture instructions, default apps destination.",
-         kDefaultBrowserPictureInPictureArm3, nullptr},
 };
 
 constexpr FeatureEntry::FeatureParam
@@ -648,20 +679,6 @@ constexpr flags_ui::FeatureEntry::FeatureVariation
         {"Long period", kAutofillThrottleFilteredDocFormScanLongPeriodParam,
          nullptr}};
 
-constexpr FeatureEntry::FeatureParam kUpdatedFirstRunSequenceArm1[] = {
-    {first_run::kUpdatedFirstRunSequenceParam, "1"}};
-constexpr FeatureEntry::FeatureParam kUpdatedFirstRunSequenceArm2[] = {
-    {first_run::kUpdatedFirstRunSequenceParam, "2"}};
-constexpr FeatureEntry::FeatureParam kUpdatedFirstRunSequenceArm3[] = {
-    {first_run::kUpdatedFirstRunSequenceParam, "3"}};
-
-constexpr FeatureEntry::FeatureVariation kUpdatedFirstRunSequenceVariations[] =
-    {{" - Default browser promo first", kUpdatedFirstRunSequenceArm1, nullptr},
-     {" - Remove sign in & sync conditionally", kUpdatedFirstRunSequenceArm2,
-      nullptr},
-     {" - DB promo first and remove sign in & sync",
-      kUpdatedFirstRunSequenceArm3, nullptr}};
-
 constexpr FeatureEntry::FeatureParam kSlowFullscreenTransitionSpeed[] = {
     {kFullscreenTransitionSpeedParam, "0"}};
 constexpr FeatureEntry::FeatureParam kDefaultFullscreenTransitionSpeed[] = {
@@ -757,12 +774,12 @@ constexpr FeatureEntry::FeatureVariation kFREAblationVariations[] = {
     {" - Skip All Except Sign-in and Choice",
      kFREAblationSkipAllExceptSignInAndChoice, nullptr}};
 
+constexpr FeatureEntry::FeatureParam kBestFeaturesScreenInFirstRunArm1[] = {
+    {first_run::kBestFeaturesScreenInFirstRunParam, "1"}};
 constexpr FeatureEntry::FeatureParam kBestFeaturesScreenInFirstRunArm2[] = {
     {first_run::kBestFeaturesScreenInFirstRunParam, "2"}};
 constexpr FeatureEntry::FeatureParam kBestFeaturesScreenInFirstRunArm3[] = {
     {first_run::kBestFeaturesScreenInFirstRunParam, "3"}};
-constexpr FeatureEntry::FeatureParam kBestFeaturesScreenInFirstRunArm4[] = {
-    {first_run::kBestFeaturesScreenInFirstRunParam, "4"}};
 constexpr FeatureEntry::FeatureParam kBestFeaturesScreenInFirstRunArm5[] = {
     {first_run::kBestFeaturesScreenInFirstRunParam, "5"}};
 constexpr FeatureEntry::FeatureParam kBestFeaturesScreenInFirstRunArm6[] = {
@@ -771,13 +788,11 @@ constexpr FeatureEntry::FeatureParam kBestFeaturesScreenInFirstRunArm6[] = {
 constexpr FeatureEntry::FeatureVariation
     kBestFeaturesScreenInFirstRunVariations[] = {
         {" - Variant A: General screen, after DB promo",
-         kUpdatedFirstRunSequenceArm1, nullptr},
+         kBestFeaturesScreenInFirstRunArm1, nullptr},
         {" - Variant B: General screen, before DB promo",
          kBestFeaturesScreenInFirstRunArm2, nullptr},
         {" - Variant C: General screen with passwords item",
          kBestFeaturesScreenInFirstRunArm3, nullptr},
-        {" - Variant D: Shopping users screen, variant C as fallback",
-         kBestFeaturesScreenInFirstRunArm4, nullptr},
         {" - Variant E: Show screen to signed-in users only",
          kBestFeaturesScreenInFirstRunArm5, nullptr},
         {" - Variant F: Show address bar promo",
@@ -829,31 +844,6 @@ constexpr FeatureEntry::FeatureVariation kFeedSwipeInProductHelpVariations[] = {
     {"- Static IPH after the second run",
      kFeedSwipeInProductHelpStaticInSecondRun, nullptr},
     {"- Animated IPH", kFeedSwipeInProductHelpAnimated, nullptr}};
-
-constexpr FeatureEntry::FeatureParam kBackgroundRefreshRegressionTestControl[] =
-    {{"regression_test_arm", "control"}};
-constexpr FeatureEntry::FeatureParam
-    kBackgroundRefreshRegressionTestBaseline[] = {
-        {"regression_test_arm", "baseline"}};
-constexpr FeatureEntry::FeatureParam
-    kBackgroundRefreshRegressionTestShortPersistenceDelay[] = {
-        {"regression_test_arm", "short-persistence-delay"}};
-constexpr FeatureEntry::FeatureParam
-    kBackgroundRefreshRegressionTestLongRefreshInterval[] = {
-        {"regression_test_arm", "long-refresh-interval"}};
-constexpr FeatureEntry::FeatureParam
-    kBackgroundRefreshRegressionTestNoBeacon[] = {
-        {"regression_test_arm", "no-beacon"}};
-
-constexpr FeatureEntry::FeatureVariation
-    kBackgroundRefreshRegressionTestVariations[] = {
-        {"Control", kBackgroundRefreshRegressionTestControl, nullptr},
-        {"Baseline", kBackgroundRefreshRegressionTestBaseline, nullptr},
-        {"Short Persistence Delay",
-         kBackgroundRefreshRegressionTestShortPersistenceDelay, nullptr},
-        {"Long Refresh Interval",
-         kBackgroundRefreshRegressionTestLongRefreshInterval, nullptr},
-        {"No Beacon", kBackgroundRefreshRegressionTestNoBeacon, nullptr}};
 
 constexpr FeatureEntry::FeatureParam kBestOfAppFREArm1[] = {{"variant", "1"}};
 constexpr FeatureEntry::FeatureParam kBestOfAppFREArm2[] = {{"variant", "2"}};
@@ -930,20 +920,10 @@ constexpr FeatureEntry::FeatureParam
     kGeminiFREExperimentLightweightConvenience[] = {
         {kGeminiFREExperimentParam,
          kGeminiFREExperimentParamLightweightConvenience}};
-constexpr FeatureEntry::FeatureParam
-    kGeminiFREExperimentLightweightPageSharing[] = {
-        {kGeminiFREExperimentParam,
-         kGeminiFREExperimentParamLightweightPageSharing}};
-constexpr FeatureEntry::FeatureParam kGeminiFREExperimentLightweightDiverse[] =
-    {{kGeminiFREExperimentParam, kGeminiFREExperimentParamLightweightDiverse}};
 
 constexpr FeatureEntry::FeatureVariation kGeminiFREExperimentVariations[] = {
     {"Visual Rich", kGeminiFREExperimentVisualRich, nullptr},
-    {"Lightweight (Convenience)", kGeminiFREExperimentLightweightConvenience,
-     nullptr},
-    {"Lightweight (Page Sharing)", kGeminiFREExperimentLightweightPageSharing,
-     nullptr},
-    {"Lightweight (Diverse)", kGeminiFREExperimentLightweightDiverse, nullptr},
+    {"Lightweight", kGeminiFREExperimentLightweightConvenience, nullptr},
 };
 
 constexpr FeatureEntry::FeatureParam
@@ -961,14 +941,6 @@ constexpr FeatureEntry::FeatureParam kPageActionMenuDirectEntryPoint[] = {
 constexpr FeatureEntry::FeatureVariation kPageActionMenuVariations[] = {
     {"Direct Entry Point", kPageActionMenuDirectEntryPoint, nullptr},
 };
-
-constexpr FeatureEntry::FeatureParam
-    kProactiveSuggestionsFrameworkPopupBlockerParam[] = {
-        {kProactiveSuggestionsFrameworkPopupBlocker, "true"}};
-constexpr FeatureEntry::FeatureVariation
-    kProactiveSuggestionsFrameworkVariations[] = {
-        {"Popup Blocker", kProactiveSuggestionsFrameworkPopupBlockerParam,
-         nullptr}};
 
 // LINT.IfChange(DataSharingVersioningChoices)
 constexpr FeatureEntry::Choice kDataSharingVersioningStateChoices[] = {
@@ -1004,6 +976,43 @@ constexpr FeatureEntry::FeatureVariation
         {"(Hide Plus button in pre-edit)",
          kComposeboxConditionalPlusButtonHidePreEdit, nullptr}};
 
+// Lets testers pick which attachments go to the Search results page.
+constexpr FeatureEntry::FeatureParam kDynamicAimFulfillmentSrpInputNone[] = {
+    {"srp_input_mode", "none"}};
+constexpr FeatureEntry::FeatureParam
+    kDynamicAimFulfillmentSrpInputSingleImage[] = {
+        {"srp_input_mode", "single_image"}};
+constexpr FeatureEntry::FeatureParam
+    kDynamicAimFulfillmentSrpInputMultiImage[] = {
+        {"srp_input_mode", "multi_image"}};
+constexpr FeatureEntry::FeatureParam
+    kDynamicAimFulfillmentSrpInputAnyCombinationImagesFiles[] = {
+        {"srp_input_mode", "any_combination_images_files"}};
+constexpr FeatureEntry::FeatureParam
+    kDynamicAimFulfillmentSrpInputAnyCombinationImagesFilesTabs[] = {
+        {"srp_input_mode", "any_combination_images_files_tabs"}};
+constexpr FeatureEntry::FeatureParam
+    kDynamicAimFulfillmentSrpInputAnyCombinationImagesFilesDrive[] = {
+        {"srp_input_mode", "any_combination_images_files_drive"}};
+constexpr FeatureEntry::FeatureParam
+    kDynamicAimFulfillmentSrpInputAnyCombinationAllTypes[] = {
+        {"srp_input_mode", "any_combination_all_types"}};
+
+constexpr FeatureEntry::FeatureVariation kDynamicAimFulfillmentVariations[] = {
+    {"- SRP inputs: none", kDynamicAimFulfillmentSrpInputNone, nullptr},
+    {"- SRP inputs: single image", kDynamicAimFulfillmentSrpInputSingleImage,
+     nullptr},
+    {"- SRP inputs: multi image", kDynamicAimFulfillmentSrpInputMultiImage,
+     nullptr},
+    {"- SRP inputs: images and files",
+     kDynamicAimFulfillmentSrpInputAnyCombinationImagesFiles, nullptr},
+    {"- SRP inputs: images, files, and tabs",
+     kDynamicAimFulfillmentSrpInputAnyCombinationImagesFilesTabs, nullptr},
+    {"- SRP inputs: images, files, and Drive files",
+     kDynamicAimFulfillmentSrpInputAnyCombinationImagesFilesDrive, nullptr},
+    {"- SRP inputs: all types",
+     kDynamicAimFulfillmentSrpInputAnyCombinationAllTypes, nullptr}};
+
 constexpr FeatureEntry::FeatureParam kMobilePromoOnDesktopLens[] = {
     {kMobilePromoOnDesktopPromoTypeParam, "1"},
     {kMobilePromoOnDesktopNotificationParam, "false"}};
@@ -1037,6 +1046,12 @@ constexpr FeatureEntry::FeatureParam
     kMobilePromoOnDesktopPriceTrackingNotification[] = {
         {kMobilePromoOnDesktopPromoTypeParam, "5"},
         {kMobilePromoOnDesktopNotificationParam, "true"}};
+constexpr FeatureEntry::FeatureParam kMobilePromoOnDesktopSafety[] = {
+    {kMobilePromoOnDesktopPromoTypeParam, "6"},
+    {kMobilePromoOnDesktopNotificationParam, "false"}};
+constexpr FeatureEntry::FeatureParam kMobilePromoOnDesktopSafetyNotification[] =
+    {{kMobilePromoOnDesktopPromoTypeParam, "6"},
+     {kMobilePromoOnDesktopNotificationParam, "true"}};
 
 constexpr FeatureEntry::FeatureVariation kMobilePromoOnDesktopVariations[] = {
     {" - ESB", kMobilePromoOnDesktopESB, nullptr},
@@ -1058,6 +1073,13 @@ constexpr FeatureEntry::FeatureVariation
         {" - Price Tracking", kMobilePromoOnDesktopPriceTracking, nullptr},
         {" - Price Tracking with push notification",
          kMobilePromoOnDesktopPriceTrackingNotification, nullptr},
+};
+
+constexpr FeatureEntry::FeatureVariation
+    kMobilePromoOnDesktopWave2Variations[] = {
+        {" - Safety", kMobilePromoOnDesktopSafety, nullptr},
+        {" - Safety with push notification",
+         kMobilePromoOnDesktopSafetyNotification, nullptr},
 };
 
 constexpr FeatureEntry::FeatureParam kWalletApiPrivatePassesUrl[] = {
@@ -1283,6 +1305,9 @@ constexpr FeatureEntry::FeatureParam kAimButtonRefactorAimAsMvt[] = {
     {kAimButtonRefactorArmParam, "5"}};
 constexpr FeatureEntry::FeatureParam kAimButtonRefactorNoChips[] = {
     {kAimButtonRefactorArmParam, "6"}};
+constexpr FeatureEntry::FeatureParam
+    kAimButtonRefactorGenerateAndAttachQuickActions[] = {
+        {kAimButtonRefactorArmParam, "7"}};
 
 constexpr FeatureEntry::FeatureVariation kAimButtonRefactorVariations[] = {
     {" - Focus Composebox AIM Quick Action",
@@ -1294,6 +1319,8 @@ constexpr FeatureEntry::FeatureVariation kAimButtonRefactorVariations[] = {
     {" - AIM as Module", kAimButtonRefactorAimAsModule, nullptr},
     {" - AIM as MVT", kAimButtonRefactorAimAsMvt, nullptr},
     {" - No Chips", kAimButtonRefactorNoChips, nullptr},
+    {" - Generate and Attach Quick Actions",
+     kAimButtonRefactorGenerateAndAttachQuickActions, nullptr},
 };
 
 constexpr FeatureEntry::FeatureParam
@@ -1760,11 +1787,6 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
     {"ios-expanded-tips", flag_descriptions::kIOSExpandedTipsName,
      flag_descriptions::kIOSExpandedTipsDescription, flags_ui::kOsIos,
      FEATURE_VALUE_TYPE(kIOSExpandedTips)},
-    {"one-time-default-browser-notification",
-     flag_descriptions::kIOSOneTimeDefaultBrowserNotificationName,
-     flag_descriptions::kIOSOneTimeDefaultBrowserNotificationDescription,
-     flags_ui::kOsIos,
-     FEATURE_VALUE_TYPE(kIOSOneTimeDefaultBrowserNotification)},
     {"ios-provides-app-notification-settings",
      flag_descriptions::kIOSProvidesAppNotificationSettingsName,
      flag_descriptions::kIOSProvidesAppNotificationSettingsDescription,
@@ -1813,12 +1835,6 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
     {"enable-feed-ablation", flag_descriptions::kEnableFeedAblationName,
      flag_descriptions::kEnableFeedAblationDescription, flags_ui::kOsIos,
      FEATURE_VALUE_TYPE(kEnableFeedAblation)},
-    {"ios-proactive-password-generation-bottom-sheet",
-     flag_descriptions::kIOSProactivePasswordGenerationBottomSheetName,
-     flag_descriptions::kIOSProactivePasswordGenerationBottomSheetDescription,
-     flags_ui::kOsIos,
-     FEATURE_VALUE_TYPE(password_manager::features::
-                            kIOSProactivePasswordGenerationBottomSheet)},
     {"omnibox-zero-suggest-prefetching-on-srp",
      flag_descriptions::kOmniboxZeroSuggestPrefetchingOnSRPName,
      flag_descriptions::kOmniboxZeroSuggestPrefetchingOnSRPDescription,
@@ -1865,13 +1881,6 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
          kDefaultBrowserNonModalPromoStrings,
          kDefaultBrowserNonModalPromoStringsVariations,
          "DefaultBrowserNonModalPromoStrings")},
-    {"default-browser-picture-in-picture",
-     flag_descriptions::kDefaultBrowserPictureInPictureName,
-     flag_descriptions::kDefaultBrowserPictureInPictureDescription,
-     flags_ui::kOsIos,
-     FEATURE_WITH_PARAMS_VALUE_TYPE(kDefaultBrowserPictureInPicture,
-                                    kDefaultBrowserPictureInPictureVariations,
-                                    "DefaultBrowserPictureInPicture")},
     {"default-browser-pip-text-video",
      flag_descriptions::kDefaultBrowserPipTextVideoName,
      flag_descriptions::kDefaultBrowserPipTextVideoDescription,
@@ -1983,13 +1992,6 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
     {"app-background-refresh-ios", flag_descriptions::kAppBackgroundRefreshName,
      flag_descriptions::kAppBackgroundRefreshDescription, flags_ui::kOsIos,
      FEATURE_VALUE_TYPE(kEnableAppBackgroundRefresh)},
-    {"background-refresh-regression-test",
-     flag_descriptions::kBackgroundRefreshRegressionTestName,
-     flag_descriptions::kBackgroundRefreshRegressionTestDescription,
-     flags_ui::kOsIos,
-     FEATURE_WITH_PARAMS_VALUE_TYPE(kBackgroundRefreshRegressionTest,
-                                    kBackgroundRefreshRegressionTestVariations,
-                                    "BackgroundRefreshRegressionTest")},
     {"autofill-reject-form-submissions-without-user-gesture",
      flag_descriptions::kAutofillRejectFormSubmissionsWithoutUserGestureName,
      flag_descriptions::
@@ -2035,10 +2037,6 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
          kAutofillThrottleFilteredDocumentFormScanIos,
          kAutofillThrottleFilteredDocFormScanVariations,
          "AutofillThrottleFilteredDocumentFormScan")},
-    {"autofill-payments-sheet-v2",
-     flag_descriptions::kAutofillPaymentsSheetV2Name,
-     flag_descriptions::kAutofillPaymentsSheetV2Description, flags_ui::kOsIos,
-     FEATURE_VALUE_TYPE(kAutofillPaymentsSheetV2Ios)},
     {"lens-bypass-compression-for-c2pa",
      flag_descriptions::kLensBypassCompressionForC2paName,
      flag_descriptions::kLensBypassCompressionForC2paDescription,
@@ -2050,11 +2048,6 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
     {"update-tab-group-colors", flag_descriptions::kUpdateTabGroupColorsName,
      flag_descriptions::kUpdateTabGroupColorsDescription, flags_ui::kOsIos,
      FEATURE_VALUE_TYPE(tab_groups::kUpdateTabGroupColors)},
-    {"updated-fre-screens-sequence", flag_descriptions::kUpdatedFRESequenceName,
-     flag_descriptions::kUpdatedFRESequenceDescription, flags_ui::kOsIos,
-     FEATURE_WITH_PARAMS_VALUE_TYPE(first_run::kUpdatedFirstRunSequence,
-                                    kUpdatedFirstRunSequenceVariations,
-                                    "UpdatedFirstRunSequence")},
     {"download-auto-deletion", flag_descriptions::kDownloadAutoDeletionName,
      flag_descriptions::kDownloadAutoDeletionDescription, flags_ui::kOsIos,
      FEATURE_VALUE_TYPE(kDownloadAutoDeletionFeatureEnabled)},
@@ -2158,13 +2151,6 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
      flag_descriptions::kAppSwitcherAISummarizationName,
      flag_descriptions::kAppSwitcherAISummarizationDescription,
      flags_ui::kOsIos, FEATURE_VALUE_TYPE(kAppSwitcherAISummarization)},
-    {"proactive-suggestions-framework",
-     flag_descriptions::kProactiveSuggestionsFrameworkName,
-     flag_descriptions::kProactiveSuggestionsFrameworkDescription,
-     flags_ui::kOsIos,
-     FEATURE_WITH_PARAMS_VALUE_TYPE(kProactiveSuggestionsFramework,
-                                    kProactiveSuggestionsFrameworkVariations,
-                                    "ProactiveSuggestionsFramework")},
     {"ask-gemini-chip-ignore-criteria",
      flag_descriptions::kAskGeminiChipIgnoreCriteriaName,
      flag_descriptions::kAskGeminiChipIgnoreCriteriaDescription,
@@ -2347,11 +2333,6 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
      flag_descriptions::kStartSurfaceUserSettingName,
      flag_descriptions::kStartSurfaceUserSettingDescription, flags_ui::kOsIos,
      FEATURE_VALUE_TYPE(kStartSurfaceUserSetting)},
-    {"ios-tips-notifications-string-alternatives",
-     flag_descriptions::kIOSTipsNotificationsStringAlternativesName,
-     flag_descriptions::kIOSTipsNotificationsStringAlternativesDescription,
-     flags_ui::kOsIos,
-     FEATURE_VALUE_TYPE(kIOSTipsNotificationsAlternativeStrings)},
     {"zero-state-suggestions", flag_descriptions::kZeroStateSuggestionsName,
      flag_descriptions::kZeroStateSuggestionsDescription, flags_ui::kOsIos,
      FEATURE_VALUE_TYPE(kZeroStateSuggestions)},
@@ -2443,10 +2424,6 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
      flag_descriptions::kAIMEligibilityRefreshNTPModulesName,
      flag_descriptions::kAIMEligibilityRefreshNTPModulesDescription,
      flags_ui::kOsIos, FEATURE_VALUE_TYPE(kAIMEligibilityRefreshNTPModules)},
-    {"ios-web-context-menu-new-title",
-     flag_descriptions::kIOSWebContextMenuNewTitleName,
-     flag_descriptions::kIOSWebContextMenuNewTitleDescription, flags_ui::kOsIos,
-     FEATURE_VALUE_TYPE(kIOSWebContextMenuNewTitle)},
     {"composebox-attachments-typed-state",
      flag_descriptions::kComposeboxAttachmentsTypedStateName,
      flag_descriptions::kComposeboxAttachmentsTypedStateDescription,
@@ -2894,10 +2871,6 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
      flag_descriptions::kDefaultBottomOmniboxOnIOSName,
      flag_descriptions::kDefaultBottomOmniboxOnIOSDescription, flags_ui::kOsIos,
      FEATURE_VALUE_TYPE(kDefaultBottomOmniboxOnIOS)},
-    {"atmemory-context-menu-entry-point",
-     flag_descriptions::kAtMemoryContextMenuEntryPointName,
-     flag_descriptions::kAtMemoryContextMenuEntryPointDescription,
-     flags_ui::kOsIos, FEATURE_VALUE_TYPE(kAtMemoryContextMenuEntryPoint)},
     {"glass-toolbar", flag_descriptions::kGlassToolbarName,
      flag_descriptions::kGlassToolbarDescription, flags_ui::kOsIos,
      FEATURE_VALUE_TYPE(kGlassToolbar)},
@@ -2905,6 +2878,11 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
      flag_descriptions::kComposeboxConnectedAppsSettingName,
      flag_descriptions::kComposeboxConnectedAppsSettingDescription,
      flags_ui::kOsIos, FEATURE_VALUE_TYPE(kComposeboxConnectedAppsSetting)},
+    {"dynamic-aim-fulfillment", flag_descriptions::kDynamicAimFulfillmentName,
+     flag_descriptions::kDynamicAimFulfillmentDescription, flags_ui::kOsIos,
+     FEATURE_WITH_PARAMS_VALUE_TYPE(omnibox::kDynamicAimFulfillment,
+                                    kDynamicAimFulfillmentVariations,
+                                    "DynamicAimFulfillment")},
     {"next-old-design", flag_descriptions::kNextOldDesignName,
      flag_descriptions::kNextOldDesignDescription, flags_ui::kOsIos,
      FEATURE_VALUE_TYPE(kNextOldDesign)},
@@ -3196,17 +3174,104 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
     {"gemini-native-header", flag_descriptions::kGeminiNativeHeaderName,
      flag_descriptions::kGeminiNativeHeaderDescription, flags_ui::kOsIos,
      FEATURE_VALUE_TYPE(kGeminiNativeHeader)},
+    {"enable-gemini-live-in-bottom-sheet",
+     flag_descriptions::kEnableGeminiLiveInBottomSheetName,
+     flag_descriptions::kEnableGeminiLiveInBottomSheetDescription,
+     flags_ui::kOsIos, FEATURE_VALUE_TYPE(kEnableGeminiLiveInBottomSheet)},
+    {"ios-actor-suppress-dialogs",
+     flag_descriptions::kIOSActorSuppressDialogsName,
+     flag_descriptions::kIOSActorSuppressDialogsDescription, flags_ui::kOsIos,
+     FEATURE_VALUE_TYPE(kActorSuppressDialogs)},
+    {"enable-live-activity-manager",
+     flag_descriptions::kEnableIosLiveActivityManagerName,
+     flag_descriptions::kEnableIosLiveActivityManagerDescription,
+     flags_ui::kOsIos, FEATURE_VALUE_TYPE(kIOSLiveActivityManager)},
+    {"actor-backgrounded-scene-rendering-mode",
+     flag_descriptions::kActorBackgroundedSceneRenderingModeName,
+     flag_descriptions::kActorBackgroundedSceneRenderingModeDescription,
+     flags_ui::kOsIos,
+     FEATURE_VALUE_TYPE(kActorBackgroundedSceneRenderingMode)},
+    {"enable-fre-live-activity", flag_descriptions::kFreLiveActivityName,
+     flag_descriptions::kFreLiveActivityDescription, flags_ui::kOsIos,
+     FEATURE_WITH_PARAMS_VALUE_TYPE(kFreLiveActivity,
+                                    kFreLiveActivityVariations,
+                                    "FreLiveActivity")},
+    {"autofill-fix-vcn-strike-database-fallback",
+     flag_descriptions::kAutofillFixVcnStrikeDatabaseFallbackName,
+     flag_descriptions::kAutofillFixVcnStrikeDatabaseFallbackDescription,
+     flags_ui::kOsIos,
+     FEATURE_VALUE_TYPE(
+         autofill::features::kAutofillFixVcnStrikeDatabaseFallback)},
+    {"gemini-model-quality-client-id",
+     flag_descriptions::kGeminiModelQualityClientIDName,
+     flag_descriptions::kGeminiModelQualityClientIDDescription,
+     flags_ui::kOsIos, FEATURE_VALUE_TYPE(kGeminiModelQualityClientID)},
+    {"aim-as-mvt-debug-reactivate",
+     flag_descriptions::kAimAsMvtDebugReactivateName,
+     flag_descriptions::kAimAsMvtDebugReactivateDescription, flags_ui::kOsIos,
+     FEATURE_VALUE_TYPE(kAimAsMvtDebugReactivate)},
+    {"mobile-promo-on-desktop-with-reminder-wave-2",
+     flag_descriptions::kMobilePromoOnDesktopWave2Name,
+     flag_descriptions::kMobilePromoOnDesktopWave2Description, flags_ui::kOsIos,
+     FEATURE_WITH_PARAMS_VALUE_TYPE(kMobilePromoOnDesktopWithReminderWave2,
+                                    kMobilePromoOnDesktopWave2Variations,
+                                    "MobilePromoOnDesktopWithReminderWave2")},
+    {"assistant-aim-large-state",
+     flag_descriptions::kAssistantAimLargeStateName,
+     flag_descriptions::kAssistantAimLargeStateDescription, flags_ui::kOsIos,
+     FEATURE_VALUE_TYPE(kAssistantAimLargeState)},
+    {"autofill-ai-spii-verification",
+     flag_descriptions::kAutofillAiSpiiVerificationName,
+     flag_descriptions::kAutofillAiSpiiVerificationDescription,
+     flags_ui::kOsIos,
+     FEATURE_VALUE_TYPE(autofill::features::kAutofillAiSpiiVerification)},
+    {"autofill-regionalized-private-passes-ux-refine",
+     flag_descriptions::kAutofillRegionalizedPrivatePassesUxRefineName,
+     flag_descriptions::kAutofillRegionalizedPrivatePassesUxRefineDescription,
+     flags_ui::kOsIos,
+     FEATURE_VALUE_TYPE(
+         autofill::features::kAutofillRegionalizedPrivatePassesUxRefine)},
+    {"ios-geolocation-site-permissions",
+     flag_descriptions::kIOSGeolocationSitePermissionsName,
+     flag_descriptions::kIOSGeolocationSitePermissionsDescription,
+     flags_ui::kOsIos, FEATURE_VALUE_TYPE(kIOSGeolocationSitePermissions)},
+    {"magic-stack-surface-aware-ranking",
+     flag_descriptions::kMagicStackSurfaceAwareRankingName,
+     flag_descriptions::kMagicStackSurfaceAwareRankingDescription,
+     flags_ui::kOsIos, FEATURE_VALUE_TYPE(kMagicStackSurfaceAwareRanking)},
+    {"remote-actor-credential-sharing-no-passwords-ui",
+     flag_descriptions::kRemoteActorCredentialSharingNoPasswordsUIName,
+     flag_descriptions::kRemoteActorCredentialSharingNoPasswordsUIDescription,
+     flags_ui::kOsIos,
+     FEATURE_VALUE_TYPE(password_manager::features::
+                            kRemoteActorCredentialSharingNoPasswordsUI)},
+    {"remote-actor-credential-sharing-already-consented",
+     flag_descriptions::kRemoteActorCredentialSharingAlreadyConsentedName,
+     flag_descriptions::
+         kRemoteActorCredentialSharingAlreadyConsentedDescription,
+     flags_ui::kOsIos,
+     FEATURE_VALUE_TYPE(password_manager::features::
+                            kRemoteActorCredentialSharingAlreadyConsented)},
+    {"remote-actor-credential-sharing-save-new-credential",
+     flag_descriptions::kRemoteActorCredentialSharingSaveNewCredentialName,
+     flag_descriptions::
+         kRemoteActorCredentialSharingSaveNewCredentialDescription,
+     flags_ui::kOsIos,
+     FEATURE_VALUE_TYPE(password_manager::features::
+                            kRemoteActorCredentialSharingSaveNewCredential)},
+    {"remote-actor-credential-sharing-upload-new-credential",
+     flag_descriptions::kRemoteActorCredentialSharingUploadNewCredentialName,
+     flag_descriptions::
+         kRemoteActorCredentialSharingUploadNewCredentialDescription,
+     flags_ui::kOsIos,
+     FEATURE_VALUE_TYPE(password_manager::features::
+                            kRemoteActorCredentialSharingUploadNewCredential)},
 });
 
 bool SkipConditionalFeatureEntry(const flags_ui::FeatureEntry& entry) {
   return false;
 }
 
-flags_ui::FlagsState& GetGlobalFlagsState() {
-  static base::NoDestructor<flags_ui::FlagsState> flags_state(kFeatureEntries,
-                                                              nullptr);
-  return *flags_state;
-}
 // Creates the experimental test policies map, used by AsyncPolicyLoader and
 // PolicyLoaderIOS to locally enable policies.
 NSMutableDictionary* CreateExperimentalTestingPolicies() {
@@ -3435,6 +3500,12 @@ NSMutableDictionary* CreateExperimentalTestingPolicies() {
 
 }  // namespace
 
+flags_ui::FlagsState& GetGlobalFlagsState() {
+  static base::NoDestructor<flags_ui::FlagsState> flags_state(kFeatureEntries,
+                                                              nullptr);
+  return *flags_state;
+}
+
 // Add all switches from experimental flags to `command_line`.
 void AppendSwitchesFromExperimentalSettings(base::CommandLine* command_line) {
   NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
@@ -3518,20 +3589,6 @@ void AppendSwitchesFromExperimentalSettings(base::CommandLine* command_line) {
   }
 
   ios::provider::AppendSwitchesFromExperimentalSettings(defaults, command_line);
-}
-
-void ConvertFlagsToSwitches(flags_ui::FlagsStorage* flags_storage,
-                            base::CommandLine* command_line) {
-  GetGlobalFlagsState().ConvertFlagsToSwitches(
-      flags_storage, command_line, flags_ui::kAddSentinels,
-      switches::kEnableFeatures, switches::kDisableFeatures);
-}
-
-std::vector<std::string> RegisterAllFeatureVariationParameters(
-    flags_ui::FlagsStorage* flags_storage,
-    base::FeatureList* feature_list) {
-  return GetGlobalFlagsState().RegisterAllFeatureVariationParameters(
-      flags_storage, feature_list);
 }
 
 void GetFlagFeatureEntries(flags_ui::FlagsStorage* flags_storage,

@@ -41,6 +41,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_model_selection_state.h"
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 #include "chrome/browser/ui/ui_features.h"
+#include "chrome/browser/ui/waap/window_creation.h"
 #include "chrome/browser/ui/window_metadata/window_metadata_controller.h"
 #include "chrome/browser/web_applications/web_app_helpers.h"
 #include "components/saved_tab_groups/public/features.h"
@@ -505,8 +506,13 @@ void BrowserLiveTabContext::ReconstructSplit(
   const int trailing_index = tab_strip_model_->GetIndexOfWebContents(
       &trailing_content_tab->GetWebContents());
 
+  // When restoring a window or group whose Saved Tab Group is already open,
+  // `AddRestoredTab()` moves the live group (and any active split within it)
+  // as-is. Do not attempt to recreate a split if either tab is already split.
   if (leading_index != TabStripModel::kNoTab &&
-      trailing_index != TabStripModel::kNoTab) {
+      trailing_index != TabStripModel::kNoTab &&
+      !tab_strip_model_->GetTabAtIndex(leading_index)->IsSplit() &&
+      !tab_strip_model_->GetTabAtIndex(trailing_index)->IsSplit()) {
     tab_strip_model_->RestoreSplit(split_id, {leading_index, trailing_index},
                                    visual_data);
   }
@@ -581,7 +587,9 @@ sessions::LiveTabContext* BrowserLiveTabContext::Create(
   }
 
   BrowserWindowInterface* browser =
-      CreateBrowserWindow(std::move(*create_params));
+      waap::CreateBrowserWindowAndRecordCreationSource(
+          std::move(*create_params),
+          waap::NewWindowCreationSource::kSessionRestore);
 
   return BrowserLiveTabContext::From(browser);
 }

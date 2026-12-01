@@ -6,7 +6,9 @@
 
 #import <utility>
 
+#import "ios/chrome/browser/intelligence/actor/ui/actuation_worklog_constants.h"
 #import "ios/chrome/browser/intelligence/actor/ui/actuation_worklog_view_data.h"
+#import "ios/chrome/browser/intelligence/ui/intelligence_header_item.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "testing/gtest/include/gtest/gtest.h"
 #import "testing/gtest_mac.h"
@@ -33,6 +35,53 @@ TEST_F(ActuationWorklogViewDataBuildersTest, TestNoChipForToolType) {
   EXPECT_FALSE(ActuationWorklogChipForToolType(std::nullopt));
   EXPECT_FALSE(ActuationWorklogChipForToolType(kWaitZeroDuration));
   EXPECT_FALSE(ActuationWorklogChipForToolType(kUnknown));
+}
+
+// Tests that the header's primary item pauses a pausable task, and stops any
+// other task, in every display mode.
+TEST_F(ActuationWorklogViewDataBuildersTest,
+       TestHeaderPrimaryItemForTaskState) {
+  struct Expectation {
+    actor::ActorTaskState state;
+    NSString* identifier;
+    NSString* accessibility_id;
+  };
+  const Expectation kExpectations[] = {
+      {kInit, kActuationHeaderPauseItemIdentifier,
+       kActuationHeaderPauseButtonAccessibilityIdentifier},
+      {kActing, kActuationHeaderPauseItemIdentifier,
+       kActuationHeaderPauseButtonAccessibilityIdentifier},
+      {kReflecting, kActuationHeaderPauseItemIdentifier,
+       kActuationHeaderPauseButtonAccessibilityIdentifier},
+      {kWaitingOnUser, kActuationHeaderPauseItemIdentifier,
+       kActuationHeaderPauseButtonAccessibilityIdentifier},
+      {kPausedByActor, kActuationHeaderCloseItemIdentifier,
+       kActuationHeaderCloseButtonAccessibilityIdentifier},
+      {kPausedByUser, kActuationHeaderCloseItemIdentifier,
+       kActuationHeaderCloseButtonAccessibilityIdentifier},
+      {kCancelled, kActuationHeaderCloseItemIdentifier,
+       kActuationHeaderCloseButtonAccessibilityIdentifier},
+      {kFinished, kActuationHeaderCloseItemIdentifier,
+       kActuationHeaderCloseButtonAccessibilityIdentifier},
+      {kFailed, kActuationHeaderCloseItemIdentifier,
+       kActuationHeaderCloseButtonAccessibilityIdentifier},
+  };
+  for (const auto& expectation : kExpectations) {
+    SCOPED_TRACE(static_cast<int>(expectation.state));
+    ActuationHeaderContentVariants* variants =
+        ActuationHeaderContentVariantsForTask(kTaskTitle, expectation.state,
+                                              kCurrentStep);
+    for (ActuationWorklogDisplayMode mode :
+         {ActuationWorklogDisplayModeMinimized,
+          ActuationWorklogDisplayModeCompact,
+          ActuationWorklogDisplayModeExpanded}) {
+      SCOPED_TRACE(mode);
+      ActuationHeaderContent* content = [variants contentForDisplayMode:mode];
+      EXPECT_NSEQ(content.primaryItem.identifier, expectation.identifier);
+      EXPECT_NSEQ(content.primaryItem.accessibilityIdentifier,
+                  expectation.accessibility_id);
+    }
+  }
 }
 
 // Tests that while the task runs, including while paused, the minimized header
@@ -89,6 +138,38 @@ TEST_F(ActuationWorklogViewDataBuildersTest, TestHeaderContentShowsStatus) {
       EXPECT_FALSE(content.subtitle);
     }
   }
+}
+
+// Tests that the user response item quotes the response.
+TEST_F(ActuationWorklogViewDataBuildersTest, TestItemForUserResponse) {
+  ActuationWorklogItem* item = ActuationWorklogItemForUserResponse(@"Allow");
+
+  EXPECT_NSEQ(item.title, l10n_util::GetNSString(
+                              IDS_IOS_ACTOR_WORKLOG_USER_RESPONDED_TITLE));
+  EXPECT_NSEQ(
+      item.subtitle,
+      l10n_util::GetNSStringF(IDS_IOS_ACTOR_WORKLOG_USER_RESPONSE, u"Allow"));
+  EXPECT_TRUE(item.icon);
+}
+
+// Tests the content of the task continues item.
+TEST_F(ActuationWorklogViewDataBuildersTest, TestItemForTaskContinues) {
+  ActuationWorklogItem* item = ActuationWorklogItemForTaskContinues();
+
+  EXPECT_NSEQ(item.title,
+              l10n_util::GetNSString(IDS_IOS_ACTOR_WORKLOG_TASK_CONTINUES));
+  EXPECT_FALSE(item.subtitle);
+  EXPECT_TRUE(item.icon);
+}
+
+// Tests the content of the task ended item.
+TEST_F(ActuationWorklogViewDataBuildersTest, TestItemForTaskEnded) {
+  ActuationWorklogItem* item = ActuationWorklogItemForTaskEnded();
+
+  EXPECT_NSEQ(item.title,
+              l10n_util::GetNSString(IDS_IOS_ACTOR_WORKLOG_TASK_ENDED));
+  EXPECT_FALSE(item.subtitle);
+  EXPECT_TRUE(item.icon);
 }
 
 }  // namespace

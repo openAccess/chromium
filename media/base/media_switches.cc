@@ -578,7 +578,7 @@ const base::FeatureParam<std::string> kMediaFoundationClearKeyCdmPathForTesting{
 // When enabled, URLProvisionFetcher is hardened against SSRF and OOM by
 // restricting requests and redirects to HTTPS POST, and enforcing a maximum
 // response size.
-BASE_FEATURE(kHardenUrlProvisionFetcher, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kHardenUrlProvisionFetcher, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Prevents UrlProvisionFetcher from making a provisioning request. If
 // specified, any provisioning request made will not be sent to the provisioning
@@ -1235,6 +1235,11 @@ BASE_FEATURE(kPlatformHEVCHbdEncoderSupport, base::FEATURE_DISABLED_BY_DEFAULT);
 
 #endif  // BUILDFLAG(ENABLE_PLATFORM_HEVC)
 
+#if BUILDFLAG(ENABLE_RUST_OPENH264)
+// Enables the Rust port of OpenH264 instead of Cisco's C++ OpenH264 encoder.
+BASE_FEATURE(kRustOpenH264Encoding, base::FEATURE_ENABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(ENABLE_RUST_OPENH264)
+
 #if BUILDFLAG(ENABLE_SYMPHONIA_DEMUXER)
 // Enables the use of Symphonia for container demuxing.
 // Owner: jophba@chromium.org
@@ -1519,10 +1524,32 @@ BASE_FEATURE(kCastStreamingMacHardwareH264, base::FEATURE_ENABLED_BY_DEFAULT);
 // compatible AirPods (Off, Fixed, Head Tracking).
 BASE_FEATURE(kMacAVFoundationPlayback, base::FEATURE_DISABLED_BY_DEFAULT);
 
+// Will gate caching macOS native screen-capture picker sessions across
+// repeated captures in a follow-up (`RetainNativeScreenCaptureSession()`).
+// Currently only configures the `max_idle_timeout` parameter below and is not
+// yet checked as a gate by
+// `NativeScreenCapturePickerMac::RetainSessionForScreenshots()`. Tracked under
+// crbug.com/575410002; remove once caching has launched.
+BASE_FEATURE(kMacNativeScreenCapturePickerSessionCache,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Upper bound on the idle timeout that `NativeScreenCapturePickerMac` grants
+// to a retained capture session. Longer requests are clamped to this value;
+// non-positive or infinite values fall back to the default.
+const base::FeatureParam<base::TimeDelta>
+    kMacNativeScreenCapturePickerSessionCacheMaxIdleTimeout{
+        &kMacNativeScreenCapturePickerSessionCache, "max_idle_timeout",
+        base::Hours(8)};
+
 // Use the built-in MacOS screen-sharing picker (SCContentSharingPicker). This
-// flag will only use the built-in picker on MacOS 15 Sequoia and later where it
-// is required to avoid recurring permission dialogs.
-BASE_FEATURE(kUseSCContentSharingPicker, base::FEATURE_DISABLED_BY_DEFAULT);
+// flag will only use the built-in picker on macOS 26.4 and later due to OS
+// issues in earlier versions.
+BASE_FEATURE(kUseSCContentSharingPicker, base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Lets VideoToolbox decode AV1 streams with multiple spatial layers (WebRTC
+// SVC, e.g. L2T2 or L3T3) instead of falling back to software decoding.
+BASE_FEATURE(kVideoToolboxAV1SpatialLayerDecoding,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 #endif  // BUILDFLAG(IS_MAC)
 

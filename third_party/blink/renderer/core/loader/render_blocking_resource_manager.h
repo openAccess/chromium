@@ -8,7 +8,6 @@
 #include "base/time/time.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/dom/element.h"
-#include "third_party/blink/renderer/core/loader/render_blocking_element_link_map.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
@@ -40,8 +39,7 @@ class CORE_EXPORT RenderBlockingResourceManager final
   }
   bool HasNonFontRenderBlockingResources() const {
     return pending_stylesheet_owner_nodes_.size() || pending_scripts_.size() ||
-           element_render_blocking_links_->HasElement(
-               RenderBlockingLevel::kBlock);
+           !pending_expect_links_.empty();
   }
   bool HasRenderBlockingFonts() const {
     return pending_font_preloads_.size() || imperative_font_loading_count_;
@@ -75,20 +73,29 @@ class CORE_EXPORT RenderBlockingResourceManager final
   void EnsureStartFontPreloadMaxFCPDelayTimer();
   void FontPreloadingTimerFired(TimerBase*);
 
-  void AddPendingParsingElementLink(const AtomicString& id,
-                                    const HTMLLinkElement* element,
-                                    RenderBlockingLevel blocking_level);
-  void RemovePendingParsingElement(const AtomicString& id, Element* element);
-  void RemovePendingParsingElementLink(const AtomicString& id,
-                                       const HTMLLinkElement* element);
+  void AddPendingParsingElementLink(const AtomicString& fragment,
+                                    const HTMLLinkElement* element);
+  void RemovePendingParsingElementLink(const HTMLLinkElement* element);
   void ClearPendingParsingElements();
+
+  // Re-checks pending <link rel="expect"> targets that could match `element`
+  // after it finishes parsing children or when a named <a> is inserted,
+  // removed, or given a new name in the document tree.
+  void ReevaluatePendingExpectLinksForElement(const Element& element);
+
+  // Re-checks pending <link rel="expect"> targets that could match the previous
+  // `name` of an <a name> in the document tree after an attribute mutation.
+  void NotifyNamedAnchorChanged(const AtomicString& name);
 
   void Trace(Visitor* visitor) const;
 
  private:
+  class PendingExpectLink;
   friend class RenderBlockingResourceManagerTest;
 
-  void OnRenderBlockingElementLinkEmpty(RenderBlockingLevel level);
+  bool FindParsedTargetElementAndCountUse(const AtomicString& fragment);
+  void TryResolvePendingExpectLink(const HTMLLinkElement& link);
+  void OnPendingExpectLinksEmpty();
   void RenderBlockingResourceUnblocked();
 
   // Exposed to unit tests only.
@@ -109,9 +116,9 @@ class CORE_EXPORT RenderBlockingResourceManager final
   // Tracks the currently pending render-blocking font preloads.
   HeapHashSet<WeakMember<const PendingLinkPreload>> pending_font_preloads_;
 
-  // Tracks the currently pending render-blocking element ids and the links that
-  // caused them to be blocking.
-  Member<RenderBlockingElementLinkMap> element_render_blocking_links_;
+  // Tracks the currently pending render-blocking <link rel="expect"> elements.
+  HeapHashMap<WeakMember<const HTMLLinkElement>, Member<PendingExpectLink>>
+      pending_expect_links_;
 
   Member<Document> document_;
 

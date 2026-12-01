@@ -16,9 +16,11 @@ import org.chromium.chrome.browser.tabmodel.undo.UndoClosureSnapshot;
 import org.chromium.chrome.browser.tabmodel.undo.UndoClosureSnapshot.ClosedTab;
 import org.chromium.chrome.browser.tabmodel.undo.UndoClosureSnapshot.GroupData;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
+import org.chromium.components.tab_group_sync.OpeningSource;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
 import org.chromium.components.tab_group_sync.TabGroupUiActionHandler;
+import org.chromium.components.tab_groups.TabGroupId;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -109,13 +111,13 @@ final class UndoGroupRestorer {
 
             // Reopening via TabGroupSyncService creates new tabs under a fresh local Token at the
             // end of tabModel.
-            uiActionHandler.openTabGroup(syncId);
+            uiActionHandler.openTabGroup(syncId, OpeningSource.OPENED_FROM_REVISIT_UI);
             Token newGroupId = findLocalGroupIdInModel(tabModel, syncService, syncId);
             if (newGroupId == null) continue;
 
             // Pair each newly created tab in the reopened group with its corresponding ClosedTab
             // slot in snapshot.tabs (both are ordered by in-group position).
-            List<Tab> groupTabs = tabModel.getTabsInGroup(newGroupId);
+            List<Tab> groupTabs = tabModel.getTabsInGroup(TabGroupId.fromOptionalToken(newGroupId));
             int tabIndexInGroup = 0;
             for (int j = i; j < tabCount && tabIndexInGroup < groupTabs.size(); j++) {
                 ClosedTab candidate = snapshot.tabs.get(j);
@@ -128,7 +130,8 @@ final class UndoGroupRestorer {
             // insertion indices for any remaining tabs.
             int targetIndex = findTargetGroupModelIndex(groupId, restoredIds, snapshot);
             moveGroupToIndex(tabModel, newGroupId, targetIndex);
-            tabModel.setTabGroupCollapsed(newGroupId, groupData.collapsed, /* animate= */ false);
+            tabModel.setTabGroupCollapsed(
+                    TabGroupId.fromRawToken(newGroupId), groupData.collapsed, /* animate= */ false);
         }
         return restoredIds;
     }
@@ -194,9 +197,12 @@ final class UndoGroupRestorer {
                                                     : t.mClosedTab.indexInGroup)
                             .thenComparingInt(t -> tabModel.indexOf(t.mTab)));
 
-            if (tabModel.containsTabGroup(groupId)) {
+            if (tabModel.containsTabGroup(TabGroupId.fromOptionalToken(groupId))) {
                 mergeIntoLiveGroup(
-                        tabModel, groupId, restoredTabs, tabModel.getTabGroupCollapsed(groupId));
+                        tabModel,
+                        groupId,
+                        restoredTabs,
+                        tabModel.getTabGroupCollapsed(TabGroupId.fromRawToken(groupId)));
                 continue;
             }
 
@@ -214,11 +220,11 @@ final class UndoGroupRestorer {
 
             LocalTabGroupId localId = savedGroup.localId;
             if (localId != null) {
-                Token localGroupId = localId.tabGroupId;
+                TabGroupId localGroupId = localId.tabGroupId;
                 if (tabModel.containsTabGroup(localGroupId)) {
                     mergeIntoLiveGroup(
                             tabModel,
-                            localGroupId,
+                            localGroupId.getToken(),
                             restoredTabs,
                             tabModel.getTabGroupCollapsed(localGroupId));
                 }
@@ -226,7 +232,7 @@ final class UndoGroupRestorer {
             }
 
             if (uiActionHandler != null) {
-                uiActionHandler.openTabGroup(syncId);
+                uiActionHandler.openTabGroup(syncId, OpeningSource.OPENED_FROM_REVISIT_UI);
                 Token reopenedGroupId = findLocalGroupIdInModel(tabModel, syncService, syncId);
                 if (reopenedGroupId != null) {
                     mergeIntoLiveGroup(
@@ -259,7 +265,7 @@ final class UndoGroupRestorer {
     private static void moveGroupToIndex(TabModel tabModel, Token groupId, int targetIndex) {
         if (targetIndex == TabList.INVALID_TAB_INDEX) return;
 
-        List<Tab> groupTabs = tabModel.getTabsInGroup(groupId);
+        List<Tab> groupTabs = tabModel.getTabsInGroup(TabGroupId.fromOptionalToken(groupId));
         if (groupTabs.isEmpty()) return;
 
         int currentIndex = tabModel.indexOf(groupTabs.get(0));
@@ -267,7 +273,7 @@ final class UndoGroupRestorer {
 
         int destinationIndex =
                 targetIndex > currentIndex ? targetIndex + groupTabs.size() - 1 : targetIndex;
-        tabModel.moveGroupToIndex(groupId, destinationIndex);
+        tabModel.moveGroupToIndex(TabGroupId.fromRawToken(groupId), destinationIndex);
     }
 
     /**
@@ -312,8 +318,8 @@ final class UndoGroupRestorer {
         LocalTabGroupId localId = savedGroup.localId;
         if (localId == null) return null;
 
-        Token localGroupId = localId.tabGroupId;
-        return tabModel.containsTabGroup(localGroupId) ? localGroupId : null;
+        TabGroupId localGroupId = localId.tabGroupId;
+        return tabModel.containsTabGroup(localGroupId) ? localGroupId.getToken() : null;
     }
 
     private static void mergeIntoLiveGroup(
@@ -325,12 +331,13 @@ final class UndoGroupRestorer {
             int indexInGroup = restoredTab.mClosedTab.indexInGroup;
             tabModel.mergeListOfTabsToExistingGroup(
                     Collections.singletonList(restoredTab.mTab),
-                    groupId,
+                    TabGroupId.fromRawToken(groupId),
                     indexInGroup == TabList.INVALID_TAB_INDEX ? null : indexInGroup,
                     TabGroupMergeNotificationType.DONT_NOTIFY);
         }
-        if (tabModel.getTabGroupCollapsed(groupId) != shouldCollapse) {
-            tabModel.setTabGroupCollapsed(groupId, shouldCollapse, /* animate= */ false);
+        if (tabModel.getTabGroupCollapsed(TabGroupId.fromRawToken(groupId)) != shouldCollapse) {
+            tabModel.setTabGroupCollapsed(
+                    TabGroupId.fromRawToken(groupId), shouldCollapse, /* animate= */ false);
         }
     }
 
@@ -346,19 +353,22 @@ final class UndoGroupRestorer {
         // Recreating the group fires the normal group-created observers, so a group that was synced
         // and deleted at close comes back as a new saved tab group with the same local Token. No
         // merge notification or undo snackbar is shown.
-        tabModel.createTabGroupForTabGroupSync(tabs, groupId);
+        tabModel.createTabGroupForTabGroupSync(tabs, TabGroupId.fromRawToken(groupId));
 
         if (groupData == null) return;
 
         String title = groupData.title;
         if (!TextUtils.isEmpty(title)) {
-            tabModel.setTabGroupTitle(groupId, title);
+            tabModel.setTabGroupTitle(TabGroupId.fromRawToken(groupId), title);
         }
         if (groupData.color != TabGroupColorUtils.INVALID_COLOR_ID) {
-            tabModel.setTabGroupColor(groupId, groupData.color);
+            tabModel.setTabGroupColor(TabGroupId.fromRawToken(groupId), groupData.color);
         }
         if (groupData.collapsed) {
-            tabModel.setTabGroupCollapsed(groupId, /* isCollapsed= */ true, /* animate= */ false);
+            tabModel.setTabGroupCollapsed(
+                    TabGroupId.fromRawToken(groupId),
+                    /* isCollapsed= */ true,
+                    /* animate= */ false);
         }
     }
 

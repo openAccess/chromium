@@ -22,10 +22,10 @@ import org.chromium.content_public.browser.GestureListenerManager;
 import org.chromium.content_public.browser.ImeAdapter;
 import org.chromium.content_public.browser.JavaScriptCallback;
 import org.chromium.content_public.browser.RenderFrameHost;
-import org.chromium.content_public.browser.SelectionPopupController;
 import org.chromium.content_public.browser.ViewEventSink;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.WebContentsObserver;
+import org.chromium.content_public.browser.selection.SelectionPopupController;
 
 import java.util.concurrent.TimeoutException;
 
@@ -70,6 +70,25 @@ public class WebContentsUtils {
     public static void simulateRendererKilled(WebContents webContents) {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> ((WebContentsImpl) webContents).simulateRendererKilledForTesting());
+    }
+
+    /**
+     * Pastes the contents of the clipboard into the currently focused frame of `webContents`.
+     *
+     * @param webContents The WebContents to paste into.
+     */
+    public static void paste(WebContents webContents) {
+        ThreadUtils.runOnUiThreadBlocking(() -> ((WebContentsImpl) webContents).paste());
+    }
+
+    /**
+     * Pastes the contents of the clipboard as plain text into the currently focused frame of
+     * `webContents`.
+     *
+     * @param webContents The WebContents to paste into.
+     */
+    public static void pasteAsPlainText(WebContents webContents) {
+        ThreadUtils.runOnUiThreadBlocking(() -> ((WebContentsImpl) webContents).pasteAsPlainText());
     }
 
     /**

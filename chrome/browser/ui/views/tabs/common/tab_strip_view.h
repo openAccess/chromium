@@ -69,7 +69,7 @@ class TabStripView final : public views::View,
   }
 
   // Returns `scroll_view`'s local bounds (mirrored for RTL) inset by any
-  // active horizontal overflow indicator opaque regions or seam padding.
+  // active horizontal overflow indicator overlaps or seam padding.
   gfx::Rect GetScrollViewUnmaskedBounds(
       const views::ScrollView* scroll_view) const;
 
@@ -161,20 +161,24 @@ class TabStripView final : public views::View,
 
   gfx::Rect GetBoundsInScrollViewContents(views::View* view,
                                           views::ScrollView* scroll_view);
+  gfx::Rect GetUnmirroredScrollViewUnmaskedBounds(
+      const views::ScrollView* scroll_view) const;
+  void UpdateScrollViewViewportClip(views::ScrollView* scroll_view);
   gfx::Rect GetOpaqueVisibleRectForScrollTarget(
       views::ScrollView* scroll_view,
       const gfx::Rect& target_bounds) const;
 
   bool ShouldDrawPinnedAboveUnpinned() const;
 
-  // Updates overflow indicator opaque widths and layer z-order for the pinned
-  // and unpinned scroll views.
+  // Updates overflow indicator overlaps, viewport layer clips, and layer
+  // z-order for the pinned and unpinned scroll views.
   void UpdateScrollViewLayers();
   void OnContentsScrolled();
   void HideHoverCardOnScroll();
   void OnScrollButtonsVisibilityChanged();
   bool ShouldHideSeparators() const;
   void UpdateSeparatorVisibility();
+  void SchedulePaintPinnedTrailingSeparator();
 
   PrefService* GetPrefs() const;
 
@@ -201,6 +205,7 @@ class TabStripView final : public views::View,
   bool is_first_window_presentation_ = true;
   bool is_collapsed_ = false;
   bool are_separators_hidden_ = false;
+  bool is_drawing_pinned_above_unpinned_ = false;
   int leading_overlap_ = 0;
   int trailing_overlap_ = 0;
 
@@ -219,6 +224,8 @@ class TabStripView final : public views::View,
       unpinned_tab_scrollable_state_recorder_;
 
   base::CallbackListSubscription node_destroyed_subscription_;
+  base::CallbackListSubscription
+      unpinned_leading_edge_paint_scheduled_subscription_;
   std::vector<base::CallbackListSubscription> callback_subscriptions_;
 
   base::ScopedObservation<views::Widget, views::WidgetObserver>

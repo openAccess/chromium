@@ -7,6 +7,7 @@
 #include <stddef.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -19,6 +20,8 @@
 
 #include "base/check.h"
 #include "base/containers/fixed_flat_map.h"
+#include "base/containers/span.h"
+#include "base/containers/to_vector.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/notreached.h"
@@ -37,6 +40,7 @@
 #include "pdf/pdf_ink_brush.h"
 #include "pdf/pdf_ink_conversions.h"
 #include "pdf/pdf_ink_cursor.h"
+#include "pdf/pdf_ink_dict_conversions.h"
 #include "pdf/pdf_ink_ids.h"
 #include "pdf/pdf_ink_metrics_handler.h"
 #include "pdf/pdf_ink_module_client.h"
@@ -123,38 +127,7 @@ PdfInkBrush CreateDefaultPenBrush() {
   return PdfInkBrush(PdfInkBrush::Type::kPen, SK_ColorBLACK, /*size=*/3.0f);
 }
 
-// Check if `color` is a valid color value within range.
-void CheckColorIsWithinRange(int color) {
-  CHECK_GE(color, 0);
-  CHECK_LE(color, 255);
-}
-
-SkColor GetColorFromDict(const base::DictValue& dict) {
-  const base::DictValue& color = *dict.FindDict("color");
-  int color_r = color.FindInt("r").value();
-  int color_g = color.FindInt("g").value();
-  int color_b = color.FindInt("b").value();
-
-  CheckColorIsWithinRange(color_r);
-  CheckColorIsWithinRange(color_g);
-  CheckColorIsWithinRange(color_b);
-  return SkColorSetRGB(color_r, color_g, color_b);
-}
-
-base::DictValue SkColorToDict(SkColor color) {
-  return base::DictValue()
-      .Set("r", static_cast<int>(SkColorGetR(color)))
-      .Set("g", static_cast<int>(SkColorGetG(color)))
-      .Set("b", static_cast<int>(SkColorGetB(color)));
-}
-
 InkTextBoxAttributes GetTextBoxAttributesFromDict(const base::DictValue& data) {
-  const base::DictValue& text_box_rect = *data.FindDict("textBoxRect");
-  gfx::RectF textbox(text_box_rect.FindDouble("locationX").value(),
-                     text_box_rect.FindDouble("locationY").value(),
-                     text_box_rect.FindDouble("width").value(),
-                     text_box_rect.FindDouble("height").value());
-
   const base::DictValue& text_attributes = *data.FindDict("textAttributes");
   const float css_font_size = text_attributes.FindDouble("size").value();
 
@@ -188,27 +161,18 @@ InkTextBoxAttributes GetTextBoxAttributesFromDict(const base::DictValue& data) {
       PageOrientationFromClockwiseRotationSteps(
           data.FindInt("viewportOrientation").value());
 
-  const base::DictValue& styles = *text_attributes.FindDict("styles");
-  bool is_bold = styles.FindBool("bold").value();
-  bool is_italic = styles.FindBool("italic").value();
-  bool is_strikethrough = styles.FindBool("strikethrough").value();
-  bool is_underline = styles.FindBool("underline").value();
-
   const std::string& text = *data.FindString("text");
   CHECK(!text.empty());
 
   return InkTextBoxAttributes{
-      .rect = textbox,
+      .rect = GetRectFromDict(*data.FindDict("textBoxRect")),
       .color = GetColorFromDict(text_attributes),
       .css_font_size = css_font_size,
       .typeface = typeface,
       .alignment = alignment,
       .orientation = orientation,
       .viewport_orientation = viewport_orientation,
-      .is_bold = is_bold,
-      .is_italic = is_italic,
-      .is_strikethrough = is_strikethrough,
-      .is_underline = is_underline,
+      .styles = GetStylesFromDict(*text_attributes.FindDict("styles")),
       .text = text,
   };
 }
@@ -1452,19 +1416,7 @@ void PdfInkModule::HandleGetAllTextAnnotationsMessage(
               .Set("color", SkColorToDict(item.attributes.color))
               .Set("alignment",
                    TextAlignmentToString(item.attributes.alignment))
-              .Set("styles",
-                   base::DictValue()
-                       .Set("bold", item.attributes.is_bold)
-                       .Set("italic", item.attributes.is_italic)
-                       .Set("strikethrough", item.attributes.is_strikethrough)
-                       .Set("underline", item.attributes.is_underline));
-
-      const gfx::RectF& rect = item.attributes.rect;
-      auto textbox_rect = base::DictValue()
-                              .Set("height", static_cast<double>(rect.height()))
-                              .Set("locationX", static_cast<double>(rect.x()))
-                              .Set("locationY", static_cast<double>(rect.y()))
-                              .Set("width", static_cast<double>(rect.width()));
+              .Set("styles", StylesToDict(item.attributes.styles));
 
       annotations.Append(
           base::DictValue()
@@ -1474,7 +1426,7 @@ void PdfInkModule::HandleGetAllTextAnnotationsMessage(
               .Set("pdfZoom", 1.0)
               .Set("text", item.attributes.text)
               .Set("textAttributes", std::move(text_attributes))
-              .Set("textBoxRect", std::move(textbox_rect))
+              .Set("textBoxRect", RectToDict(item.attributes.rect))
               .Set("textOrientation", item.attributes.orientation)
               .Set("viewportOrientation",
                    GetClockwiseRotationSteps(
@@ -1745,12 +1697,13 @@ void PdfInkModule::HandleFinishTextAnnotationMessage(
     const base::DictValue& item_as_dict = item.GetDict();
     FontId unique_id(item_as_dict.FindInt("uniqueId").value());
     const std::string font_name = *item_as_dict.FindString("name");
-    const std::vector<uint8_t>& serialized_typeface =
-        *item_as_dict.FindBlob("serializedTypeface");
+    base::span<const uint8_t> serialized_typeface =
+        item_as_dict.FindBlob("serializedTypeface").value();
     client_->AddFont(unique_id, font_name, serialized_typeface);
   }
 
-  const std::vector<uint8_t>& text_info_blob = *data.FindBlob("mojoTextInfo");
+  base::span<const uint8_t> text_info_blob =
+      data.FindBlob("mojoTextInfo").value();
   pdf::mojom::InkTextInfoPtr text_info_mojo;
   CHECK(pdf::mojom::InkTextInfo::Deserialize(text_info_blob, &text_info_mojo));
 
@@ -1912,11 +1865,8 @@ void PdfInkModule::ApplyUndoRedoCommandsHelper(
 
   base::flat_set<int> page_indices_to_update;
   for (auto& [page_index, page_ink_strokes] : strokes_) {
-    std::vector<InkStrokeId> page_ids;
-    page_ids.reserve(page_ink_strokes.size());
-    for (const auto& stroke : page_ink_strokes) {
-      page_ids.push_back(stroke.id);
-    }
+    std::vector<InkStrokeId> page_ids =
+        base::ToVector(page_ink_strokes, &FinishedStrokeState::id);
 
     std::vector<InkStrokeId> ids_to_apply_command;
     std::ranges::set_intersection(stroke_ids, page_ids,
@@ -1953,11 +1903,8 @@ void PdfInkModule::ApplyUndoRedoCommandsHelper(
   }
 
   for (auto& [page_index, page_ink_shapes] : loaded_v2_shapes_) {
-    std::vector<InkModeledShapeId> page_ids;
-    page_ids.reserve(page_ink_shapes.size());
-    for (const auto& shape : page_ink_shapes) {
-      page_ids.push_back(shape.id);
-    }
+    std::vector<InkModeledShapeId> page_ids =
+        base::ToVector(page_ink_shapes, &LoadedV2ShapeState::id);
 
     std::vector<InkModeledShapeId> ids_to_apply_command;
     std::ranges::set_intersection(shape_ids, page_ids,

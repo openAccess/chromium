@@ -22,7 +22,6 @@
 #include "components/contextual_search/contextual_search_service.h"
 #include "components/contextual_search/contextual_search_session_handle.h"
 #include "components/contextual_tasks/public/features.h"
-#include "components/lens/lens_features.h"
 #include "components/omnibox/browser/aim_eligibility_service.h"
 #include "components/omnibox/browser/omnibox_field_trial.h"
 #include "components/omnibox/common/omnibox_features.h"
@@ -31,11 +30,6 @@
 #include "third_party/blink/public/common/features_generated.h"
 #include "ui/accessibility/platform/ax_platform.h"
 #include "ui/base/l10n/l10n_util.h"
-
-#if !BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/contextual_tasks/contextual_tasks_ui_service.h"
-#include "chrome/browser/contextual_tasks/contextual_tasks_ui_service_factory.h"
-#endif
 
 namespace {
 constexpr base::FeatureState DISABLED = base::FEATURE_DISABLED_BY_DEFAULT;
@@ -137,7 +131,14 @@ BASE_FEATURE(kOmniboxEverywhere, DISABLED);
 // If enabled, defers creating the Omnibox Everywhere status tray icon and
 // context menu during `Profile` initialization until browser startup is
 // complete.
-BASE_FEATURE(kOmniboxEverywhereDeferStatusIcon, ENABLED);
+BASE_FEATURE(kOmniboxEverywhereDeferStatusIcon, DISABLED);
+// If enabled, shows the Send Feedback item in OmniboxEverywhere menus for
+// dogfooders/teamfooders (targeted via g/loomnibox-dogfood and
+// g/loomnibox-teamfood).
+BASE_FEATURE(kOmniboxEverywhereDogfoodFeedback, DISABLED);
+// If enabled, Omnibox Everywhere lists the user's open desktop windows for
+// smart chips.
+BASE_FEATURE(kOmniboxEverywhereSmartChips, DISABLED);
 // If enabled, submitting a query with screenshots attached in Omnibox
 // Everywhere opens the result in a new browser window aligned with the
 // Omnibox Everywhere popup.
@@ -155,6 +156,9 @@ const base::FeatureParam<int> kOmniboxEverywhereScreenshotNewWindowHeightParam{
 const base::FeatureParam<int>
     kOmniboxEverywhereScreenshotNewWindowVerticalOffsetParam{
         &kOmniboxEverywhereScreenshotNewWindow, "VerticalOffset", 200};
+// If enabled, every query submitted from Omnibox Everywhere opens its result
+// in a new browser window, not just queries with screenshots attached.
+BASE_FEATURE(kOmniboxEverywhereNewWindowForAllQueries, DISABLED);
 // Controls multiline searchbox support in OmniboxEverywhere.
 const base::FeatureParam<bool> kOmniboxEverywhereMultilineParam{
     &kOmniboxEverywhere, "Multiline", true};
@@ -170,7 +174,7 @@ const base::FeatureParam<bool> kOmniboxEverywhereProfilePickerParam{
 // Controls showing most visited tiles in OmniboxEverywhere.
 const base::FeatureParam<bool> kOmniboxEverywhereMostVisitedParam{
     &kOmniboxEverywhere, "MostVisited", true};
-// Controls whether small Loomnibox (480px width) is enabled.
+// Controls whether small Loomnibox (408px width) is enabled.
 const base::FeatureParam<bool> kOmniboxEverywhereSmallLoomniboxParam{
     &kOmniboxEverywhere, "smallLoomnibox", false};
 // Controls whether dynamic sizing is enabled for OmniboxEverywhere.
@@ -346,11 +350,6 @@ bool ShouldUseWebUIOmniboxFullHandler() {
              omnibox::kWebUISearchboxWithoutModelController);
 }
 
-bool IsWebUIOmniboxInBrowserViewEnabled() {
-  return internal::IsWebUIOmniboxFullPopupEnabled() &&
-         kWebUIOmniboxFullPopupUseBrowserView.Get();
-}
-
 bool ShouldHostUnboundedOmniboxInLocationBar() {
   // TODO(crbug.com/584371333): WebUILocationBar doesn't host the omnibox in
   // the location bar yet.
@@ -502,26 +501,7 @@ bool IsDeepSearchEnabled(Profile* profile) {
 
 bool AreContextualTasksEligible(Profile* profile) {
 #if !BUILDFLAG(IS_ANDROID)
-  if (!profile) {
-    return false;
-  }
-
-  if (!lens::features::IsLensSidePanelUnificationEnabled() ||
-      !contextual_tasks::IsContextualTasksUIEnabled()) {
-    return false;
-  }
-
-  if (!lens::features::IsLensSidePanelUnificationAllowSignedOut()) {
-    auto* ui_service =
-        contextual_tasks::ContextualTasksUiServiceFactory::GetForBrowserContext(
-            profile);
-    if (!ui_service || !ui_service->IsSignedInToBrowserWithValidCredentials() ||
-        !ui_service->CookieJarContainsPrimaryAccount()) {
-      return false;
-    }
-  }
-
-  return true;
+  return profile && contextual_tasks::IsContextualTasksUIEnabled();
 #else
   return false;
 #endif
@@ -540,10 +520,6 @@ CreateQueryControllerConfigParams() {
 
 const base::FeatureParam<std::string>
     kConfigParam(&internal::kWebUIOmniboxAimPopup, "Omnibox_ConfigParam", "");
-const base::FeatureParam<bool> kContextMenuEnableMultiTabSelection(
-    &internal::kWebUIOmniboxAimPopup,
-    "Omnibox_ContextMenuEnableMultiTabSelection",
-    true);
 const base::FeatureParam<int> kContextMenuMaxTabSuggestions(
     &internal::kWebUIOmniboxAimPopup,
     "Omnibox_ContextMenuMaxTabSuggestions",
@@ -597,8 +573,6 @@ const base::FeatureParam<bool> kContextButtonShapeIsOblong{
 const base::FeatureParam<bool> kContextButtonShowSuggestionLabel{
     &internal::kWebUIOmniboxSimplification,
     "Omnibox_ContextButtonShowSuggestionLabel", false};
-const base::FeatureParam<bool> kWebUIOmniboxFullPopupUseBrowserView{
-    &internal::kWebUIOmniboxFullPopup, "Omnibox_UseBrowserView", false};
 const base::FeatureParam<bool> kWebUIOmniboxFullPopupHostUnboundedInLocationBar{
     &internal::kWebUIOmniboxFullPopup, "Omnibox_HostUnboundedInLocationBar",
     false};

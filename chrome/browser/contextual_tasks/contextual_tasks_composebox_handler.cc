@@ -1089,6 +1089,17 @@ void ContextualTasksComposeboxHandler::MultiFilesSelected(
   file_dialog_.reset();
 }
 
+void ContextualTasksComposeboxHandler::AddFileContextFromBytes(
+    std::string file_name,
+    std::string mime_type,
+    std::string bytes) {
+  auto file_data = std::make_unique<FileData>();
+  file_data->name = std::move(file_name);
+  file_data->mime_type = std::move(mime_type);
+  file_data->bytes = std::move(bytes);
+  OnFileRead(std::move(file_data));
+}
+
 void ContextualTasksComposeboxHandler::OnFileRead(
     std::unique_ptr<FileData> file_data) {
   if (file_data->bytes.empty()) {
@@ -1418,9 +1429,10 @@ void ContextualTasksComposeboxHandler::DeleteContext(
 
   auto it = delayed_tabs_.find(file_token);
   bool was_delayed = it != delayed_tabs_.end();
-  if (was_delayed) {                           // Delayed tab:
-    MarkDelayedTabUploadFinished(it->second);  // tab id.
+  if (was_delayed) {  // Delayed tab:
+    const int32_t tab_id = it->second;
     delayed_tabs_.erase(it);
+    MarkDelayedTabUploadFinished(tab_id);
   } else {  // File/normal context:
     ComposeboxHandler::DeleteContext(file_token, from_automatic_chip);
     MarkContextUploadFinished(file_token);

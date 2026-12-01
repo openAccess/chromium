@@ -68,6 +68,7 @@
 #include "third_party/blink/renderer/core/dom/pseudo_element.h"
 #include "third_party/blink/renderer/core/dom/range.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
+#include "third_party/blink/renderer/core/dom/slot_assignment_recalc_in_progress_scope.h"
 #include "third_party/blink/renderer/core/dom/static_node_list.h"
 #include "third_party/blink/renderer/core/dom/text.h"
 #include "third_party/blink/renderer/core/dom/xml_document.h"
@@ -77,6 +78,7 @@
 #include "third_party/blink/renderer/core/editing/serializers/serialization.h"
 #include "third_party/blink/renderer/core/fileapi/file.h"
 #include "third_party/blink/renderer/core/frame/frame.h"
+#include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/location.h"
 #include "third_party/blink/renderer/core/frame/remote_frame.h"
@@ -623,6 +625,24 @@ void InspectorDOMAgent::Unbind(Node* node) {
   cached_child_count_.erase(id);
 }
 
+Node* InspectorDOMAgent::NodeForBackendId(int backend_node_id) const {
+  Node* node = DOMNodeIds::NodeForId(backend_node_id);
+  if (!node) {
+    return nullptr;
+  }
+  // Backend node ids are renderer-process-global, so they can also resolve
+  // into documents of other targets sharing the process (e.g. same-site
+  // popups). Keep the session inside its target. Check the execution context
+  // rather than the document's frame, so that nodes of frameless documents
+  // owned by an inspected frame (e.g. <template> content) still resolve.
+  auto* window = DynamicTo<LocalDOMWindow>(node->GetExecutionContext());
+  if (!window || !window->GetFrame() ||
+      !inspected_frames_->Contains(window->GetFrame())) {
+    return nullptr;
+  }
+  return node;
+}
+
 protocol::Response InspectorDOMAgent::AssertNode(int node_id, Node*& node) {
   node = NodeForId(node_id);
   if (!node)
@@ -640,7 +660,7 @@ protocol::Response InspectorDOMAgent::AssertNode(
   }
 
   if (backend_node_id.has_value()) {
-    node = DOMNodeIds::NodeForId(backend_node_id.value());
+    node = NodeForBackendId(backend_node_id.value());
     return !node ? protocol::Response::ServerError(
                        "No node found for given backend id")
                  : protocol::Response::Success();
@@ -1046,11 +1066,28 @@ protocol::Response InspectorDOMAgent::getTopLayerElements(
     return protocol::Response::ServerError("DOM agent hasn't been enabled");
 
   *result = std::make_unique<protocol::Array<int>>();
-  for (const auto& document : Documents()) {
+  const HeapVector<Member<Document>> documents = Documents();
+  // Pushing a node to the frontend can serialize <slot> elements, which
+  // recalculates the slot assignment. That can remove elements from the top
+  // layer, e.g. the ::backdrop of a dialog that is no longer slotted. So push
+  // from a copy of each list, and do it for all documents before collecting
+  // any ids, since pushing a node in a subframe also serializes its ancestors
+  // in the parent document.
+  for (const auto& document : documents) {
+    const HeapVector<Member<Element>> elements = document->TopLayerElements();
+    for (const auto& element : elements) {
+      if (element->IsInTopLayer()) {
+        PushNodePathToFrontend(element);
+      }
+    }
+  }
+  // Report the elements that are in the top layer now. Looking up a bound id
+  // has no side effects, so the lists cannot change during this pass.
+  for (const auto& document : documents) {
     for (const auto& element : document->TopLayerElements()) {
-      int node_id = PushNodePathToFrontend(element);
-      if (node_id)
+      if (int node_id = BoundNodeId(element)) {
         (*result)->emplace_back(node_id);
+      }
     }
   }
 
@@ -1888,7 +1925,7 @@ protocol::Response InspectorDOMAgent::getNodeForLocation(
       HitTestRequest::kMove | HitTestRequest::kReadOnly |
       HitTestRequest::kAllowChildFrameContent;
   if (optional_ignore_pointer_events_none.value_or(false)) {
-    hit_type |= HitTestRequest::kIgnorePointerEventsNone;
+    hit_type |= HitTestRequest::kIgnorePointerEvents;
   }
   HitTestRequest request(hit_type);
   HitTestLocation location(document->View()->DocumentToFrame(document_point));
@@ -1929,7 +1966,7 @@ protocol::Response InspectorDOMAgent::resolveNode(
   if (node_id.has_value()) {
     node = NodeForId(node_id.value());
   } else {
-    node = DOMNodeIds::NodeForId(backend_node_id.value());
+    node = NodeForBackendId(backend_node_id.value());
   }
 
   if (!node)
@@ -2585,8 +2622,8 @@ std::unique_ptr<protocol::DOM::Node> InspectorDOMAgent::BuildObjectForNode(
 
     if (std::optional<AdProvenance> ad_provenance =
             element->GetAdProvenance()) {
-      value->setAdProvenance(
-          CreateAdProvenanceProtocolObject(*element, *ad_provenance));
+      value->setAdProvenance(CreateAdProvenanceProtocolObject(
+          inspected_frames_->Root()->GetAdTracker(), *ad_provenance));
     }
 
     if (auto* template_element = DynamicTo<HTMLTemplateElement>(*element)) {
@@ -2762,9 +2799,8 @@ InspectorDOMAgent::BuildDistributedNodesForSlot(HTMLSlotElement* slot_element) {
   // while a slot assignment recalc is already running (e.g. a paused debugger
   // session inspecting DOM). Synchronous protocol commands still recalc on
   // demand, including for detached trees.
-  const bool skip_recalc =
-      suppress_slot_assignment_recalc_ ||
-      slot_element->GetDocument().IsInSlotAssignmentRecalc();
+  const bool skip_recalc = suppress_slot_assignment_recalc_ ||
+                           SlotAssignmentRecalcInProgressScope::IsActive();
   const HeapVector<Member<Node>>& nodes =
       skip_recalc ? slot_element->AssignedNodesNoRecalc()
                   : slot_element->AssignedNodes();
@@ -3266,7 +3302,8 @@ void InspectorDOMAgent::UpdateAdRelatedState(
   CHECK(ad_provenance);
 
   GetFrontend()->adRelatedStateUpdated(
-      nodeId, CreateAdProvenanceProtocolObject(node, *ad_provenance));
+      nodeId, CreateAdProvenanceProtocolObject(
+                  inspected_frames_->Root()->GetAdTracker(), *ad_provenance));
 }
 
 void InspectorDOMAgent::UpdateAffectedByStartingStylesFlag(

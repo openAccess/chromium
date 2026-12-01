@@ -26,6 +26,7 @@ import android.provider.Browser;
 import android.view.MotionEvent;
 import android.view.View;
 
+import androidx.annotation.VisibleForTesting;
 import androidx.browser.customtabs.CustomTabsIntent;
 
 import org.chromium.base.IntentUtils;
@@ -44,8 +45,10 @@ import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
 import org.chromium.chrome.browser.auxiliary_search.AuxiliarySearchController;
 import org.chromium.chrome.browser.auxiliary_search.AuxiliarySearchControllerFactory;
 import org.chromium.chrome.browser.auxiliary_search.AuxiliarySearchMetrics;
+import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider;
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider.CustomTabsUiType;
 import org.chromium.chrome.browser.browserservices.intents.SessionHolder;
+import org.chromium.chrome.browser.compositor.CompositorViewHolder;
 import org.chromium.chrome.browser.customtabs.content.CustomTabActivityNavigationController.FinishReason;
 import org.chromium.chrome.browser.customtabs.content.CustomTabActivityTabProvider;
 import org.chromium.chrome.browser.customtabs.features.desktop_popup_header.PopupBoundsAdjuster;
@@ -54,7 +57,7 @@ import org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbar;
 import org.chromium.chrome.browser.document.ChromeLauncherActivity;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.history.HistoryManager;
+import org.chromium.chrome.browser.history.HistoryFeatures;
 import org.chromium.chrome.browser.history.HistoryManagerUtils;
 import org.chromium.chrome.browser.history.HistoryTabHelper;
 import org.chromium.chrome.browser.merchant_viewer.PageInfoStoreInfoController.StoreInfoActionHandler;
@@ -123,7 +126,7 @@ public class CustomTabActivity extends BaseCustomTabActivity {
 
     private void maybeCreateHistoryTabHelper(Tab tab) {
         var intentDataProvider = assumeNonNull(getIntentDataProvider());
-        if (!HistoryManager.isAppSpecificHistoryEnabled() || intentDataProvider.isAuthTab()) {
+        if (!HistoryFeatures.isAppSpecificHistoryEnabled() || intentDataProvider.isAuthTab()) {
             return;
         }
         String appId = intentDataProvider.getClientPackageNameIdentitySharing();
@@ -152,11 +155,33 @@ public class CustomTabActivity extends BaseCustomTabActivity {
         }
     }
 
+    /**
+     * Opts a network-bound Custom Tab out of the Android 15+ Activity Security Model check for
+     * activity starts from below, so that the app that opened it (e.g. CaptivePortalLogin) can show
+     * its own activities above the tab.
+     *
+     * <p>The opt-out is not limited to the opener: any activity below this one in the same task can
+     * start activities above it. This relies on the callers that can set a target network (holders
+     * of MAINLINE_NETWORK_STACK or NETWORK_SETTINGS, see {@link
+     * CustomTabsConnection#extractTargetNetwork}) only opening network-bound Custom Tabs in trusted
+     * tasks.
+     */
+    @VisibleForTesting
+    static void maybeAllowCrossUidActivitySwitchFromBelow(
+            Activity activity, BrowserServicesIntentDataProvider provider) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return;
+        if (!provider.hasTargetNetwork()) return;
+        activity.setAllowCrossUidActivitySwitchFromBelow(true);
+    }
+
     @Override
     public void performPreInflationStartup() {
         super.performPreInflationStartup();
         var savedInstanceState = getSavedInstanceState();
-        mTimeoutHandler = new CustomTabActivityTimeoutHandler(this, this::finish, getIntent());
+        var intentDataProvider = assertNonNull(getIntentDataProvider());
+        maybeAllowCrossUidActivitySwitchFromBelow(this, intentDataProvider);
+        mTimeoutHandler =
+                new CustomTabActivityTimeoutHandler(this, this::finish, intentDataProvider);
 
         // If the activity is being recreated, #onEnterAnimationComplete() doesn't get called.
         // So, we need to manually set mIsEnterAnimationCompleted to true. See crbug.com/399194973.
@@ -165,7 +190,6 @@ public class CustomTabActivity extends BaseCustomTabActivity {
                 mIsEnterAnimationCompleted = true;
             }
         }
-        var intentDataProvider = assertNonNull(getIntentDataProvider());
         mOpenTimeRecorder =
                 new CustomTabsOpenTimeRecorder(
                         getLifecycleDispatcher(),
@@ -190,6 +214,18 @@ public class CustomTabActivity extends BaseCustomTabActivity {
         mRootUiCoordinator.getStatusBarColorController().updateStatusBarColor();
 
         var intentDataProvider = assumeNonNull(getIntentDataProvider());
+        int initialBackgroundColor =
+                intentDataProvider.getColorProvider().getInitialBackgroundColor();
+        if (intentDataProvider.isTrustedIntent()
+                && initialBackgroundColor != Color.TRANSPARENT
+                && !intentDataProvider.hasTranslucentBackgroundColor()) {
+            CompositorViewHolder compositorViewHolder = getCompositorViewHolderSupplier().get();
+            if (compositorViewHolder != null) {
+                compositorViewHolder
+                        .getCompositorView()
+                        .updateTempBackgroundColor(initialBackgroundColor);
+            }
+        }
         int toolbarColor = intentDataProvider.getColorProvider().getToolbarColor();
         // Not setting the task title and icon or setting them to null (pre-Android T) will preserve
         // the client app's title and icon.
@@ -224,23 +260,25 @@ public class CustomTabActivity extends BaseCustomTabActivity {
         // branch and leave the compositor view hidden indefinitely for navigations that
         // never emit FCP.
         int bg = intentDataProvider.getTranslucentBackgroundColor(this);
-        if (CustomTabIntentDataProvider.hasTranslucentBackgroundColor(getIntent())
+        if (intentDataProvider.hasTranslucentBackgroundColor()
                 && bg != SemanticColorUtils.getDefaultBgColor(this)) {
-            setContentVisibility(false);
             getWindow().setBackgroundDrawable(new ColorDrawable(bg));
-            PageLoadMetrics.addObserver(
-                    new PageLoadMetrics.Observer() {
-                        @Override
-                        public void onFirstContentfulPaint(
-                                WebContents webContents,
-                                long navigationId,
-                                long navigationStartMicros,
-                                long firstContentfulPaintMs) {
-                            setContentVisibility(true);
-                            PageLoadMetrics.removeObserver(this);
-                        }
-                    },
-                    true);
+            if (getSavedInstanceState() == null) {
+                setContentVisibility(false);
+                PageLoadMetrics.addObserver(
+                        new PageLoadMetrics.Observer() {
+                            @Override
+                            public void onFirstContentfulPaint(
+                                    WebContents webContents,
+                                    long navigationId,
+                                    long navigationStartMicros,
+                                    long firstContentfulPaintMs) {
+                                setContentVisibility(true);
+                                PageLoadMetrics.removeObserver(this);
+                            }
+                        },
+                        true);
+            }
         }
     }
 
@@ -251,8 +289,11 @@ public class CustomTabActivity extends BaseCustomTabActivity {
 
     @Override
     public void finishNativeInitialization() {
-        mConnection.showSignInToastIfNecessary(
-                getIntent(), SupplierUtils.asNonNull(getProfileProviderSupplier()));
+        if (getSavedInstanceState() == null) {
+            mConnection.showSignInToastIfNecessary(
+                    assumeNonNull(getIntentDataProvider()),
+                    SupplierUtils.asNonNull(getProfileProviderSupplier()));
+        }
 
         var windowAndroid = assertNonNull(getWindowAndroid());
         new CustomTabTrustedCdnPublisherUrlVisibility(
@@ -381,7 +422,7 @@ public class CustomTabActivity extends BaseCustomTabActivity {
             mPopupBoundsAdjuster.destroy();
             mPopupBoundsAdjuster = null;
         }
-        if (mTimeoutHandler != null) mTimeoutHandler.onDestroy();
+        if (mTimeoutHandler != null) mTimeoutHandler.onDestroy(this);
         super.onDestroyInternal();
     }
 
@@ -520,7 +561,7 @@ public class CustomTabActivity extends BaseCustomTabActivity {
             // Let the flow proceed to superclass for processing the action.
         } else if (id == R.id.open_history_menu_id) {
             // The menu is visible only when the app-specific history is enabled. Assert that.
-            assert HistoryManager.isAppSpecificHistoryEnabled();
+            assert HistoryFeatures.isAppSpecificHistoryEnabled();
             var profile = assertNonNull(getTabModelSelector().getCurrentModel().getProfile());
             var clientPackageName =
                     assertNonNull(
@@ -538,12 +579,19 @@ public class CustomTabActivity extends BaseCustomTabActivity {
         return super.onMenuOrKeyboardAction(id, fromMenu, menuItemData, triggeringMotion);
     }
 
-    @Override
-    public boolean dispatchTouchEvent(MotionEvent ev) {
+    public boolean canDeliverTouchInput() {
         // We should block touches while the enter animation is still running. An enter animation
         // that makes the Activity "appear" transparent for a long time may lead users to touch
         // elements on the webpage that's loaded within a currently invisible CCT.
         if (sBlockTouchesDuringEnterAnimation && !mIsEnterAnimationCompleted) {
+            return false;
+        }
+        return true;
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (!canDeliverTouchInput()) {
             return true;
         }
         // The overlay/tapjacking guard lives in BaseCustomTabActivity so the whole family
@@ -593,16 +641,28 @@ public class CustomTabActivity extends BaseCustomTabActivity {
     @Override
     protected boolean requiresFirstRunToBeCompleted(Intent intent) {
         // Custom Tabs can be used to open Chrome help pages before the ToS has been accepted.
-        if (CustomTabIntentDataProvider.isTrustedCustomTab(intent, mSession)
-                && IntentUtils.safeGetIntExtra(
-                                intent,
-                                CustomTabIntentDataProvider.EXTRA_UI_TYPE,
-                                CustomTabIntentDataProvider.CustomTabsUiType.DEFAULT)
-                        == CustomTabIntentDataProvider.CustomTabsUiType.INFO_PAGE) {
-            return false;
+        // Checked in #onCreateInternal (before IntentDataProvider exists; recreated launches have
+        // a stripped |intent| and must read saved state) and #onStart (after IntentDataProvider is
+        // built and savedInstanceState may have been cleared).
+        boolean isTrustedInfoPage;
+        var dataProvider = getIntentDataProvider();
+        var savedHolder = dataProvider == null ? getSavedDataHolder() : null;
+        if (dataProvider != null) {
+            isTrustedInfoPage = dataProvider.isTrustedIntent() && dataProvider.isInfoPage();
+        } else if (savedHolder != null) {
+            isTrustedInfoPage =
+                    savedHolder.mIsTrustedIntent
+                            && savedHolder.mUiType == CustomTabsUiType.INFO_PAGE;
+        } else {
+            isTrustedInfoPage =
+                    CustomTabIntentDataProvider.isTrustedCustomTab(intent, mSession)
+                            && IntentUtils.safeGetIntExtra(
+                                            intent,
+                                            CustomTabIntentDataProvider.EXTRA_UI_TYPE,
+                                            CustomTabsUiType.DEFAULT)
+                                    == CustomTabsUiType.INFO_PAGE;
         }
-
-        return super.requiresFirstRunToBeCompleted(intent);
+        return isTrustedInfoPage ? false : super.requiresFirstRunToBeCompleted(intent);
     }
 
     @Override
@@ -626,7 +686,7 @@ public class CustomTabActivity extends BaseCustomTabActivity {
 
         if (resultCode != Activity.RESULT_OK) return;
 
-        if (HistoryManager.isAppSpecificHistoryEnabled()
+        if (HistoryFeatures.isAppSpecificHistoryEnabled()
                 && requestCode == HistoryManagerUtils.HISTORY_REQUEST_CODE) {
             assert data != null;
             LoadUrlParams params =

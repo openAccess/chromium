@@ -87,8 +87,10 @@ MockCreditCardAccessManager::MockCreditCardAccessManager(
 
 MockCreditCardAccessManager::~MockCreditCardAccessManager() = default;
 
-MockAutofillDriver::MockAutofillDriver(TestAutofillClient* client)
-    : TestAutofillDriver(client) {
+MockAutofillDriver::MockAutofillDriver(
+    TestAutofillClient* client,
+    base::PassKey<TestAutofillDriverFactory> pass_key)
+    : TestAutofillDriver(client, pass_key) {
   ON_CALL(*this, ApplyFormAction)
       .WillByDefault(
           [this](mojom::FormActionType action_type,
@@ -171,8 +173,7 @@ void AutofillMetricsBaseTest::SetUpHelper() {
   payments_autofill_client().set_autofill_offer_manager(
       std::make_unique<AutofillOfferManager>(&paydm()));
 
-  CreateAutofillDriver();
-  autofill_driver().SetLocalFrameToken(test::MakeLocalFrameToken());
+  CreateAndActivateAutofillDriver();
 
 #if !BUILDFLAG(IS_IOS)
   test_api(*autofill_manager().GetCreditCardAccessManager())

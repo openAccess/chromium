@@ -11,6 +11,12 @@
 
 namespace autofill::autofill_metrics {
 
+void LogCardholderNameUpdateFlowEligibility(
+    CardholderNameUpdateFlowEligibility eligibility) {
+  base::UmaHistogramEnumeration("Autofill.CardholderNameUpdateFlow.Eligibility",
+                                eligibility);
+}
+
 void LogCardholderNameUpdateFlowPromptOffer(SaveCardPromptOffer offer) {
   base::UmaHistogramEnumeration("Autofill.CardholderNameUpdateFlow.PromptOffer",
                                 offer);
@@ -37,6 +43,19 @@ void LogGetDetailsForUpdateCardRequestResultAndLatency(
       base::StrCat(
           {"Autofill.CardholderNameUpdateFlow.GetDetailsForUpdateCardRequest."
            "Latency",
+           PaymentsRpcResultToMetricsSuffix(result)}),
+      latency);
+}
+
+void LogUpdateCardRequestResultAndLatency(
+    payments::PaymentsAutofillClient::PaymentsRpcResult result,
+    base::TimeDelta latency) {
+  base::UmaHistogramEnumeration(
+      "Autofill.CardholderNameUpdateFlow.UpdateCardRequest.Result",
+      GetPaymentsRpcResultMetric(result));
+  base::UmaHistogramMediumTimes(
+      base::StrCat(
+          {"Autofill.CardholderNameUpdateFlow.UpdateCardRequest.Latency",
            PaymentsRpcResultToMetricsSuffix(result)}),
       latency);
 }

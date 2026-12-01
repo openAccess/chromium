@@ -29,6 +29,7 @@
 #include "chrome/renderer/accessibility/phrase_segmentation/dependency_parser_model.h"
 #include "chrome/renderer/accessibility/read_anything/read_aloud_app_model.h"
 #include "chrome/renderer/accessibility/read_anything/read_anything_distiller.h"
+#include "chrome/renderer/accessibility/read_anything/read_anything_distiller_factory.h"
 #include "chrome/renderer/accessibility/read_anything/read_anything_test_utils.h"
 #include "components/translate/core/common/translate_features.h"
 #include "components/ukm/test_ukm_recorder.h"
@@ -167,6 +168,10 @@ class MockReadAnythingUntrustedPageHandler
               (override));
   MOCK_METHOD(void, OnReadAloudAudioStateChange, (bool playing), (override));
   MOCK_METHOD(void, OnAiPlaybackStateChanged, (bool enabled), (override));
+  MOCK_METHOD(void,
+              OnAiPlaybackFeedback,
+              (read_anything::mojom::AiPlaybackFeedbackPtr feedback),
+              (override));
   MOCK_METHOD(void, LogExtensionState, (), (override));
   MOCK_METHOD(void,
               OnDistillationStatus,
@@ -339,6 +344,21 @@ class ReadAnythingAppControllerTest : public testing::Test {
   // kReadAnythingDistillerRefactor.
   ReadAnythingDistiller* active_distiller() {
     return controller_->active_distiller_.get();
+  }
+
+  // Replaces the controller's distiller factory with a `FactoryT`, built with
+  // the same arguments the controller uses. Used for
+  // kReadAnythingDistillerRefactor.
+  template <typename FactoryT>
+  void SetDistillerFactory() {
+    controller_->active_distiller_.reset();
+    controller_->distiller_factory_ = std::make_unique<FactoryT>(
+        /*render_frame=*/nullptr,
+        base::BindRepeating(&ReadAnythingAppModel::is_screen_ai_service_ready,
+                            base::Unretained(&controller_->model_)),
+        base::BindRepeating(
+            &ReadAnythingAppController::RequestReadabilityDistillation,
+            controller_->weak_ptr_factory_.GetWeakPtr()));
   }
 
   // Delivers pending replies from the page handler to the controller.
@@ -1528,6 +1548,55 @@ TEST_F(ReadAnythingAppControllerTest, GetHtmlTag_PDF) {
   EXPECT_EQ("span", controller().GetHtmlTag(1));
   EXPECT_EQ("h1", controller().GetHtmlTag(2));
   EXPECT_EQ("h2", controller().GetHtmlTag(3));
+}
+
+TEST_F(ReadAnythingAppControllerTest, GetHtmlTag_PDFImage_HeuristicsEnabled) {
+  base::test::ScopedFeatureList feature_list(
+      features::kPdfAccessibilityHeuristicEnhancements);
+  controller().OnActiveAXTreeIDChanged(tree_id_, ukm::kInvalidSourceId,
+                                       /*is_pdf=*/true);
+
+  ui::AXTreeUpdate update;
+  test::SetUpdateTreeID(&update, tree_id_);
+  ui::AXNodeData image_node;
+  image_node.id = 2;
+  image_node.role = ax::mojom::Role::kImage;
+
+  ui::AXNodeData root;
+  root.id = 1;
+  root.child_ids = {image_node.id};
+  root.role = ax::mojom::Role::kPdfRoot;
+  update.root_id = root.id;
+  update.nodes = {std::move(root), std::move(image_node)};
+  AccessibilityEventReceived({std::move(update)});
+
+  OnAXTreeDistilled(tree_id_, {});
+  EXPECT_EQ("img", controller().GetHtmlTag(2));
+}
+
+TEST_F(ReadAnythingAppControllerTest, GetHtmlTag_PDFImage_HeuristicsDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      features::kPdfAccessibilityHeuristicEnhancements);
+  controller().OnActiveAXTreeIDChanged(tree_id_, ukm::kInvalidSourceId,
+                                       /*is_pdf=*/true);
+
+  ui::AXTreeUpdate update;
+  test::SetUpdateTreeID(&update, tree_id_);
+  ui::AXNodeData image_node;
+  image_node.id = 2;
+  image_node.role = ax::mojom::Role::kImage;
+
+  ui::AXNodeData root;
+  root.id = 1;
+  root.child_ids = {image_node.id};
+  root.role = ax::mojom::Role::kPdfRoot;
+  update.root_id = root.id;
+  update.nodes = {std::move(root), std::move(image_node)};
+  AccessibilityEventReceived({std::move(update)});
+
+  OnAXTreeDistilled(tree_id_, {});
+  EXPECT_EQ("span", controller().GetHtmlTag(2));
 }
 
 TEST_F(ReadAnythingAppControllerTest, GetHtmlTag_IncorrectlyFormattedPDF) {
@@ -6581,7 +6650,7 @@ TEST_F(ReadAnythingAppControllerTest, LogPageDuration_PdfInSidePanel) {
   base::HistogramTester histograms;
 
   model().SetIsPdf(true);
-  model().set_active_presentation_state(
+  model().set_web_ui_owner(
       read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
   model().set_page_start_time(base::TimeTicks::Now() - base::Seconds(15));
 
@@ -6616,7 +6685,7 @@ TEST_F(ReadAnythingAppControllerTest,
       "Accessibility.ReadAnything.PageDuration.WebPageInFullPage", 1);
   histograms.ExpectTotalCount(
       "Accessibility.ReadAnything.PageDuration.WebPageInSidePanel", 0);
-  EXPECT_EQ(model().active_presentation_state(),
+  EXPECT_EQ(model().web_ui_owner(),
             read_anything::mojom::ReadAnythingPresentationState::kInactive);
 }
 
@@ -6624,7 +6693,7 @@ TEST_F(ReadAnythingAppControllerTest, LogPageDuration_WebPageInFullPage) {
   base::HistogramTester histograms;
 
   model().SetIsPdf(false);
-  model().set_active_presentation_state(
+  model().set_web_ui_owner(
       read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
   model().set_page_start_time(base::TimeTicks::Now() - base::Seconds(30));
 
@@ -6633,7 +6702,7 @@ TEST_F(ReadAnythingAppControllerTest, LogPageDuration_WebPageInFullPage) {
   histograms.ExpectTotalCount(
       "Accessibility.ReadAnything.PageDuration.WebPageInFullPage", 1);
   EXPECT_FALSE(model().page_start_time().has_value());
-  EXPECT_EQ(model().active_presentation_state(),
+  EXPECT_EQ(model().web_ui_owner(),
             read_anything::mojom::ReadAnythingPresentationState::kInactive);
 }
 
@@ -7112,7 +7181,7 @@ TEST_F(ReadAnythingAppControllerTest,
   controller().OnReadingModeHidden(
       /*tab_active=*/true,
       read_anything::mojom::ReadAnythingPresentationState::kInactive);
-  model().set_active_presentation_state(
+  model().set_web_ui_owner(
       read_anything::mojom::ReadAnythingPresentationState::kUndefined);
 
   // Content drawn while a cold host loads isn't recorded until Reading Mode is
@@ -8202,6 +8271,79 @@ TEST_F(ReadAnythingAppControllerDistillerRefactorTest,
             ReadAnythingAppModel::DistillationMethod::kReadability);
   EXPECT_EQ(active_distiller()->GetDistillationMethod(),
             ReadAnythingAppModel::DistillationMethod::kReadability);
+}
+
+namespace {
+
+// A Screen2x distiller whose result never arrives, like one still waiting on
+// the ScreenAI service.
+class PendingScreen2xDistiller : public ReadAnythingDistiller {
+ public:
+  void Distill(const DistillationRequest& request) override {}
+  void Reset() override {}
+  bool IsDistillationInProgress() const override { return true; }
+  ReadAnythingAppModel::DistillationMethod GetDistillationMethod()
+      const override {
+    return ReadAnythingAppModel::DistillationMethod::kScreen2x;
+  }
+};
+
+// Creates PendingScreen2xDistiller for Screen2x, and the real distillers
+// otherwise.
+class PendingScreen2xDistillerFactory : public ReadAnythingDistillerFactory {
+ public:
+  using ReadAnythingDistillerFactory::ReadAnythingDistillerFactory;
+
+  std::unique_ptr<ReadAnythingDistiller> CreateDistiller(
+      ReadAnythingAppModel::DistillationMethod method,
+      ReadAnythingDistiller::DistillationCompleteCallback callback) override {
+    if (method == ReadAnythingAppModel::DistillationMethod::kScreen2x) {
+      return std::make_unique<PendingScreen2xDistiller>();
+    }
+    return ReadAnythingDistillerFactory::CreateDistiller(method,
+                                                         std::move(callback));
+  }
+};
+
+}  // namespace
+
+TEST_F(ReadAnythingAppControllerDistillerRefactorTest,
+       NavigatingDuringScreen2xDistillation_DoesNotStayPaused) {
+  SetDistillerFactory<PendingScreen2xDistillerFactory>();
+
+  // Start a Screen2x distillation on a PDF.
+  ui::AXTreeID pdf_tree = ui::AXTreeID::CreateNewAXTreeID();
+  AddTree(pdf_tree);
+  controller().OnActiveAXTreeIDChanged(pdf_tree, ukm::kInvalidSourceId,
+                                       /*is_pdf=*/true);
+  ASSERT_TRUE(controller().IsUpdateProcessingPaused());
+
+  // Before it finishes, navigate to a page that uses Readability. This
+  // replaces the Screen2x distiller, so its result never arrives.
+  UseReadability();
+  ui::AXTreeID web_tree = ui::AXTreeID::CreateNewAXTreeID();
+  AddTree(web_tree);
+  ReadabilityReply& reply = ExpectReadabilityRequest();
+  controller().OnActiveAXTreeIDChanged(web_tree, ukm::kInvalidSourceId,
+                                       /*is_pdf=*/false);
+  page_handler_.FlushForTesting();
+  Reply(reply, read_anything::mojom::ReadabilityDistillationResult::kSuccess,
+        "Title", "<p>Body</p>");
+  EXPECT_FALSE(controller().IsUpdateProcessingPaused());
+
+  // Link clicks reach the browser.
+  EXPECT_CALL(page_handler_, OnLinkClicked(web_tree, 2)).Times(1);
+  controller().OnLinkClicked(2);
+  page_handler_.FlushForTesting();
+
+  // A later PDF starts distilling.
+  ui::AXTreeID next_pdf_tree = ui::AXTreeID::CreateNewAXTreeID();
+  AddTree(next_pdf_tree);
+  controller().OnActiveAXTreeIDChanged(next_pdf_tree, ukm::kInvalidSourceId,
+                                       /*is_pdf=*/true);
+  EXPECT_EQ(active_distiller()->GetDistillationMethod(),
+            ReadAnythingAppModel::DistillationMethod::kScreen2x);
+  EXPECT_FALSE(model().requires_distillation());
 }
 
 TEST_F(ReadAnythingAppControllerDistillerRefactorTest,

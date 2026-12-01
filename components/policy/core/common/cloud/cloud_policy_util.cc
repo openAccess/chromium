@@ -4,6 +4,8 @@
 
 #include "components/policy/core/common/cloud/cloud_policy_util.h"
 
+#include <string_view>
+
 #include "base/strings/strcat.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/version_info/version_info.h"
@@ -164,7 +166,8 @@ std::string GetMachineName() {
   DWORD size = std::size(computer_name);
   if (::GetComputerNameW(computer_name, &size)) {
     std::string result;
-    bool conversion_successful = base::WideToUTF8(computer_name, size, &result);
+    bool conversion_successful =
+        base::WideToUTF8(std::wstring_view(computer_name, size), &result);
     DCHECK(conversion_successful);
     return result;
   }
@@ -302,7 +305,8 @@ std::string GetDeviceFqdn() {
   if (::GetComputerNameExW(ComputerNameDnsFullyQualified, &result_wstr[0],
                            &size)) {
     std::string result;
-    if (base::WideToUTF8(result_wstr.data(), size, &result)) {
+    if (base::WideToUTF8(std::wstring_view(result_wstr).substr(0, size),
+                         &result)) {
       return result;
     }
   }
@@ -315,9 +319,9 @@ std::string GetDeviceFqdn() {
 std::string GetNetworkName(NetworkNameCache* network_name_cache) {
   if (!base::FeatureList::IsEnabled(kUseCachedNetworkName)) {
 #if BUILDFLAG(IS_WIN)
-    // TODO(crbug.com/585174438): Re-enable once the network name query is made
-    // asynchronous. On Windows 11 24H2+, the synchronous WLAN API calls made by
-    // `net::GetWifiSSID()` can hang the calling thread.
+    // On Windows 11 24H2+, the synchronous WLAN API calls made by
+    // `net::GetWifiSSID()` can hang the calling thread, so skip querying it
+    // when the `kUseCachedNetworkName` kill switch is disabled.
     if (base::win::GetVersion() >= base::win::Version::WIN11_24H2) {
       return std::string();
     }

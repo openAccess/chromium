@@ -48,6 +48,7 @@
 #include "chrome/browser/glic/host/context/glic_sharing_manager_impl.h"
 #endif
 
+class BrowserWindowInterface;
 class GlobalBrowserCollection;
 class Profile;
 
@@ -58,10 +59,10 @@ class TabInterface;
 namespace glic {
 class ContextualCueingService;
 class EmptyEmbedderDelegate;
+class GlicActuationLocalityTracker;
 class GlicExperimentalTriggeringManager;
 class GlicGeminiEnterpriseManager;
 class GlicInstanceObserver;
-class GlicMetrics;
 class GlicProviderSpec;
 class GlicSkillsManagerImpl;
 class GlicUiEmbedder;
@@ -139,6 +140,9 @@ class GlicInstanceImpl : public GlicInstance,
                            ukm::SourceId source_id) = 0;
     virtual void OnUserInputSubmitted(ukm::SourceId source_id) = 0;
     virtual void OnFreOptInShown(ukm::SourceId source_id) = 0;
+    // Called when the user left one of this instance's panels. See
+    // `GlicUiEmbedder::Delegate::OnUserLeftPanel()`.
+    virtual void OnUserLeftPanel(BrowserWindowInterface& window) = 0;
 
     // Called to create a new web contents for the glic instance.
     virtual std::unique_ptr<GlicWebContentsManager>
@@ -149,7 +153,6 @@ class GlicInstanceImpl : public GlicInstance,
       Profile* profile,
       InstanceId instance_id,
       base::WeakPtr<InstanceCoordinatorDelegate> coordinator_delegate,
-      GlicMetrics* metrics,
       ContextualCueingService* contextual_cueing_service);
   ~GlicInstanceImpl() override;
 
@@ -236,7 +239,7 @@ class GlicInstanceImpl : public GlicInstance,
   void UnbindTab(tabs::TabInterface* tab);
   GlicUiEmbedder* GetEmbedderForTab(tabs::TabInterface* tab);
   bool ContextAccessIndicatorEnabled();
-  void CloseAllEmbedders();
+  void CloseAllEmbedders(const CloseOptions& options);
   Host& host() override;
 
   // GlicInstance:
@@ -314,6 +317,7 @@ class GlicInstanceImpl : public GlicInstance,
       override;
   void CreateGeminiEnterpriseHandler(
       mojo::PendingReceiver<mojom::GeminiEnterpriseHandler> receiver) override;
+  GlicActuationLocalityTracker& actuation_locality_tracker() override;
   // GlicUiEmbedder::Delegate:
 
   void OnEmbedderWindowActivationChanged(bool has_focus) override;
@@ -324,6 +328,7 @@ class GlicInstanceImpl : public GlicInstance,
   // Notifies that the embedder has closed. Guaranteed to be called for all
   // close sources.
   void DidCloseFor(EmbedderKey key, EmbedderCloseReason reason) override;
+  void OnUserLeftPanel(BrowserWindowInterface& window) override;
   void UpdatePanelState() override;
   // Opens the floating UI for this instance
   void Detach(tabs::TabInterface& tab) override;
@@ -354,6 +359,7 @@ class GlicInstanceImpl : public GlicInstance,
   class GlicFloatingUi* GetFloatingUiForTesting();
 #endif
   tabs::TabInterface* GetActiveEmbedderTabForTesting();
+  void SetActiveEmbedderForTesting(std::optional<EmbedderKey> new_key);
   std::string DescribeForTesting();
   bool is_offscreen_rendering_active_for_testing() const {
     return offscreen_rendering_controller_.is_active();
@@ -435,6 +441,7 @@ class GlicInstanceImpl : public GlicInstance,
   // already exist.
   void EnsureHostAwake();
 
+  tabs::TabInterface* FindForegroundTabToActivate() const;
   void MaybeActivateForegroundEmbedder();
   void MaybeRemoveBlankInstanceOnClose();
 
@@ -501,6 +508,10 @@ class GlicInstanceImpl : public GlicInstance,
   glic::EmptyEmbedderDelegate empty_embedder_delegate_;
   // `IsActive` can be called by `host_`, so the member needs to outlive it.
   bool is_active_ = false;
+  // Declared before `host_` so `host_` (and its `GlicWebClientHandler`
+  // callback subscription) is destroyed before the tracker, and after
+  // `observers_` so the tracker's `ScopedObservation` unregisters first.
+  std::unique_ptr<GlicActuationLocalityTracker> actuation_locality_tracker_;
   Host host_;
   // Never null
   mojom::ConversationInfoPtr conversation_info_ =

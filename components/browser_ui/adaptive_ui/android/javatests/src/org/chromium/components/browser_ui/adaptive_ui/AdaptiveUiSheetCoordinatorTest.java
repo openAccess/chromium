@@ -9,12 +9,15 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -29,11 +32,13 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.activity.OnBackPressedCallback;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -44,11 +49,16 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowInstrumentation;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowSystemClock;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.components.browser_ui.adaptive_ui.AdaptiveUiProperties.CloseButtonVisibility;
+import org.chromium.components.browser_ui.adaptive_ui.AdaptiveUiProperties.Delegate;
+import org.chromium.components.browser_ui.adaptive_ui.AdaptiveUiProperties.SecondaryButtonBehavior;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetContent;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetContent.HeightMode;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.SheetState;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.StateChangeReason;
@@ -67,18 +77,29 @@ import java.util.Set;
 @RunWith(BaseRobolectricTestRunner.class)
 @Config(manifest = Config.NONE)
 public class AdaptiveUiSheetCoordinatorTest {
+    private static final int TALL_CONTENT_HEIGHT_PX = 3000;
+
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     @Mock private BottomSheetController mBottomSheetController;
     @Mock private BottomSheetContent mOtherSheetContent;
+    @Mock private Delegate mDelegate;
 
     private Activity mActivity;
+    private boolean mInitialInTouchMode;
     private int mShownCount;
     private final List<Integer> mSheetDismissals = new ArrayList<>();
 
     @Before
     public void setUp() {
         mActivity = Robolectric.buildActivity(Activity.class).setup().get();
+        mInitialInTouchMode = mActivity.getWindow().getDecorView().isInTouchMode();
+    }
+
+    @After
+    public void tearDown() {
+        ShadowInstrumentation.getInstrumentation().setInTouchMode(mInitialInTouchMode);
+        mActivity.finish();
     }
 
     private AdaptiveUiSheetCoordinator createContent(PropertyModel model) {
@@ -87,20 +108,10 @@ public class AdaptiveUiSheetCoordinatorTest {
 
     private AdaptiveUiSheetCoordinator createContent(
             PropertyModel model, @AdaptiveUiScope int scope) {
-        return createContent(model, scope, /* isUserInitiated= */ false, UserCriticalFeature.NONE);
-    }
-
-    private AdaptiveUiSheetCoordinator createContent(
-            PropertyModel model,
-            @AdaptiveUiScope int scope,
-            boolean isUserInitiated,
-            @UserCriticalFeature int userCriticalFeature) {
         return new AdaptiveUiSheetCoordinator(
                 mActivity,
                 model,
                 scope,
-                isUserInitiated,
-                userCriticalFeature,
                 mBottomSheetController,
                 () -> mShownCount++,
                 mSheetDismissals::add);
@@ -126,6 +137,81 @@ public class AdaptiveUiSheetCoordinatorTest {
     }
 
     // ---------------------------------------------------------------------------------------
+    // Sheet heights.
+    // ---------------------------------------------------------------------------------------
+
+    @Test
+    public void testFullInitialState_wrapsContentWithoutHalfState() {
+        AdaptiveUiSheetCoordinator content = createContent(newModelBuilder().build());
+
+        assertEquals(HeightMode.DISABLED, content.getHalfHeightRatio(), 0f);
+        assertEquals(HeightMode.WRAP_CONTENT, content.getFullHeightRatio(), 0f);
+    }
+
+    @Test
+    public void testFullInitialState_ignoresCustomHalfRatio() {
+        AdaptiveUiSheetCoordinator content =
+                createContent(
+                        newModelBuilder()
+                                .with(AdaptiveUiProperties.SHEET_HALF_HEIGHT_RATIO, 0.5f)
+                                .build());
+
+        assertEquals(HeightMode.DISABLED, content.getHalfHeightRatio(), 0f);
+    }
+
+    @Test
+    public void testExplicitFullInitialState_matchesDefault() {
+        AdaptiveUiSheetCoordinator content =
+                createContent(
+                        newModelBuilder()
+                                .with(AdaptiveUiProperties.SHEET_INITIAL_STATE, SheetState.FULL)
+                                .with(AdaptiveUiProperties.SHEET_HALF_HEIGHT_RATIO, 0.5f)
+                                .build());
+
+        assertEquals(HeightMode.DISABLED, content.getHalfHeightRatio(), 0f);
+        assertEquals(HeightMode.WRAP_CONTENT, content.getFullHeightRatio(), 0f);
+    }
+
+    @Test
+    public void testHalfInitialState_enablesHalfState() {
+        AdaptiveUiSheetCoordinator content =
+                createContent(
+                        newModelBuilder()
+                                .with(AdaptiveUiProperties.SHEET_INITIAL_STATE, SheetState.HALF)
+                                .build());
+
+        assertEquals(HeightMode.DEFAULT, content.getHalfHeightRatio(), 0f);
+        // Like a standard bottom sheet, the content keeps the full height and the sheet slides.
+        assertEquals(HeightMode.DEFAULT, content.getFullHeightRatio(), 0f);
+    }
+
+    @Test
+    public void testHalfInitialState_usesCustomRatios() {
+        AdaptiveUiSheetCoordinator content =
+                createContent(
+                        newModelBuilder()
+                                .with(AdaptiveUiProperties.SHEET_HALF_HEIGHT_RATIO, 0.5f)
+                                .with(AdaptiveUiProperties.SHEET_FULL_HEIGHT_RATIO, 0.9f)
+                                .with(AdaptiveUiProperties.SHEET_INITIAL_STATE, SheetState.HALF)
+                                .build());
+
+        assertEquals(0.5f, content.getHalfHeightRatio(), 0f);
+        assertEquals(0.9f, content.getFullHeightRatio(), 0f);
+    }
+
+    @Test
+    public void testHalfInitialState_fullRatioBelowDefaultHalfAsserts() {
+        AdaptiveUiSheetCoordinator content =
+                createContent(
+                        newModelBuilder()
+                                .with(AdaptiveUiProperties.SHEET_FULL_HEIGHT_RATIO, 0.5f)
+                                .with(AdaptiveUiProperties.SHEET_INITIAL_STATE, SheetState.HALF)
+                                .build());
+
+        assertThrows(AssertionError.class, content::getHalfHeightRatio);
+    }
+
+    // ---------------------------------------------------------------------------------------
     // Reflective coverage.
     // ---------------------------------------------------------------------------------------
 
@@ -145,14 +231,21 @@ public class AdaptiveUiSheetCoordinatorTest {
     public void testNonVisualSheetKeysAreExpectedSet() {
         Set<PropertyKey> expected =
                 Set.of(
+                        AdaptiveUiProperties.DELEGATE,
                         AdaptiveUiProperties.DIALOG_CONTENT_DESCRIPTION,
                         AdaptiveUiProperties.SHEET_OPENED_ACCESSIBILITY_STRING_ID,
                         AdaptiveUiProperties.SHEET_CLOSED_ACCESSIBILITY_STRING_ID,
+                        AdaptiveUiProperties.SHEET_INITIAL_STATE,
+                        AdaptiveUiProperties.SHEET_USER_INITIATED,
+                        AdaptiveUiProperties.SHEET_USER_CRITICAL,
+                        AdaptiveUiProperties.SHEET_HALF_HEIGHT_RATIO,
+                        AdaptiveUiProperties.SHEET_FULL_HEIGHT_RATIO,
+                        AdaptiveUiProperties.SHOW_SHEET_HANDLEBAR,
                         AdaptiveUiProperties.BACK_PRESS_HANDLER,
-                        AdaptiveUiProperties.ON_PRIMARY_BUTTON_CLICKED,
-                        AdaptiveUiProperties.ON_SECONDARY_BUTTON_CLICKED,
+                        AdaptiveUiProperties.CUSTOM_VIEW_SCROLLS_ITSELF,
+                        AdaptiveUiProperties.GESTURE_DISMISSAL_DISABLED,
                         AdaptiveUiProperties.PRIMARY_BUTTON_KEEPS_OPEN,
-                        AdaptiveUiProperties.SECONDARY_BUTTON_KEEPS_OPEN,
+                        AdaptiveUiProperties.SECONDARY_BUTTON_BEHAVIOR,
                         AdaptiveUiProperties.BUTTON_TAP_PROTECTION_PERIOD_MS);
         assertEquals(expected, AdaptiveUiSheetViewBinder.NON_VISUAL_SHEET_KEYS);
     }
@@ -186,13 +279,11 @@ public class AdaptiveUiSheetCoordinatorTest {
 
     @Test
     public void testButtonTapProtection_DefaultOffAllowsImmediateClicks() {
-        int[] primaryClicks = new int[1];
+        Delegate primaryDelegate = mock(Delegate.class);
         PropertyModel primaryModel =
                 newModelBuilder()
                         .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
-                        .with(
-                                AdaptiveUiProperties.ON_PRIMARY_BUTTON_CLICKED,
-                                () -> primaryClicks[0]++)
+                        .with(AdaptiveUiProperties.DELEGATE, primaryDelegate)
                         .build();
         assertEquals(0L, primaryModel.get(AdaptiveUiProperties.BUTTON_TAP_PROTECTION_PERIOD_MS));
         AdaptiveUiSheetCoordinator primaryContent = createContent(primaryModel);
@@ -201,7 +292,7 @@ public class AdaptiveUiSheetCoordinatorTest {
         primaryObserver.onSheetContentChanged(primaryContent);
 
         find(primaryContent, R.id.adaptive_ui_sheet_primary_button).performClick();
-        assertEquals(1, primaryClicks[0]);
+        verify(primaryDelegate).onPrimaryButtonClicked();
         verify(mBottomSheetController)
                 .hideContent(
                         primaryContent,
@@ -211,13 +302,11 @@ public class AdaptiveUiSheetCoordinatorTest {
 
         clearInvocations(mBottomSheetController);
 
-        int[] secondaryClicks = new int[1];
+        Delegate secondaryDelegate = mock(Delegate.class);
         PropertyModel secondaryModel =
                 newModelBuilder()
                         .with(AdaptiveUiProperties.SECONDARY_BUTTON_TEXT, "Secondary")
-                        .with(
-                                AdaptiveUiProperties.ON_SECONDARY_BUTTON_CLICKED,
-                                () -> secondaryClicks[0]++)
+                        .with(AdaptiveUiProperties.DELEGATE, secondaryDelegate)
                         .build();
         AdaptiveUiSheetCoordinator secondaryContent = createContent(secondaryModel);
         BottomSheetObserver secondaryObserver = showAndCaptureObserver(secondaryContent);
@@ -225,7 +314,7 @@ public class AdaptiveUiSheetCoordinatorTest {
         secondaryObserver.onSheetContentChanged(secondaryContent);
 
         find(secondaryContent, R.id.adaptive_ui_sheet_secondary_button).performClick();
-        assertEquals(1, secondaryClicks[0]);
+        verify(secondaryDelegate).onSecondaryButtonClicked();
         verify(mBottomSheetController)
                 .hideContent(
                         secondaryContent,
@@ -240,20 +329,15 @@ public class AdaptiveUiSheetCoordinatorTest {
 
     @Test
     public void testButtonTapProtection_BlocksQueuedAndPrematureTapsAndResetsTimer() {
-        int[] primaryClicks = new int[1];
-        int[] secondaryClicks = new int[1];
         PropertyModel model =
                 newModelBuilder()
                         .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
-                        .with(
-                                AdaptiveUiProperties.ON_PRIMARY_BUTTON_CLICKED,
-                                () -> primaryClicks[0]++)
                         .with(AdaptiveUiProperties.SECONDARY_BUTTON_TEXT, "Secondary")
                         .with(
-                                AdaptiveUiProperties.ON_SECONDARY_BUTTON_CLICKED,
-                                () -> secondaryClicks[0]++)
-                        .with(AdaptiveUiProperties.SECONDARY_BUTTON_KEEPS_OPEN, true)
+                                AdaptiveUiProperties.SECONDARY_BUTTON_BEHAVIOR,
+                                SecondaryButtonBehavior.ACTION_THEN_STAY_OPEN)
                         .with(AdaptiveUiProperties.BUTTON_TAP_PROTECTION_PERIOD_MS, 500L)
+                        .with(AdaptiveUiProperties.DELEGATE, mDelegate)
                         .build();
         AdaptiveUiSheetCoordinator content = createContent(model);
         BottomSheetObserver observer = showAndCaptureObserver(content);
@@ -264,8 +348,8 @@ public class AdaptiveUiSheetCoordinatorTest {
         ShadowSystemClock.advanceBy(Duration.ofSeconds(1));
         primary.performClick();
         secondary.performClick();
-        assertEquals(0, primaryClicks[0]);
-        assertEquals(0, secondaryClicks[0]);
+        verify(mDelegate, never()).onPrimaryButtonClicked();
+        verify(mDelegate, never()).onSecondaryButtonClicked();
         verify(mBottomSheetController, never()).hideContent(eq(content), anyBoolean(), anyInt());
 
         // Sheet becomes current and settles open at t0.
@@ -275,33 +359,33 @@ public class AdaptiveUiSheetCoordinatorTest {
 
         // Clicks at +0ms and +300ms are ignored and each resets the protection start timestamp.
         primary.performClick();
-        assertEquals(0, primaryClicks[0]);
+        verify(mDelegate, never()).onPrimaryButtonClicked();
 
         ShadowSystemClock.advanceBy(Duration.ofMillis(300));
         primary.performClick();
-        assertEquals(0, primaryClicks[0]);
+        verify(mDelegate, never()).onPrimaryButtonClicked();
 
         // At +600ms from show (300ms after the premature tap, <= 500ms), click is still blocked.
         ShadowSystemClock.advanceBy(Duration.ofMillis(300));
         primary.performClick();
-        assertEquals(0, primaryClicks[0]);
+        verify(mDelegate, never()).onPrimaryButtonClicked();
 
         // Exact inclusive boundary (+500ms since last tap) is also blocked and resets the timer.
         ShadowSystemClock.advanceBy(Duration.ofMillis(500));
         secondary.performClick();
-        assertEquals(0, secondaryClicks[0]);
+        verify(mDelegate, never()).onSecondaryButtonClicked();
 
         // Advancing +501ms allows the secondary click and restarts the protection window.
         ShadowSystemClock.advanceBy(Duration.ofMillis(501));
         secondary.performClick();
-        assertEquals(1, secondaryClicks[0]);
+        verify(mDelegate).onSecondaryButtonClicked();
         primary.performClick();
-        assertEquals(0, primaryClicks[0]);
+        verify(mDelegate, never()).onPrimaryButtonClicked();
 
         // Advancing another +501ms allows the primary click and dismisses the sheet.
         ShadowSystemClock.advanceBy(Duration.ofMillis(501));
         primary.performClick();
-        assertEquals(1, primaryClicks[0]);
+        verify(mDelegate).onPrimaryButtonClicked();
         verify(mBottomSheetController)
                 .hideContent(content, /* animate= */ true, StateChangeReason.INTERACTION_COMPLETE);
         content.destroy();
@@ -310,15 +394,15 @@ public class AdaptiveUiSheetCoordinatorTest {
 
     @Test
     public void testButtonTapProtection_CloseButtonAndBackPressUnaffected() {
-        int[] primaryClicks = new int[1];
+        Delegate closeDelegate = mock(Delegate.class);
         PropertyModel closeModel =
                 newModelBuilder()
-                        .with(AdaptiveUiProperties.SHOW_CLOSE_BUTTON, true)
-                        .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
                         .with(
-                                AdaptiveUiProperties.ON_PRIMARY_BUTTON_CLICKED,
-                                () -> primaryClicks[0]++)
+                                AdaptiveUiProperties.CLOSE_BUTTON_VISIBILITY,
+                                CloseButtonVisibility.SHOWN)
+                        .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
                         .with(AdaptiveUiProperties.BUTTON_TAP_PROTECTION_PERIOD_MS, 500L)
+                        .with(AdaptiveUiProperties.DELEGATE, closeDelegate)
                         .build();
         AdaptiveUiSheetCoordinator closeContent = createContent(closeModel);
         BottomSheetObserver closeObserver = showAndCaptureObserver(closeContent);
@@ -327,7 +411,7 @@ public class AdaptiveUiSheetCoordinatorTest {
         closeObserver.onSheetStateChanged(SheetState.FULL, StateChangeReason.NONE);
 
         find(closeContent, R.id.adaptive_ui_sheet_primary_button).performClick();
-        assertEquals(0, primaryClicks[0]);
+        verify(closeDelegate, never()).onPrimaryButtonClicked();
 
         find(closeContent, R.id.adaptive_ui_sheet_close_button).performClick();
         verify(mBottomSheetController)
@@ -336,13 +420,12 @@ public class AdaptiveUiSheetCoordinatorTest {
 
         clearInvocations(mBottomSheetController);
 
+        Delegate backDelegate = mock(Delegate.class);
         PropertyModel backModel =
                 newModelBuilder()
                         .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
-                        .with(
-                                AdaptiveUiProperties.ON_PRIMARY_BUTTON_CLICKED,
-                                () -> primaryClicks[0]++)
                         .with(AdaptiveUiProperties.BUTTON_TAP_PROTECTION_PERIOD_MS, 500L)
+                        .with(AdaptiveUiProperties.DELEGATE, backDelegate)
                         .build();
         AdaptiveUiSheetCoordinator backContent = createContent(backModel);
         BottomSheetObserver backObserver = showAndCaptureObserver(backContent);
@@ -351,7 +434,8 @@ public class AdaptiveUiSheetCoordinatorTest {
         backObserver.onSheetStateChanged(SheetState.FULL, StateChangeReason.NONE);
 
         find(backContent, R.id.adaptive_ui_sheet_primary_button).performClick();
-        assertEquals(0, primaryClicks[0]);
+        verify(backDelegate, never()).onPrimaryButtonClicked();
+        verify(closeDelegate, never()).onPrimaryButtonClicked();
 
         backContent.onBackPressed();
         verify(mBottomSheetController)
@@ -364,12 +448,11 @@ public class AdaptiveUiSheetCoordinatorTest {
 
     @Test
     public void testButtonTapProtection_BlocksDuringSlideInUntilSettled() {
-        int[] clicks = new int[1];
         PropertyModel model =
                 newModelBuilder()
                         .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
-                        .with(AdaptiveUiProperties.ON_PRIMARY_BUTTON_CLICKED, () -> clicks[0]++)
                         .with(AdaptiveUiProperties.BUTTON_TAP_PROTECTION_PERIOD_MS, 100L)
+                        .with(AdaptiveUiProperties.DELEGATE, mDelegate)
                         .build();
         AdaptiveUiSheetCoordinator content = createContent(model);
         BottomSheetObserver observer = showAndCaptureObserver(content);
@@ -381,12 +464,12 @@ public class AdaptiveUiSheetCoordinatorTest {
         observer.onSheetStateChanged(SheetState.SCROLLING, StateChangeReason.NONE);
         ShadowSystemClock.advanceBy(Duration.ofMillis(200));
         primary.performClick();
-        assertEquals(0, clicks[0]);
+        verify(mDelegate, never()).onPrimaryButtonClicked();
 
         observer.onSheetStateChanged(SheetState.PEEK, StateChangeReason.NONE);
         ShadowSystemClock.advanceBy(Duration.ofMillis(150));
         primary.performClick();
-        assertEquals(0, clicks[0]);
+        verify(mDelegate, never()).onPrimaryButtonClicked();
 
         observer.onSheetStateChanged(SheetState.FULL, StateChangeReason.NONE);
 
@@ -397,7 +480,7 @@ public class AdaptiveUiSheetCoordinatorTest {
 
         ShadowSystemClock.advanceBy(Duration.ofMillis(51));
         primary.performClick();
-        assertEquals(1, clicks[0]);
+        verify(mDelegate).onPrimaryButtonClicked();
         verify(mBottomSheetController)
                 .hideContent(content, /* animate= */ true, StateChangeReason.INTERACTION_COMPLETE);
         content.destroy();
@@ -406,13 +489,12 @@ public class AdaptiveUiSheetCoordinatorTest {
 
     @Test
     public void testButtonTapProtection_ReshowResetsPeriod() {
-        int[] clicks = new int[1];
         PropertyModel model =
                 newModelBuilder()
                         .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
-                        .with(AdaptiveUiProperties.ON_PRIMARY_BUTTON_CLICKED, () -> clicks[0]++)
                         .with(AdaptiveUiProperties.PRIMARY_BUTTON_KEEPS_OPEN, true)
                         .with(AdaptiveUiProperties.BUTTON_TAP_PROTECTION_PERIOD_MS, 500L)
+                        .with(AdaptiveUiProperties.DELEGATE, mDelegate)
                         .build();
         AdaptiveUiSheetCoordinator content = createContent(model);
         BottomSheetObserver observer = showAndCaptureObserver(content);
@@ -423,7 +505,7 @@ public class AdaptiveUiSheetCoordinatorTest {
 
         ShadowSystemClock.advanceBy(Duration.ofMillis(501));
         primary.performClick();
-        assertEquals(1, clicks[0]);
+        verify(mDelegate).onPrimaryButtonClicked();
         ShadowSystemClock.advanceBy(Duration.ofMillis(501));
 
         // Swapping into an already-open sheet (FULL) arms immediately without a state change.
@@ -431,17 +513,17 @@ public class AdaptiveUiSheetCoordinatorTest {
         observer.onSheetContentChanged(mOtherSheetContent);
         ShadowSystemClock.advanceBy(Duration.ofSeconds(1));
         primary.performClick();
-        assertEquals(1, clicks[0]);
+        verify(mDelegate).onPrimaryButtonClicked();
 
         when(mBottomSheetController.getSheetState()).thenReturn(SheetState.FULL);
         when(mBottomSheetController.getCurrentSheetContent()).thenReturn(content);
         observer.onSheetContentChanged(content);
         primary.performClick();
-        assertEquals(1, clicks[0]);
+        verify(mDelegate).onPrimaryButtonClicked();
 
         ShadowSystemClock.advanceBy(Duration.ofMillis(501));
         primary.performClick();
-        assertEquals(2, clicks[0]);
+        verify(mDelegate, times(2)).onPrimaryButtonClicked();
         ShadowSystemClock.advanceBy(Duration.ofMillis(501));
 
         // Hiding and re-opening while still current (no content swap) stays blocked through
@@ -450,31 +532,33 @@ public class AdaptiveUiSheetCoordinatorTest {
         observer.onSheetStateChanged(SheetState.HIDDEN, StateChangeReason.OMNIBOX_FOCUS);
         ShadowSystemClock.advanceBy(Duration.ofSeconds(1));
         primary.performClick();
-        assertEquals(2, clicks[0]);
+        verify(mDelegate, times(2)).onPrimaryButtonClicked();
 
         observer.onSheetStateChanged(SheetState.NONE, StateChangeReason.NONE);
         primary.performClick();
-        assertEquals(2, clicks[0]);
+        verify(mDelegate, times(2)).onPrimaryButtonClicked();
 
         observer.onSheetStateChanged(SheetState.SCROLLING, StateChangeReason.NONE);
         ShadowSystemClock.advanceBy(Duration.ofSeconds(1));
         primary.performClick();
-        assertEquals(2, clicks[0]);
+        verify(mDelegate, times(2)).onPrimaryButtonClicked();
 
         observer.onSheetStateChanged(SheetState.FULL, StateChangeReason.NONE);
         primary.performClick();
-        assertEquals(2, clicks[0]);
+        verify(mDelegate, times(2)).onPrimaryButtonClicked();
 
         ShadowSystemClock.advanceBy(Duration.ofMillis(501));
         primary.performClick();
-        assertEquals(3, clicks[0]);
+        verify(mDelegate, times(3)).onPrimaryButtonClicked();
     }
 
     @Test
     public void testFilterTouchForSecurity_DefaultFalse() {
         PropertyModel model =
                 newModelBuilder()
-                        .with(AdaptiveUiProperties.SHOW_CLOSE_BUTTON, true)
+                        .with(
+                                AdaptiveUiProperties.CLOSE_BUTTON_VISIBILITY,
+                                CloseButtonVisibility.SHOWN)
                         .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
                         .with(AdaptiveUiProperties.SECONDARY_BUTTON_TEXT, "Secondary")
                         .build();
@@ -493,22 +577,19 @@ public class AdaptiveUiSheetCoordinatorTest {
 
     @Test
     public void testFilterTouchForSecurity_EnabledFiltersObscuredTouchesOnActionButtonsOnly() {
-        int[] primaryClicks = new int[1];
-        int[] secondaryClicks = new int[1];
         PropertyModel model =
                 newModelBuilder()
-                        .with(AdaptiveUiProperties.SHOW_CLOSE_BUTTON, true)
-                        .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
                         .with(
-                                AdaptiveUiProperties.ON_PRIMARY_BUTTON_CLICKED,
-                                () -> primaryClicks[0]++)
+                                AdaptiveUiProperties.CLOSE_BUTTON_VISIBILITY,
+                                CloseButtonVisibility.SHOWN)
+                        .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
                         .with(AdaptiveUiProperties.PRIMARY_BUTTON_KEEPS_OPEN, true)
                         .with(AdaptiveUiProperties.SECONDARY_BUTTON_TEXT, "Secondary")
                         .with(
-                                AdaptiveUiProperties.ON_SECONDARY_BUTTON_CLICKED,
-                                () -> secondaryClicks[0]++)
-                        .with(AdaptiveUiProperties.SECONDARY_BUTTON_KEEPS_OPEN, true)
+                                AdaptiveUiProperties.SECONDARY_BUTTON_BEHAVIOR,
+                                SecondaryButtonBehavior.ACTION_THEN_STAY_OPEN)
                         .with(AdaptiveUiProperties.FILTER_TOUCH_FOR_SECURITY, true)
+                        .with(AdaptiveUiProperties.DELEGATE, mDelegate)
                         .build();
         AdaptiveUiSheetCoordinator content = createContent(model);
         View root = content.getContentView();
@@ -543,8 +624,8 @@ public class AdaptiveUiSheetCoordinatorTest {
         assertFalse(secondary.isPressed());
         assertTrue(secondary.dispatchTouchEvent(obscuredUp));
         ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
-        assertEquals(0, primaryClicks[0]);
-        assertEquals(0, secondaryClicks[0]);
+        verify(mDelegate, never()).onPrimaryButtonClicked();
+        verify(mDelegate, never()).onSecondaryButtonClicked();
 
         // Unobscured touch events (flags = 0) are not consumed by the security listener.
         long later = SystemClock.uptimeMillis();
@@ -556,8 +637,8 @@ public class AdaptiveUiSheetCoordinatorTest {
         secondary.dispatchTouchEvent(unobscuredDown);
         secondary.dispatchTouchEvent(unobscuredUp);
         ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
-        assertEquals(1, primaryClicks[0]);
-        assertEquals(1, secondaryClicks[0]);
+        verify(mDelegate).onPrimaryButtonClicked();
+        verify(mDelegate).onSecondaryButtonClicked();
 
         obscuredDown.recycle();
         obscuredUp.recycle();
@@ -589,14 +670,17 @@ public class AdaptiveUiSheetCoordinatorTest {
 
         // Header and button bar collapse because all of their children are gone.
         assertEquals(View.GONE, find(content, R.id.adaptive_ui_sheet_header).getVisibility());
-        assertAllChildrenGone(find(content, R.id.adaptive_ui_sheet_header));
+        assertAllChildrenGone(find(content, R.id.adaptive_ui_sheet_header_content));
         assertAllChildrenGone(find(content, R.id.adaptive_ui_sheet_button_bar));
         content.getContentView()
                 .measure(
                         View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
                         View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
         assertEquals(0, find(content, R.id.adaptive_ui_sheet_header).getMeasuredHeight());
-        assertEquals(0, find(content, R.id.adaptive_ui_sheet_button_bar).getMeasuredHeight());
+        // The button bar keeps the sheet's bottom margin, which it carries as bottom padding.
+        assertEquals(
+                getVerticalMargin(),
+                find(content, R.id.adaptive_ui_sheet_button_bar).getMeasuredHeight());
     }
 
     @Test
@@ -604,7 +688,9 @@ public class AdaptiveUiSheetCoordinatorTest {
         PropertyModel model =
                 newModelBuilder()
                         .with(AdaptiveUiProperties.TITLE, "Title")
-                        .with(AdaptiveUiProperties.SHOW_CLOSE_BUTTON, true)
+                        .with(
+                                AdaptiveUiProperties.CLOSE_BUTTON_VISIBILITY,
+                                CloseButtonVisibility.SHOWN)
                         .build();
         AdaptiveUiSheetCoordinator content = createContent(model);
         View root = content.getContentView();
@@ -618,10 +704,92 @@ public class AdaptiveUiSheetCoordinatorTest {
         View close = find(content, R.id.adaptive_ui_sheet_close_button);
 
         assertEquals(View.VISIBLE, header.getVisibility());
-        assertTrue(title.getBottom() <= header.getHeight());
-        int titleCenter = title.getTop() + title.getBottom();
-        int closeCenter = close.getTop() + close.getBottom();
+        assertTrue(topIn(header, title) + title.getHeight() <= header.getHeight());
+        // Without an icon, the close button is on the title's line, vertically centered with it.
+        int titleCenter = 2 * topIn(header, title) + title.getHeight();
+        int closeCenter = 2 * topIn(header, close) + close.getHeight();
         assertTrue(Math.abs(titleCenter - closeCenter) <= 1);
+        // The title stays horizontally centered in the sheet even with the close button shown.
+        int titleHorizontalCenter = 2 * leftIn(header, title) + title.getWidth();
+        assertTrue(Math.abs(titleHorizontalCenter - header.getWidth()) <= 1);
+    }
+
+    @Test
+    public void testHeader_IconTitleAndCloseButton_CloseAtTopAndTitleCentered() {
+        PropertyModel model =
+                newModelBuilder()
+                        .with(AdaptiveUiProperties.HEADER_ICON, new ColorDrawable(Color.RED))
+                        .with(AdaptiveUiProperties.TITLE, "Title")
+                        .with(
+                                AdaptiveUiProperties.CLOSE_BUTTON_VISIBILITY,
+                                CloseButtonVisibility.SHOWN)
+                        .build();
+        AdaptiveUiSheetCoordinator content = createContent(model);
+        View root = content.getContentView();
+        root.measure(
+                View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY));
+        root.layout(0, 0, 1000, 600);
+
+        View header = find(content, R.id.adaptive_ui_sheet_header);
+        View icon = find(content, R.id.adaptive_ui_sheet_icon);
+        View title = find(content, R.id.adaptive_ui_sheet_title);
+        View close = find(content, R.id.adaptive_ui_sheet_close_button);
+
+        // The close button is vertically centered on the icon's line, and the icon stays centered
+        // on the full width.
+        int iconCenter = 2 * topIn(header, icon) + icon.getHeight();
+        int closeCenter = 2 * topIn(header, close) + close.getHeight();
+        assertTrue(Math.abs(iconCenter - closeCenter) <= 1);
+        int iconHorizontalCenter = 2 * leftIn(header, icon) + icon.getWidth();
+        assertTrue(Math.abs(iconHorizontalCenter - header.getWidth()) <= 1);
+        assertEquals(
+                topIn(header, icon) + icon.getHeight() + getVerticalMargin(), topIn(header, title));
+        // With an icon, the title only needs its text height, so the gap stays 16dp.
+        assertEquals(0, ((TextView) title).getMinHeight());
+        int titleHorizontalCenter = 2 * leftIn(header, title) + title.getWidth();
+        assertTrue(Math.abs(titleHorizontalCenter - header.getWidth()) <= 1);
+
+        // Removing the title later also removes the gap below the icon.
+        model.set(AdaptiveUiProperties.TITLE, null);
+        assertEquals(0, ((ViewGroup.MarginLayoutParams) icon.getLayoutParams()).bottomMargin);
+    }
+
+    @Test
+    public void testHeader_IconWithoutTitle_AddsNoGapBelowIcon() {
+        PropertyModel model =
+                newModelBuilder()
+                        .with(AdaptiveUiProperties.HEADER_ICON, new ColorDrawable(Color.RED))
+                        .with(AdaptiveUiProperties.DESCRIPTION, "Description")
+                        .build();
+        AdaptiveUiSheetCoordinator content = createContent(model);
+        View root = content.getContentView();
+        root.measure(
+                View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY));
+        root.layout(0, 0, 1000, 600);
+
+        View header = find(content, R.id.adaptive_ui_sheet_header);
+        View icon = find(content, R.id.adaptive_ui_sheet_icon);
+        View description = find(content, R.id.adaptive_ui_sheet_description);
+
+        // The header ends right below the icon, and only the description's own top margin follows.
+        assertEquals(topIn(header, icon) + icon.getHeight(), header.getHeight());
+        assertEquals(header.getBottom() + getVerticalMargin(), topIn(root, description));
+    }
+
+    /** Returns the top of {@code view} relative to its ancestor {@code ancestor}. */
+    private static int topIn(View ancestor, View view) {
+        int top = 0;
+        for (View v = view; v != ancestor; v = (View) v.getParent()) top += v.getTop();
+        return top;
+    }
+
+    /** Returns the left of {@code view} relative to its ancestor {@code ancestor}. */
+    private static int leftIn(View ancestor, View view) {
+        int left = 0;
+        for (View v = view; v != ancestor; v = (View) v.getParent()) left += v.getLeft();
+        return left;
     }
 
     @Test
@@ -645,10 +813,12 @@ public class AdaptiveUiSheetCoordinatorTest {
     public void testGetSheetTypeReflectsPrecedence() {
         AdaptiveUiSheetCoordinator content =
                 createContent(
-                        newModelBuilder().build(),
-                        AdaptiveUiScope.TRANSIENT,
-                        /* isUserInitiated= */ true,
-                        UserCriticalFeature.ACCOUNT_PICKER);
+                        newModelBuilder()
+                                .with(AdaptiveUiProperties.SHEET_USER_INITIATED, true)
+                                .with(
+                                        AdaptiveUiProperties.SHEET_USER_CRITICAL,
+                                        UserCriticalFeature.ACCOUNT_PICKER)
+                                .build());
         BottomSheetType expected =
                 new BottomSheetType.Builder()
                         .setModal(/* isModal= */ true)
@@ -671,7 +841,9 @@ public class AdaptiveUiSheetCoordinatorTest {
                         .with(AdaptiveUiProperties.TITLE, "Title")
                         .with(AdaptiveUiProperties.DESCRIPTION, "Description")
                         .with(AdaptiveUiProperties.FOOTER_MESSAGE, "Footer")
-                        .with(AdaptiveUiProperties.SHOW_CLOSE_BUTTON, true)
+                        .with(
+                                AdaptiveUiProperties.CLOSE_BUTTON_VISIBILITY,
+                                CloseButtonVisibility.SHOWN)
                         .with(AdaptiveUiProperties.CUSTOM_VIEW, customView)
                         .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
                         .with(AdaptiveUiProperties.SECONDARY_BUTTON_TEXT, "Secondary")
@@ -741,9 +913,182 @@ public class AdaptiveUiSheetCoordinatorTest {
         assertEquals(0, oldParent.getChildCount());
     }
 
+    @Test
+    public void testCustomViewHasNoSideMargin() {
+        View customView = new View(mActivity);
+        AdaptiveUiSheetCoordinator content =
+                createContent(
+                        newModelBuilder()
+                                .with(AdaptiveUiProperties.DESCRIPTION, "Description")
+                                .with(AdaptiveUiProperties.CUSTOM_VIEW, customView)
+                                .with(AdaptiveUiProperties.FOOTER_MESSAGE, "Footer")
+                                .build());
+        int width = 1000;
+        View contentView = content.getContentView();
+        contentView.measure(
+                View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        contentView.layout(0, 0, width, contentView.getMeasuredHeight());
+
+        // Like the dialog, the sheet leaves side padding to the custom view; text keeps its margin.
+        int margin =
+                mActivity
+                        .getResources()
+                        .getDimensionPixelSize(R.dimen.adaptive_ui_sheet_horizontal_margin);
+        assertEquals(width, customView.getWidth());
+        assertEquals(
+                width - 2 * margin, find(content, R.id.adaptive_ui_sheet_description).getWidth());
+        assertEquals(
+                width - 2 * margin,
+                find(content, R.id.adaptive_ui_sheet_footer_message).getWidth());
+    }
+
+    private static int getTopMargin(View view) {
+        return ((ViewGroup.MarginLayoutParams) view.getLayoutParams()).topMargin;
+    }
+
+    private int getVerticalMargin() {
+        return mActivity
+                .getResources()
+                .getDimensionPixelSize(R.dimen.adaptive_ui_sheet_vertical_margin);
+    }
+
+    @Test
+    public void testCustomView_NoTopMarginInRegularBody() {
+        AdaptiveUiSheetCoordinator content =
+                createContent(
+                        newModelBuilder()
+                                .with(AdaptiveUiProperties.CUSTOM_VIEW, new View(mActivity))
+                                .build());
+
+        assertEquals(0, getTopMargin(find(content, R.id.adaptive_ui_sheet_custom_view_container)));
+    }
+
+    @Test
+    public void testCustomView_NoTopMarginInSelfScrollingBody() {
+        AdaptiveUiSheetCoordinator content =
+                createContent(
+                        newModelBuilder()
+                                .with(AdaptiveUiProperties.CUSTOM_VIEW, newScrollingBody())
+                                .with(AdaptiveUiProperties.CUSTOM_VIEW_SCROLLS_ITSELF, true)
+                                .build());
+
+        assertNull(content.getContentView().findViewById(R.id.adaptive_ui_sheet_scroll_view));
+        assertEquals(0, getTopMargin(find(content, R.id.adaptive_ui_sheet_custom_view_container)));
+    }
+
+    @Test
+    public void testPrimaryButton_NoTopMarginDirectlyBelowCustomView() {
+        AdaptiveUiSheetCoordinator content =
+                createContent(
+                        newModelBuilder()
+                                .with(AdaptiveUiProperties.CUSTOM_VIEW, new View(mActivity))
+                                .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
+                                .build());
+
+        assertEquals(0, getTopMargin(find(content, R.id.adaptive_ui_sheet_primary_button)));
+    }
+
+    @Test
+    public void testPrimaryButton_KeepsTopMarginBelowDescriptionOnly() {
+        AdaptiveUiSheetCoordinator content =
+                createContent(
+                        newModelBuilder()
+                                .with(AdaptiveUiProperties.DESCRIPTION, "Description")
+                                .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
+                                .build());
+
+        assertEquals(
+                getVerticalMargin(),
+                getTopMargin(find(content, R.id.adaptive_ui_sheet_primary_button)));
+    }
+
+    @Test
+    public void testPrimaryButton_KeepsTopMarginWhenFooterFollowsCustomView() {
+        AdaptiveUiSheetCoordinator content =
+                createContent(
+                        newModelBuilder()
+                                .with(AdaptiveUiProperties.CUSTOM_VIEW, new View(mActivity))
+                                .with(AdaptiveUiProperties.FOOTER_MESSAGE, "Footer")
+                                .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
+                                .build());
+
+        assertEquals(
+                getVerticalMargin(),
+                getTopMargin(find(content, R.id.adaptive_ui_sheet_primary_button)));
+    }
+
+    @Test
+    public void testButtonBar_NoBottomPaddingWhenCustomViewIsLast() {
+        PropertyModel model =
+                newModelBuilder()
+                        .with(AdaptiveUiProperties.CUSTOM_VIEW, new View(mActivity))
+                        .build();
+        AdaptiveUiSheetCoordinator content = createContent(model);
+
+        // A body that ends the sheet reaches its edge and brings its own spacing.
+        assertEquals(0, find(content, R.id.adaptive_ui_sheet_button_bar).getPaddingBottom());
+
+        // A button below it brings the sheet's bottom margin back.
+        model.set(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary");
+        assertEquals(
+                getVerticalMargin(),
+                find(content, R.id.adaptive_ui_sheet_button_bar).getPaddingBottom());
+    }
+
+    @Test
+    public void testButtonBar_CarriesSheetBottomPaddingWithCustomView() {
+        AdaptiveUiSheetCoordinator content =
+                createContent(
+                        newModelBuilder()
+                                .with(AdaptiveUiProperties.CUSTOM_VIEW, new View(mActivity))
+                                .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
+                                .build());
+
+        // The bar ends the sheet, so it carries the bottom margin: a half sheet moves the bar to
+        // the bottom of the visible sheet, margin included.
+        assertEquals(0, content.getContentView().getPaddingBottom());
+        assertEquals(
+                getVerticalMargin(),
+                find(content, R.id.adaptive_ui_sheet_button_bar).getPaddingBottom());
+    }
+
     // ---------------------------------------------------------------------------------------
     // Live updates.
     // ---------------------------------------------------------------------------------------
+
+    @Test
+    public void testPrimaryButton_UpdatesTopMarginWhenFooterSetAndClearedAfterShow() {
+        PropertyModel model =
+                newModelBuilder()
+                        .with(AdaptiveUiProperties.CUSTOM_VIEW, new View(mActivity))
+                        .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
+                        .build();
+        AdaptiveUiSheetCoordinator content = createContent(model);
+        View primaryButton = find(content, R.id.adaptive_ui_sheet_primary_button);
+        assertEquals(0, getTopMargin(primaryButton));
+
+        model.set(AdaptiveUiProperties.FOOTER_MESSAGE, "Footer");
+        assertEquals(getVerticalMargin(), getTopMargin(primaryButton));
+
+        model.set(AdaptiveUiProperties.FOOTER_MESSAGE, null);
+        assertEquals(0, getTopMargin(primaryButton));
+    }
+
+    @Test
+    public void testPrimaryButton_RestoresTopMarginWhenCustomViewRemovedAfterShow() {
+        PropertyModel model =
+                newModelBuilder()
+                        .with(AdaptiveUiProperties.CUSTOM_VIEW, new View(mActivity))
+                        .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
+                        .build();
+        AdaptiveUiSheetCoordinator content = createContent(model);
+        View primaryButton = find(content, R.id.adaptive_ui_sheet_primary_button);
+        assertEquals(0, getTopMargin(primaryButton));
+
+        model.set(AdaptiveUiProperties.CUSTOM_VIEW, null);
+        assertEquals(getVerticalMargin(), getTopMargin(primaryButton));
+    }
 
     @Test
     public void testLiveUpdatesOfWritableProperties() {
@@ -817,44 +1162,41 @@ public class AdaptiveUiSheetCoordinatorTest {
 
     @Test
     public void testPrimaryClick_RunsCallbackAndRequestsDismiss() {
-        int[] clicks = new int[1];
         PropertyModel model =
                 newModelBuilder()
                         .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
-                        .with(AdaptiveUiProperties.ON_PRIMARY_BUTTON_CLICKED, () -> clicks[0]++)
+                        .with(AdaptiveUiProperties.DELEGATE, mDelegate)
                         .build();
         AdaptiveUiSheetCoordinator content = createContent(model);
 
         find(content, R.id.adaptive_ui_sheet_primary_button).performClick();
 
-        assertEquals(1, clicks[0]);
+        verify(mDelegate).onPrimaryButtonClicked();
         assertEquals(List.of(DismissReason.PRIMARY_ACTION), mSheetDismissals);
     }
 
     @Test
     public void testSecondaryClick_RunsCallbackAndRequestsDismiss() {
-        int[] clicks = new int[1];
         PropertyModel model =
                 newModelBuilder()
                         .with(AdaptiveUiProperties.SECONDARY_BUTTON_TEXT, "Secondary")
-                        .with(AdaptiveUiProperties.ON_SECONDARY_BUTTON_CLICKED, () -> clicks[0]++)
+                        .with(AdaptiveUiProperties.DELEGATE, mDelegate)
                         .build();
         AdaptiveUiSheetCoordinator content = createContent(model);
 
         find(content, R.id.adaptive_ui_sheet_secondary_button).performClick();
 
-        assertEquals(1, clicks[0]);
+        verify(mDelegate).onSecondaryButtonClicked();
         assertEquals(List.of(DismissReason.SECONDARY_ACTION), mSheetDismissals);
     }
 
     @Test
     public void testPrimaryClick_KeepsOpen() {
-        int[] clicks = new int[1];
         PropertyModel model =
                 newModelBuilder()
                         .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
-                        .with(AdaptiveUiProperties.ON_PRIMARY_BUTTON_CLICKED, () -> clicks[0]++)
                         .with(AdaptiveUiProperties.PRIMARY_BUTTON_KEEPS_OPEN, true)
+                        .with(AdaptiveUiProperties.DELEGATE, mDelegate)
                         .build();
         AdaptiveUiSheetCoordinator content = createContent(model);
 
@@ -862,24 +1204,25 @@ public class AdaptiveUiSheetCoordinatorTest {
         primary.performClick();
         primary.performClick();
 
-        assertEquals(2, clicks[0]);
+        verify(mDelegate, times(2)).onPrimaryButtonClicked();
         assertTrue(mSheetDismissals.isEmpty());
     }
 
     @Test
     public void testSecondaryClick_KeepsOpen() {
-        int[] clicks = new int[1];
         PropertyModel model =
                 newModelBuilder()
                         .with(AdaptiveUiProperties.SECONDARY_BUTTON_TEXT, "Secondary")
-                        .with(AdaptiveUiProperties.ON_SECONDARY_BUTTON_CLICKED, () -> clicks[0]++)
-                        .with(AdaptiveUiProperties.SECONDARY_BUTTON_KEEPS_OPEN, true)
+                        .with(
+                                AdaptiveUiProperties.SECONDARY_BUTTON_BEHAVIOR,
+                                SecondaryButtonBehavior.ACTION_THEN_STAY_OPEN)
+                        .with(AdaptiveUiProperties.DELEGATE, mDelegate)
                         .build();
         AdaptiveUiSheetCoordinator content = createContent(model);
 
         find(content, R.id.adaptive_ui_sheet_secondary_button).performClick();
 
-        assertEquals(1, clicks[0]);
+        verify(mDelegate).onSecondaryButtonClicked();
         assertTrue(mSheetDismissals.isEmpty());
     }
 
@@ -913,7 +1256,11 @@ public class AdaptiveUiSheetCoordinatorTest {
     @Test
     public void testCloseButtonClick_RequestsDismiss() {
         PropertyModel model =
-                newModelBuilder().with(AdaptiveUiProperties.SHOW_CLOSE_BUTTON, true).build();
+                newModelBuilder()
+                        .with(
+                                AdaptiveUiProperties.CLOSE_BUTTON_VISIBILITY,
+                                CloseButtonVisibility.SHOWN)
+                        .build();
         AdaptiveUiSheetCoordinator content = createContent(model);
 
         find(content, R.id.adaptive_ui_sheet_close_button).performClick();
@@ -922,12 +1269,137 @@ public class AdaptiveUiSheetCoordinatorTest {
     }
 
     @Test
+    public void testCloseButtonVisibility_DefaultHiddenAndShown() {
+        AdaptiveUiSheetCoordinator defaultContent =
+                createContent(
+                        newModelBuilder()
+                                .with(
+                                        AdaptiveUiProperties.CLOSE_BUTTON_VISIBILITY,
+                                        CloseButtonVisibility.DEFAULT)
+                                .build());
+        assertEquals(
+                View.GONE,
+                find(defaultContent, R.id.adaptive_ui_sheet_close_button).getVisibility());
+        assertEquals(
+                View.GONE, find(defaultContent, R.id.adaptive_ui_sheet_header).getVisibility());
+
+        AdaptiveUiSheetCoordinator hiddenContent =
+                createContent(
+                        newModelBuilder()
+                                .with(
+                                        AdaptiveUiProperties.CLOSE_BUTTON_VISIBILITY,
+                                        CloseButtonVisibility.HIDDEN)
+                                .build());
+        assertEquals(
+                View.GONE,
+                find(hiddenContent, R.id.adaptive_ui_sheet_close_button).getVisibility());
+        assertEquals(View.GONE, find(hiddenContent, R.id.adaptive_ui_sheet_header).getVisibility());
+
+        AdaptiveUiSheetCoordinator shownContent =
+                createContent(
+                        newModelBuilder()
+                                .with(
+                                        AdaptiveUiProperties.CLOSE_BUTTON_VISIBILITY,
+                                        CloseButtonVisibility.SHOWN)
+                                .build());
+        assertEquals(
+                View.VISIBLE,
+                find(shownContent, R.id.adaptive_ui_sheet_close_button).getVisibility());
+        assertEquals(
+                View.VISIBLE, find(shownContent, R.id.adaptive_ui_sheet_header).getVisibility());
+    }
+
+    @Test
+    public void testCloseButtonClick_DoesNotRunSecondaryCallback() {
+        PropertyModel model =
+                newModelBuilder()
+                        .with(AdaptiveUiProperties.TITLE, "Title")
+                        .with(
+                                AdaptiveUiProperties.CLOSE_BUTTON_VISIBILITY,
+                                CloseButtonVisibility.SHOWN)
+                        .with(AdaptiveUiProperties.SECONDARY_BUTTON_TEXT, "No thanks")
+                        .with(
+                                AdaptiveUiProperties.SECONDARY_BUTTON_BEHAVIOR,
+                                SecondaryButtonBehavior.CLOSE)
+                        .with(AdaptiveUiProperties.DELEGATE, mDelegate)
+                        .build();
+        AdaptiveUiSheetCoordinator content = createContent(model);
+        View closeButton = find(content, R.id.adaptive_ui_sheet_close_button);
+        View secondaryButton = find(content, R.id.adaptive_ui_sheet_secondary_button);
+
+        assertEquals(View.VISIBLE, closeButton.getVisibility());
+        assertEquals(View.VISIBLE, secondaryButton.getVisibility());
+
+        closeButton.performClick();
+
+        verify(mDelegate, never()).onSecondaryButtonClicked();
+        assertEquals(List.of(DismissReason.CLOSE_BUTTON), mSheetDismissals);
+    }
+
+    @Test
+    public void testSecondaryClick_CloseBehaviorDismissesWithoutCallback() {
+        String secondaryText = "No thanks";
+        PropertyModel model =
+                newModelBuilder()
+                        .with(AdaptiveUiProperties.TITLE, "Title")
+                        .with(AdaptiveUiProperties.SECONDARY_BUTTON_TEXT, secondaryText)
+                        .with(
+                                AdaptiveUiProperties.SECONDARY_BUTTON_BEHAVIOR,
+                                SecondaryButtonBehavior.CLOSE)
+                        .with(AdaptiveUiProperties.DELEGATE, mDelegate)
+                        .build();
+        AdaptiveUiSheetCoordinator content = createContent(model);
+        TextView secondaryButton = find(content, R.id.adaptive_ui_sheet_secondary_button);
+        View closeButton = find(content, R.id.adaptive_ui_sheet_close_button);
+
+        assertEquals(View.VISIBLE, secondaryButton.getVisibility());
+        assertEquals(secondaryText, secondaryButton.getText().toString());
+        assertEquals(View.GONE, closeButton.getVisibility());
+
+        secondaryButton.performClick();
+
+        verify(mDelegate, never()).onSecondaryButtonClicked();
+        assertEquals(List.of(DismissReason.SECONDARY_ACTION), mSheetDismissals);
+    }
+
+    @Test
+    public void testSecondaryClick_CloseBehaviorRespectsButtonTapProtection() {
+        PropertyModel model =
+                newModelBuilder()
+                        .with(AdaptiveUiProperties.SECONDARY_BUTTON_TEXT, "No thanks")
+                        .with(
+                                AdaptiveUiProperties.SECONDARY_BUTTON_BEHAVIOR,
+                                SecondaryButtonBehavior.CLOSE)
+                        .with(AdaptiveUiProperties.BUTTON_TAP_PROTECTION_PERIOD_MS, 500L)
+                        .with(AdaptiveUiProperties.DELEGATE, mDelegate)
+                        .build();
+        AdaptiveUiSheetCoordinator content = createContent(model);
+        BottomSheetObserver observer = showAndCaptureObserver(content);
+        when(mBottomSheetController.getCurrentSheetContent()).thenReturn(content);
+        observer.onSheetContentChanged(content);
+        observer.onSheetStateChanged(SheetState.FULL, StateChangeReason.NONE);
+        View secondaryButton = find(content, R.id.adaptive_ui_sheet_secondary_button);
+
+        secondaryButton.performClick();
+        verify(mDelegate, never()).onSecondaryButtonClicked();
+        verify(mBottomSheetController, never()).hideContent(eq(content), anyBoolean(), anyInt());
+        assertTrue(mSheetDismissals.isEmpty());
+
+        ShadowSystemClock.advanceBy(Duration.ofMillis(501));
+        secondaryButton.performClick();
+        verify(mDelegate, never()).onSecondaryButtonClicked();
+        verify(mBottomSheetController)
+                .hideContent(content, /* animate= */ true, StateChangeReason.INTERACTION_COMPLETE);
+        content.destroy();
+        assertEquals(List.of(DismissReason.SECONDARY_ACTION), mSheetDismissals);
+    }
+
+    @Test
     public void testClicksAfterDestroyAreIgnored() {
-        int[] clicks = new int[1];
         PropertyModel model =
                 newModelBuilder()
                         .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
-                        .with(AdaptiveUiProperties.ON_PRIMARY_BUTTON_CLICKED, () -> clicks[0]++)
+                        .with(AdaptiveUiProperties.DELEGATE, mDelegate)
                         .build();
         AdaptiveUiSheetCoordinator content = createContent(model);
         View primary = find(content, R.id.adaptive_ui_sheet_primary_button);
@@ -936,7 +1408,7 @@ public class AdaptiveUiSheetCoordinatorTest {
         primary.performClick();
         content.onBackPressed();
 
-        assertEquals(0, clicks[0]);
+        verify(mDelegate, never()).onPrimaryButtonClicked();
         // Only destroy() reports, with the fallback reason; the later clicks are ignored.
         assertEquals(List.of(DismissReason.NAVIGATION), mSheetDismissals);
     }
@@ -1214,6 +1686,9 @@ public class AdaptiveUiSheetCoordinatorTest {
         assertEquals(
                 StateChangeReason.NONE,
                 AdaptiveUiSheetCoordinator.toStateChangeReason(DismissReason.TAB_CLOSED));
+        assertEquals(
+                StateChangeReason.NONE,
+                AdaptiveUiSheetCoordinator.toStateChangeReason(DismissReason.DISMISSED_BY_FEATURE));
     }
 
     @Test
@@ -1279,6 +1754,39 @@ public class AdaptiveUiSheetCoordinatorTest {
         assertNotNull(content.getContentView());
         assertNull(content.getToolbarView());
         assertTrue(content.swipeToDismissEnabled());
+    }
+
+    @Test
+    public void testShowHandlebarReflectsModel() {
+        PropertyModel defaultModel = newModelBuilder().build();
+        assertFalse(createContent(defaultModel).showHandlebar());
+
+        PropertyModel handlebarModel =
+                newModelBuilder().with(AdaptiveUiProperties.SHOW_SHEET_HANDLEBAR, true).build();
+        assertTrue(createContent(handlebarModel).showHandlebar());
+    }
+
+    @Test
+    public void testGestureDismissalDisabled_ControlsSwipeToDismissEnabledAndUpdatesLive() {
+        PropertyModel model = newModelBuilder().build();
+        AdaptiveUiSheetCoordinator content = createContent(model);
+        assertTrue(content.swipeToDismissEnabled());
+
+        model.set(AdaptiveUiProperties.GESTURE_DISMISSAL_DISABLED, true);
+        assertFalse(content.swipeToDismissEnabled());
+
+        model.set(AdaptiveUiProperties.GESTURE_DISMISSAL_DISABLED, false);
+        assertTrue(content.swipeToDismissEnabled());
+
+        PropertyModel disabledModel =
+                newModelBuilder()
+                        .with(AdaptiveUiProperties.GESTURE_DISMISSAL_DISABLED, true)
+                        .build();
+        AdaptiveUiSheetCoordinator disabledContent = createContent(disabledModel);
+        assertFalse(disabledContent.swipeToDismissEnabled());
+
+        disabledContent.onBackPressed();
+        assertEquals(List.of(DismissReason.BACK_PRESS), mSheetDismissals);
     }
 
     @Test
@@ -1483,11 +1991,10 @@ public class AdaptiveUiSheetCoordinatorTest {
 
     @Test
     public void testRequeuedAfterInSheetClose_AcceptsInputAgain() {
-        int[] clicks = new int[1];
         PropertyModel model =
                 newModelBuilder()
                         .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
-                        .with(AdaptiveUiProperties.ON_PRIMARY_BUTTON_CLICKED, () -> clicks[0]++)
+                        .with(AdaptiveUiProperties.DELEGATE, mDelegate)
                         .build();
         AdaptiveUiSheetCoordinator content = createContent(model);
         BottomSheetObserver observer = showAndCaptureObserver(content);
@@ -1498,7 +2005,7 @@ public class AdaptiveUiSheetCoordinatorTest {
         // The primary button requests a close; while it is in flight, input is ignored.
         primaryButton.performClick();
         primaryButton.performClick();
-        assertEquals(1, clicks[0]);
+        verify(mDelegate).onPrimaryButtonClicked();
         assertTrue(mSheetDismissals.isEmpty());
 
         // Higher-priority content pushed the sheet back and it is shown again: the close never
@@ -1506,7 +2013,7 @@ public class AdaptiveUiSheetCoordinatorTest {
         observer.onSheetContentChanged(mOtherSheetContent);
         observer.onSheetContentChanged(content);
         primaryButton.performClick();
-        assertEquals(2, clicks[0]);
+        verify(mDelegate, times(2)).onPrimaryButtonClicked();
         assertEquals(1, mShownCount);
 
         content.destroy();
@@ -1539,5 +2046,224 @@ public class AdaptiveUiSheetCoordinatorTest {
 
         verify(mBottomSheetController, never()).hideContent(eq(content), anyBoolean(), anyInt());
         assertEquals(1, mSheetDismissals.size());
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Self-scrolling custom view.
+    // ---------------------------------------------------------------------------------------
+
+    /** Returns a scroll view whose content is taller than any sheet used in these tests. */
+    private ScrollView newScrollingBody() {
+        ScrollView body = new ScrollView(mActivity);
+        View tallContent = new View(mActivity);
+        tallContent.setMinimumHeight(TALL_CONTENT_HEIGHT_PX);
+        body.addView(tallContent);
+        return body;
+    }
+
+    /** Lays the sheet content out the way a sheet sized to its content does. */
+    private static void layoutAsSheet(View root) {
+        root.measure(
+                View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.AT_MOST));
+        root.layout(0, 0, 1000, root.getMeasuredHeight());
+    }
+
+    @Test
+    public void testSelfScrollingCustomView_PinnedBetweenDescriptionAndFooter() {
+        ScrollView body = newScrollingBody();
+        PropertyModel model =
+                newModelBuilder()
+                        .with(AdaptiveUiProperties.DESCRIPTION, "Description")
+                        .with(AdaptiveUiProperties.FOOTER_MESSAGE, "Footer")
+                        .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
+                        .with(AdaptiveUiProperties.CUSTOM_VIEW, body)
+                        .with(AdaptiveUiProperties.CUSTOM_VIEW_SCROLLS_ITSELF, true)
+                        .build();
+        AdaptiveUiSheetCoordinator content = createContent(model);
+        View root = content.getContentView();
+        layoutAsSheet(root);
+
+        // The body is not inside a framework scroll view, and is cut down to the space left.
+        assertNull(root.findViewById(R.id.adaptive_ui_sheet_scroll_view));
+        ViewGroup container = find(content, R.id.adaptive_ui_sheet_custom_view_container);
+        assertSame(container, body.getParent());
+        assertEquals(600, root.getHeight());
+        assertEquals(1000, container.getWidth());
+        assertTrue(body.getHeight() > 0);
+        assertTrue(body.getHeight() < TALL_CONTENT_HEIGHT_PX);
+
+        View description = find(content, R.id.adaptive_ui_sheet_description);
+        View footer = find(content, R.id.adaptive_ui_sheet_footer_message);
+        assertEquals(View.VISIBLE, description.getVisibility());
+        assertEquals(View.VISIBLE, footer.getVisibility());
+        assertTrue(description.getBottom() <= container.getTop());
+        assertTrue(container.getBottom() <= footer.getTop());
+        assertTrue(find(content, R.id.adaptive_ui_sheet_button_bar).getBottom() <= 600);
+    }
+
+    @Test
+    public void testVerticalScrollOffset_SelfScrollingCustomView() {
+        ScrollView body = newScrollingBody();
+        // The custom view's root doesn't scroll; a view inside it does.
+        FrameLayout customView = new FrameLayout(mActivity);
+        customView.addView(body);
+        PropertyModel model =
+                newModelBuilder()
+                        .with(AdaptiveUiProperties.CUSTOM_VIEW, customView)
+                        .with(AdaptiveUiProperties.CUSTOM_VIEW_SCROLLS_ITSELF, true)
+                        .build();
+        AdaptiveUiSheetCoordinator content = createContent(model);
+        layoutAsSheet(content.getContentView());
+
+        assertEquals(0, content.getVerticalScrollOffset());
+
+        body.scrollTo(0, 100);
+        assertEquals(100, body.getScrollY());
+        assertEquals(1, content.getVerticalScrollOffset());
+
+        // A scrolled view that is not showing (such as another screen of the body) is ignored.
+        body.setVisibility(View.INVISIBLE);
+        assertEquals(0, content.getVerticalScrollOffset());
+
+        body.setVisibility(View.VISIBLE);
+        body.scrollTo(0, 0);
+        assertEquals(0, content.getVerticalScrollOffset());
+    }
+
+    @Test
+    public void testCanDragSheet_HeaderAndToolbarDragWhileBodyScrolled() {
+        ScrollView body = newScrollingBody();
+        // A feature's own toolbar above its scrolling body, both inside the custom view.
+        LinearLayout customView = new LinearLayout(mActivity);
+        customView.setOrientation(LinearLayout.VERTICAL);
+        View toolbar = new View(mActivity);
+        customView.addView(
+                toolbar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 60));
+        customView.addView(
+                body,
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, 0, /* weight= */ 1f));
+        PropertyModel model =
+                newModelBuilder()
+                        .with(AdaptiveUiProperties.TITLE, "Title")
+                        .with(AdaptiveUiProperties.CUSTOM_VIEW, customView)
+                        .with(AdaptiveUiProperties.CUSTOM_VIEW_SCROLLS_ITSELF, true)
+                        .build();
+        AdaptiveUiSheetCoordinator content = createContent(model);
+        // Attached to a window, so views report their position on screen.
+        View root = content.getContentView();
+        mActivity.setContentView(root, new ViewGroup.LayoutParams(1000, 600));
+        mActivity.getWindow().getDecorView().layout(0, 0, 1000, 1000);
+        layoutAsSheet(root);
+        assertTrue(body.getHeight() > 0);
+
+        MotionEvent onTitle = obtainDownAt(find(content, R.id.adaptive_ui_sheet_title));
+        MotionEvent onToolbar = obtainDownAt(toolbar);
+        MotionEvent onBody = obtainDownAt(body);
+
+        // Scrolled to the top, a drag anywhere drags the sheet.
+        assertTrue(content.canDragSheet(onTitle));
+        assertTrue(content.canDragSheet(onToolbar));
+        assertTrue(content.canDragSheet(onBody));
+
+        // Scrolled down, the header and the toolbar still drag the sheet, like a standard sheet's
+        // toolbar; a drag on the body scrolls it up first.
+        body.scrollTo(0, 100);
+        assertTrue(content.canDragSheet(onTitle));
+        assertTrue(content.canDragSheet(onToolbar));
+        assertFalse(content.canDragSheet(onBody));
+
+        assertFalse(content.canDragSheet(null));
+    }
+
+    /** Returns an ACTION_DOWN at the center of {@code view}, in screen coordinates. */
+    private static MotionEvent obtainDownAt(View view) {
+        int[] location = new int[2];
+        view.getLocationOnScreen(location);
+        long now = SystemClock.uptimeMillis();
+        return MotionEvent.obtain(
+                now,
+                now,
+                MotionEvent.ACTION_DOWN,
+                location[0] + view.getWidth() / 2f,
+                location[1] + view.getHeight() / 2f,
+                /* metaState= */ 0);
+    }
+
+    @Test
+    public void testVerticalScrollOffset_SelfScrollingWithoutCustomView() {
+        PropertyModel model =
+                newModelBuilder()
+                        .with(AdaptiveUiProperties.CUSTOM_VIEW_SCROLLS_ITSELF, true)
+                        .build();
+
+        assertEquals(0, createContent(model).getVerticalScrollOffset());
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Body scroll view focusability.
+    // ---------------------------------------------------------------------------------------
+
+    @Test
+    public void testBodyScrollView_NotFocusableWhenCustomViewFits() {
+        View shortCustomView = new View(mActivity);
+        shortCustomView.setLayoutParams(
+                new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 100));
+        PropertyModel model =
+                newModelBuilder()
+                        .with(AdaptiveUiProperties.CUSTOM_VIEW, shortCustomView)
+                        .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
+                        .build();
+        AdaptiveUiSheetCoordinator content = createContent(model);
+        layoutAsSheet(content.getContentView());
+
+        ScrollView scrollView = find(content, R.id.adaptive_ui_sheet_scroll_view);
+        assertFalse(scrollView.canScrollVertically(-1));
+        assertFalse(scrollView.canScrollVertically(1));
+        assertFalse(scrollView.isFocusable());
+    }
+
+    @Test
+    public void testBodyScrollView_TabOrderSkipsScrollViewWhenCustomViewFits() {
+        ShadowInstrumentation.getInstrumentation().setInTouchMode(false);
+        View shortCustomView = new View(mActivity);
+        shortCustomView.setLayoutParams(
+                new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 100));
+        PropertyModel model =
+                newModelBuilder()
+                        .with(
+                                AdaptiveUiProperties.CLOSE_BUTTON_VISIBILITY,
+                                CloseButtonVisibility.SHOWN)
+                        .with(AdaptiveUiProperties.CUSTOM_VIEW, shortCustomView)
+                        .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
+                        .build();
+        AdaptiveUiSheetCoordinator content = createContent(model);
+        mActivity.setContentView(content.getContentView());
+        mActivity.getWindow().getDecorView().layout(0, 0, 1000, 1000);
+        layoutAsSheet(content.getContentView());
+
+        View closeButton = find(content, R.id.adaptive_ui_sheet_close_button);
+        View primaryButton = find(content, R.id.adaptive_ui_sheet_primary_button);
+        assertSame(primaryButton, closeButton.focusSearch(View.FOCUS_FORWARD));
+    }
+
+    @Test
+    public void testBodyScrollView_FocusableWhenCustomViewScrolls() {
+        View tallCustomView = new View(mActivity);
+        tallCustomView.setLayoutParams(
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, TALL_CONTENT_HEIGHT_PX));
+        PropertyModel model =
+                newModelBuilder()
+                        .with(AdaptiveUiProperties.CUSTOM_VIEW, tallCustomView)
+                        .with(AdaptiveUiProperties.PRIMARY_BUTTON_TEXT, "Primary")
+                        .build();
+        AdaptiveUiSheetCoordinator content = createContent(model);
+        layoutAsSheet(content.getContentView());
+
+        ScrollView scrollView = find(content, R.id.adaptive_ui_sheet_scroll_view);
+        assertTrue(scrollView.canScrollVertically(1));
+        assertTrue(scrollView.isFocusable());
     }
 }

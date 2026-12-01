@@ -2481,6 +2481,7 @@ interface EditContext : EventTarget
     getter oncharacterboundsupdate
     getter oncompositionend
     getter oncompositionstart
+    getter oncontextrequest
     getter ontextformatupdate
     getter ontextupdate
     getter selectionEnd
@@ -2489,6 +2490,7 @@ interface EditContext : EventTarget
     method attachedElements
     method characterBounds
     method constructor
+    method invalidate
     method updateCharacterBounds
     method updateControlBounds
     method updateSelection
@@ -2497,6 +2499,7 @@ interface EditContext : EventTarget
     setter oncharacterboundsupdate
     setter oncompositionend
     setter oncompositionstart
+    setter oncontextrequest
     setter ontextformatupdate
     setter ontextupdate
 interface Element : Node
@@ -3478,6 +3481,8 @@ interface GPUSubgroupMatrixConfig
     getter M
     getter N
     getter componentType
+    getter maxSubgroupSize
+    getter minSubgroupSize
     getter resultComponentType
     method constructor
 interface GPUSupportedFeatures
@@ -4670,6 +4675,7 @@ interface HTMLInputElement : HTMLElement
     getter checked
     getter colorSpace
     getter defaultChecked
+    getter defaultIndeterminate
     getter defaultValue
     getter dirName
     getter disabled
@@ -4734,6 +4740,7 @@ interface HTMLInputElement : HTMLElement
     setter checked
     setter colorSpace
     setter defaultChecked
+    setter defaultIndeterminate
     setter defaultValue
     setter dirName
     setter disabled
@@ -6121,6 +6128,7 @@ interface LanguageModel : EventTarget
     getter contextWindow
     getter oncontextoverflow
     getter samplingMode
+    getter thinkingEffort
     method append
     method clone
     method constructor
@@ -6950,6 +6958,8 @@ interface MutationObserver
     method takeRecords
 interface MutationRecord
     attribute @@toStringTag
+    getter activeTemplateAttributes
+    getter activeTemplateStatus
     getter addedNodes
     getter attributeName
     getter attributeNamespace
@@ -8383,7 +8393,6 @@ interface RTCPeerConnection : EventTarget
     method close
     method constructor
     method createAnswer
-    method createDTMFSender
     method createDataChannel
     method createOffer
     method getConfiguration
@@ -10832,8 +10841,8 @@ interface Tool
     getter name
     getter origin
     getter outputSchema
+    getter source
     getter title
-    getter window
     method constructor
 interface ToolActivatedEvent : Event
     attribute @@toStringTag
@@ -13164,6 +13173,7 @@ interface XRFrame
     attribute @@toStringTag
     getter detectedMeshes
     getter detectedPlanes
+    getter predictedDisplayTime
     getter session
     getter trackedAnchors
     method constructor
@@ -13225,6 +13235,7 @@ interface XRInputSource
     getter hand
     getter handedness
     getter profiles
+    getter skipRendering
     getter targetRayMode
     getter targetRaySpace
     method constructor
@@ -13589,7 +13600,6 @@ interface webkitRTCPeerConnection : EventTarget
     method close
     method constructor
     method createAnswer
-    method createDTMFSender
     method createDataChannel
     method createOffer
     method getConfiguration

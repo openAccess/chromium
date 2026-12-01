@@ -22,7 +22,6 @@
 #include "storage/browser/blob/blob_data_builder.h"
 #include "storage/browser/blob/blob_impl.h"
 #include "storage/browser/blob/blob_storage_context.h"
-#include "third_party/blink/public/common/blob/blob_utils.h"
 
 namespace content {
 
@@ -260,9 +259,9 @@ CacheStorageCacheEntryHandler::DiskCacheBlobEntry::~DiskCacheBlobEntry() {
 PutContext::PutContext(blink::mojom::FetchAPIRequestPtr request,
                        blink::mojom::FetchAPIResponsePtr response,
                        mojo::PendingRemote<blink::mojom::Blob> blob,
-                       uint64_t blob_size,
+                       std::optional<uint64_t> blob_size,
                        mojo::PendingRemote<blink::mojom::Blob> side_data_blob,
-                       uint64_t side_data_blob_size,
+                       std::optional<uint64_t> side_data_blob_size,
                        std::optional<mojo_base::BigBuffer> side_data_buffer,
                        int64_t trace_id)
     : request(std::move(request)),
@@ -292,7 +291,7 @@ class CacheStorageCacheEntryHandlerImpl : public CacheStorageCacheEntryHandler {
       int64_t trace_id) override {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
     mojo::PendingRemote<blink::mojom::Blob> blob;
-    uint64_t blob_size = blink::BlobUtils::kUnknownSize;
+    std::optional<uint64_t> blob_size;
     std::optional<mojo_base::BigBuffer> side_data_buffer;
 
     if (response->blob) {
@@ -304,11 +303,11 @@ class CacheStorageCacheEntryHandlerImpl : public CacheStorageCacheEntryHandler {
       response->side_data_for_cache_put.reset();
     }
 
-    return std::make_unique<PutContext>(
-        std::move(request), std::move(response), std::move(blob), blob_size,
-        mojo::NullRemote(),
-        /*side_data_blob_size=*/blink::BlobUtils::kUnknownSize,
-        std::move(side_data_buffer), trace_id);
+    return std::make_unique<PutContext>(std::move(request), std::move(response),
+                                        std::move(blob), blob_size,
+                                        mojo::NullRemote(),
+                                        /*side_data_blob_size=*/std::nullopt,
+                                        std::move(side_data_buffer), trace_id);
   }
 
   void PopulateResponseBody(scoped_refptr<DiskCacheBlobEntry> blob_entry,
@@ -361,8 +360,7 @@ void CacheStorageCacheEntryHandler::InvalidateDiskCacheBlobEntrys() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   // Calling Invalidate() can cause the CacheStorageCacheEntryHandler to be
   // destroyed. Be careful not to touch |this| after calling Invalidate().
-  std::set<raw_ptr<DiskCacheBlobEntry, SetExperimental>> entries =
-      std::move(blob_entries_);
+  std::set<raw_ptr<DiskCacheBlobEntry>> entries = std::move(blob_entries_);
   for (DiskCacheBlobEntry* entry : entries) {
     entry->Invalidate();
   }
@@ -416,7 +414,6 @@ blink::mojom::SerializedBlobPtr CacheStorageCacheEntryHandler::CreateBlob(
 
   auto element = storage::mojom::BlobDataItem::New();
   element->size = blob_entry->GetSize(disk_cache_index);
-  element->type = storage::mojom::BlobDataItemType::kCacheStorage;
 
   auto handle = std::make_unique<EntryReaderImpl>(std::move(blob_entry),
                                                   disk_cache_index);

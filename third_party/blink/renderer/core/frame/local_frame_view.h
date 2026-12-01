@@ -173,6 +173,11 @@ class CORE_EXPORT LocalFrameView final
     // rendering pipeline.
     virtual void DidFinishPostLifecycleSteps(const LocalFrameView&) {}
 
+    // Called when the view's display lock state changes. A display-locked view
+    // is throttled, so observers registered with kSuppressWhenThrottled get no
+    // other notifications while locked.
+    virtual void DisplayLockedStateChanged(const LocalFrameView&) {}
+
     // Called when the LocalFrameView is being disposed (e.g. during
     // Document::Shutdown).
     virtual void WillDisposeView() {}
@@ -309,6 +314,8 @@ class CORE_EXPORT LocalFrameView final
 
   std::optional<NaturalSizingInfo> GetNaturalDimensions() const override;
   void ClearNaturalDimensions() override;
+
+  bool ContainsSVGDocument() const override;
 
   void Dispose();
   void ZoomFactorChanged(float zoom_factor) override;
@@ -514,6 +521,7 @@ class CORE_EXPORT LocalFrameView final
                           bool same_document_navigation,
                           bool should_scroll = true);
   FragmentAnchor* GetFragmentAnchor() { return fragment_anchor_.Get(); }
+  void SetFragmentAnchor(FragmentAnchor*);
   void InvokeFragmentAnchor();
   void ClearFragmentAnchor();
 
@@ -1345,7 +1353,8 @@ class CORE_EXPORT LocalFrameView final
   // added to the trace.
   uint64_t last_dom_stats_version_ = 0;
 
-  // True if the frame has deferred commits at least once per document load.
+  // True if the frame has deferred commits at least once per document load,
+  // or skipped paint holding because a view transition owned the first render.
   // We won't defer again for the same document. This is only meaningful for
   // main frames.
   bool have_deferred_main_frame_commits_ = false;

@@ -66,6 +66,17 @@ class TransportSessionImpl : public TransportSession,
       std::string_view session_id,
       const browser_actuator::ActuatorDownstreamMessage& message)>;
 
+  // Creates a `TransportSessionImpl` configured for `ingress_source`.
+  // Sessions graduated from `InitIngressSource::kLocalChromeIngest` start with
+  // `client_sequence_number_` seeded at 1 because sequence 1 was dispatched
+  // during the client-initiated handshake.
+  static std::unique_ptr<TransportSessionImpl> Create(
+      std::string_view session_id,
+      base::WeakPtr<TransportChannel> channel,
+      InitIngressSource ingress_source,
+      DownstreamMessageCallback on_downstream_message =
+          DownstreamMessageCallback());
+
   TransportSessionImpl(std::string_view session_id,
                        base::WeakPtr<TransportChannel> channel,
                        DownstreamMessageCallback on_downstream_message =
@@ -82,8 +93,8 @@ class TransportSessionImpl : public TransportSession,
       PayloadType payload_type,
       const google::protobuf::MessageLite& message) override;
 
-  void OnMessage(PayloadType payload_type,
-                 std::string_view serialized_payload) override;
+  void OnWakeMessage(PayloadType payload_type,
+                     std::string_view serialized_payload) override;
 
   void Close() override;
 
@@ -135,7 +146,7 @@ class TransportSessionImpl : public TransportSession,
 
   // Sequence number of the downstream message currently being dispatched on
   // the session's sequence (`0` on the out-of-band FCM wake-up path), or
-  // `std::nullopt` outside an active `OnMessage()` /
+  // `std::nullopt` outside an active `OnWakeMessage()` /
   // `ProcessDownstreamMessage()` frame. Used by `ProbeTransportHandler` to
   // preserve `responding_to_sequence_number` across delayed probe replies.
   std::optional<int64_t> dispatching_sequence_number() const {
@@ -197,6 +208,17 @@ class TransportSessionImpl : public TransportSession,
   // multi-message drain so synchronous handlers observe the sequence number of
   // the message currently being handled when sending an upstream reply.
   int64_t last_seen_sequence_number_ GUARDED_BY_CONTEXT(sequence_checker_) = -1;
+  // Set once `ProcessDownstreamMessage()` accepts any valid stream message
+  // (including out-of-order messages buffered in `sequencer_`), permanently
+  // ignoring late sequence-0 wake calls via `OnWakeMessage()`.
+  bool stream_message_seen_ GUARDED_BY_CONTEXT(sequence_checker_) = false;
+  // Bitmasks of `PayloadType` values already dispatched via `OnWakeMessage()`
+  // at sequence 0. Non-empty wake payloads and empty wake-up pings (used on
+  // `StartSession` to report live capabilities) are tracked separately so each
+  // can fire at most once per payload type before the stream begins.
+  uint32_t wake_payload_types_seen_ GUARDED_BY_CONTEXT(sequence_checker_) = 0;
+  uint32_t wake_empty_payload_types_seen_
+      GUARDED_BY_CONTEXT(sequence_checker_) = 0;
   size_t consecutive_invalid_sequence_numbers_
       GUARDED_BY_CONTEXT(sequence_checker_) = 0;
   size_t consecutive_buffer_full_errors_ GUARDED_BY_CONTEXT(sequence_checker_) =

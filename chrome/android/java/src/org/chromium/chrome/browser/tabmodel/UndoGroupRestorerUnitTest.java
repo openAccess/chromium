@@ -41,10 +41,12 @@ import org.chromium.chrome.browser.tabmodel.undo.UndoClosureSnapshot;
 import org.chromium.chrome.browser.tabmodel.undo.UndoClosureSnapshot.ClosedTab;
 import org.chromium.chrome.browser.tabmodel.undo.UndoClosureSnapshot.GroupData;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
+import org.chromium.components.tab_group_sync.OpeningSource;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
 import org.chromium.components.tab_group_sync.TabGroupUiActionHandler;
 import org.chromium.components.tab_groups.TabGroupColorId;
+import org.chromium.components.tab_groups.TabGroupId;
 
 import java.util.Collections;
 import java.util.List;
@@ -94,7 +96,7 @@ public class UndoGroupRestorerUnitTest {
 
     @Test
     public void testWholeGroupRecreated() {
-        when(mTabModel.containsTabGroup(GROUP_A)).thenReturn(false);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(GROUP_A))).thenReturn(false);
         when(mTabModel.indexOf(mTab1)).thenReturn(5);
         when(mTabModel.indexOf(mTab2)).thenReturn(3);
         when(mTabModel.indexOf(mTab3)).thenReturn(6);
@@ -120,17 +122,21 @@ public class UndoGroupRestorerUnitTest {
 
         InOrder inOrder = inOrder(mTabModel);
         inOrder.verify(mTabModel)
-                .createTabGroupForTabGroupSync(List.of(mTab3, mTab2, mTab1), GROUP_A);
-        inOrder.verify(mTabModel).setTabGroupTitle(GROUP_A, GROUP_TITLE);
-        inOrder.verify(mTabModel).setTabGroupColor(GROUP_A, GROUP_COLOR);
+                .createTabGroupForTabGroupSync(
+                        List.of(mTab3, mTab2, mTab1), TabGroupId.fromRawToken(GROUP_A));
+        inOrder.verify(mTabModel).setTabGroupTitle(TabGroupId.fromRawToken(GROUP_A), GROUP_TITLE);
+        inOrder.verify(mTabModel).setTabGroupColor(TabGroupId.fromRawToken(GROUP_A), GROUP_COLOR);
         inOrder.verify(mTabModel)
-                .setTabGroupCollapsed(GROUP_A, /* isCollapsed= */ true, /* animate= */ false);
+                .setTabGroupCollapsed(
+                        TabGroupId.fromRawToken(GROUP_A),
+                        /* isCollapsed= */ true,
+                        /* animate= */ false);
         verify(mTabModel, never()).mergeListOfTabsToExistingGroup(any(), any(), any(), anyInt());
     }
 
     @Test
     public void testEmptyTitleAndInvalidColorNotSet() {
-        when(mTabModel.containsTabGroup(GROUP_A)).thenReturn(false);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(GROUP_A))).thenReturn(false);
         UndoClosureSnapshot snapshot =
                 createSnapshot(
                         List.of(createClosedTab(TAB_ID_1, GROUP_A, INVALID_TAB_INDEX)),
@@ -151,7 +157,8 @@ public class UndoGroupRestorerUnitTest {
                 new int[] {TAB_ID_1},
                 snapshot);
 
-        verify(mTabModel).createTabGroupForTabGroupSync(List.of(mTab1), GROUP_A);
+        verify(mTabModel)
+                .createTabGroupForTabGroupSync(List.of(mTab1), TabGroupId.fromRawToken(GROUP_A));
         verify(mTabModel, never()).setTabGroupTitle(any(), anyString());
         verify(mTabModel, never()).setTabGroupColor(any(), anyInt());
         verify(mTabModel, never()).setTabGroupCollapsed(any(), anyBoolean(), anyBoolean());
@@ -159,9 +166,10 @@ public class UndoGroupRestorerUnitTest {
 
     @Test
     public void testPartialGroupMergedAtIndexInGroup() {
-        when(mTabModel.containsTabGroup(GROUP_A)).thenReturn(true);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(GROUP_A))).thenReturn(true);
         // The group is collapsed before the merge and expanded by it.
-        when(mTabModel.getTabGroupCollapsed(GROUP_A)).thenReturn(true, false);
+        when(mTabModel.getTabGroupCollapsed(TabGroupId.fromRawToken(GROUP_A)))
+                .thenReturn(true, false);
         UndoClosureSnapshot snapshot =
                 createSnapshot(
                         List.of(
@@ -182,21 +190,24 @@ public class UndoGroupRestorerUnitTest {
                 snapshot);
 
         InOrder inOrder = inOrder(mTabModel);
-        inOrder.verify(mTabModel).getTabGroupCollapsed(GROUP_A);
+        inOrder.verify(mTabModel).getTabGroupCollapsed(TabGroupId.fromRawToken(GROUP_A));
         inOrder.verify(mTabModel)
                 .mergeListOfTabsToExistingGroup(
                         Collections.singletonList(mTab2),
-                        GROUP_A,
+                        TabGroupId.fromRawToken(GROUP_A),
                         /* indexInGroup= */ 0,
                         DONT_NOTIFY);
         inOrder.verify(mTabModel)
                 .mergeListOfTabsToExistingGroup(
                         Collections.singletonList(mTab1),
-                        GROUP_A,
+                        TabGroupId.fromRawToken(GROUP_A),
                         /* indexInGroup= */ 2,
                         DONT_NOTIFY);
         inOrder.verify(mTabModel)
-                .setTabGroupCollapsed(GROUP_A, /* isCollapsed= */ true, /* animate= */ false);
+                .setTabGroupCollapsed(
+                        TabGroupId.fromRawToken(GROUP_A),
+                        /* isCollapsed= */ true,
+                        /* animate= */ false);
         verify(mTabModel, never()).createTabGroupForTabGroupSync(any(), any());
         verify(mTabModel, never()).setTabGroupTitle(any(), anyString());
         verify(mTabModel, never()).setTabGroupColor(any(), anyInt());
@@ -204,8 +215,8 @@ public class UndoGroupRestorerUnitTest {
 
     @Test
     public void testPartialGroupInvalidIndexInGroupAppendsInModelOrder() {
-        when(mTabModel.containsTabGroup(GROUP_A)).thenReturn(true);
-        when(mTabModel.getTabGroupCollapsed(GROUP_A)).thenReturn(false);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(GROUP_A))).thenReturn(true);
+        when(mTabModel.getTabGroupCollapsed(TabGroupId.fromRawToken(GROUP_A))).thenReturn(false);
         when(mTabModel.indexOf(mTab1)).thenReturn(5);
         when(mTabModel.indexOf(mTab2)).thenReturn(3);
         UndoClosureSnapshot snapshot =
@@ -232,19 +243,19 @@ public class UndoGroupRestorerUnitTest {
         inOrder.verify(mTabModel)
                 .mergeListOfTabsToExistingGroup(
                         Collections.singletonList(mTab3),
-                        GROUP_A,
+                        TabGroupId.fromRawToken(GROUP_A),
                         /* indexInGroup= */ 1,
                         DONT_NOTIFY);
         inOrder.verify(mTabModel)
                 .mergeListOfTabsToExistingGroup(
                         eq(Collections.singletonList(mTab2)),
-                        eq(GROUP_A),
+                        eq(TabGroupId.fromRawToken(GROUP_A)),
                         isNull(),
                         eq(DONT_NOTIFY));
         inOrder.verify(mTabModel)
                 .mergeListOfTabsToExistingGroup(
                         eq(Collections.singletonList(mTab1)),
-                        eq(GROUP_A),
+                        eq(TabGroupId.fromRawToken(GROUP_A)),
                         isNull(),
                         eq(DONT_NOTIFY));
         verify(mTabModel, never()).setTabGroupCollapsed(any(), anyBoolean(), anyBoolean());
@@ -275,7 +286,7 @@ public class UndoGroupRestorerUnitTest {
     @Test
     public void testUnrestoredTabsSkipped() {
         when(mTabModel.getTabById(TAB_ID_2)).thenReturn(null);
-        when(mTabModel.containsTabGroup(GROUP_A)).thenReturn(false);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(GROUP_A))).thenReturn(false);
         UndoClosureSnapshot snapshot =
                 createSnapshot(
                         List.of(
@@ -291,7 +302,8 @@ public class UndoGroupRestorerUnitTest {
                 new int[] {INVALID_TAB_ID, TAB_ID_2, TAB_ID_3},
                 snapshot);
 
-        verify(mTabModel).createTabGroupForTabGroupSync(List.of(mTab3), GROUP_A);
+        verify(mTabModel)
+                .createTabGroupForTabGroupSync(List.of(mTab3), TabGroupId.fromRawToken(GROUP_A));
         verify(mTabModel, never()).getTabById(INVALID_TAB_ID);
     }
 
@@ -323,8 +335,8 @@ public class UndoGroupRestorerUnitTest {
 
     @Test
     public void testMultipleGroupsProcessedInFirstAppearanceOrder() {
-        when(mTabModel.containsTabGroup(GROUP_A)).thenReturn(false);
-        when(mTabModel.containsTabGroup(GROUP_B)).thenReturn(false);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(GROUP_A))).thenReturn(false);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(GROUP_B))).thenReturn(false);
         UndoClosureSnapshot snapshot =
                 createSnapshot(
                         List.of(
@@ -350,17 +362,25 @@ public class UndoGroupRestorerUnitTest {
                 snapshot);
 
         InOrder inOrder = inOrder(mTabModel);
-        inOrder.verify(mTabModel).createTabGroupForTabGroupSync(List.of(mTab2, mTab4), GROUP_B);
         inOrder.verify(mTabModel)
-                .setTabGroupCollapsed(GROUP_B, /* isCollapsed= */ true, /* animate= */ false);
-        inOrder.verify(mTabModel).createTabGroupForTabGroupSync(List.of(mTab3), GROUP_A);
-        verify(mTabModel, never()).setTabGroupCollapsed(eq(GROUP_A), anyBoolean(), anyBoolean());
+                .createTabGroupForTabGroupSync(
+                        List.of(mTab2, mTab4), TabGroupId.fromRawToken(GROUP_B));
+        inOrder.verify(mTabModel)
+                .setTabGroupCollapsed(
+                        TabGroupId.fromRawToken(GROUP_B),
+                        /* isCollapsed= */ true,
+                        /* animate= */ false);
+        inOrder.verify(mTabModel)
+                .createTabGroupForTabGroupSync(List.of(mTab3), TabGroupId.fromRawToken(GROUP_A));
+        verify(mTabModel, never())
+                .setTabGroupCollapsed(
+                        eq(TabGroupId.fromRawToken(GROUP_A)), anyBoolean(), anyBoolean());
         verify(mTabModel, never()).getTabById(TAB_ID_1);
     }
 
     @Test
     public void testMissingGroupDataRecreatedWithoutVisuals() {
-        when(mTabModel.containsTabGroup(GROUP_A)).thenReturn(false);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(GROUP_A))).thenReturn(false);
         UndoClosureSnapshot snapshot =
                 createSnapshot(
                         List.of(createClosedTab(TAB_ID_1, GROUP_A, INVALID_TAB_INDEX)),
@@ -373,7 +393,8 @@ public class UndoGroupRestorerUnitTest {
                 new int[] {TAB_ID_1},
                 snapshot);
 
-        verify(mTabModel).createTabGroupForTabGroupSync(List.of(mTab1), GROUP_A);
+        verify(mTabModel)
+                .createTabGroupForTabGroupSync(List.of(mTab1), TabGroupId.fromRawToken(GROUP_A));
         verify(mTabModel, never()).setTabGroupTitle(any(), anyString());
         verify(mTabModel, never()).setTabGroupColor(any(), anyInt());
         verify(mTabModel, never()).setTabGroupCollapsed(any(), anyBoolean(), anyBoolean());
@@ -381,7 +402,7 @@ public class UndoGroupRestorerUnitTest {
 
     @Test
     public void testPinnedTabSkipped() {
-        when(mTabModel.containsTabGroup(GROUP_A)).thenReturn(false);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(GROUP_A))).thenReturn(false);
         ClosedTab pinnedTab =
                 new ClosedTab(
                         TAB_ID_1,
@@ -456,12 +477,15 @@ public class UndoGroupRestorerUnitTest {
         UndoGroupRestorer.apply(mTabModel, mSyncService, mUiActionHandler, restoredIds, snapshot);
 
         InOrder inOrder = inOrder(mUiActionHandler, mTabModel);
-        inOrder.verify(mUiActionHandler).openTabGroup(SYNC_ID_A);
-        inOrder.verify(mTabModel).moveGroupToIndex(GROUP_REOPENED, 2);
+        inOrder.verify(mUiActionHandler)
+                .openTabGroup(SYNC_ID_A, OpeningSource.OPENED_FROM_REVISIT_UI);
+        inOrder.verify(mTabModel).moveGroupToIndex(TabGroupId.fromRawToken(GROUP_REOPENED), 2);
         inOrder.verify(mTabModel)
                 .setTabGroupCollapsed(
-                        GROUP_REOPENED, /* isCollapsed= */ true, /* animate= */ false);
-        inOrder.verify(mTabModel).moveGroupToIndex(GROUP_REOPENED, 4);
+                        TabGroupId.fromRawToken(GROUP_REOPENED),
+                        /* isCollapsed= */ true,
+                        /* animate= */ false);
+        inOrder.verify(mTabModel).moveGroupToIndex(TabGroupId.fromRawToken(GROUP_REOPENED), 4);
         inOrder.verify(mTabModel, never()).moveGroupToIndex(any(), anyInt());
         verify(mTabModel, never()).createTabGroupForTabGroupSync(any(), any());
     }
@@ -484,11 +508,13 @@ public class UndoGroupRestorerUnitTest {
 
         UndoGroupRestorer.apply(mTabModel, mSyncService, mUiActionHandler, restoredIds, snapshot);
 
-        verify(mUiActionHandler).openTabGroup(SYNC_ID_A);
+        verify(mUiActionHandler).openTabGroup(SYNC_ID_A, OpeningSource.OPENED_FROM_REVISIT_UI);
         verify(mTabModel, never()).moveGroupToIndex(any(), anyInt());
         verify(mTabModel)
                 .setTabGroupCollapsed(
-                        GROUP_REOPENED, /* isCollapsed= */ true, /* animate= */ false);
+                        TabGroupId.fromRawToken(GROUP_REOPENED),
+                        /* isCollapsed= */ true,
+                        /* animate= */ false);
     }
 
     @Test
@@ -507,7 +533,7 @@ public class UndoGroupRestorerUnitTest {
 
         UndoGroupRestorer.apply(mTabModel, mSyncService, mUiActionHandler, restoredIds, snapshot);
 
-        verify(mUiActionHandler).openTabGroup(SYNC_ID_A);
+        verify(mUiActionHandler).openTabGroup(SYNC_ID_A, OpeningSource.OPENED_FROM_REVISIT_UI);
         verifyNoGroupMutations();
     }
 
@@ -525,16 +551,18 @@ public class UndoGroupRestorerUnitTest {
                         mTabModel, mSyncService, mUiActionHandler, snapshot);
         assertArrayEquals(new int[] {INVALID_TAB_ID}, restoredIds);
 
-        verify(mUiActionHandler, never()).openTabGroup(anyString());
+        verify(mUiActionHandler, never()).openTabGroup(anyString(), anyInt());
         verifyNoGroupMutations();
     }
 
     @Test
     public void testPartialSyncedGroup_CaseB_MergedIntoReopenedLocalGroup() {
-        when(mTabModel.containsTabGroup(GROUP_A)).thenReturn(false);
-        when(mTabModel.containsTabGroup(GROUP_REOPENED)).thenReturn(true);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(GROUP_A))).thenReturn(false);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(GROUP_REOPENED)))
+                .thenReturn(true);
         // The reopened group is collapsed before the merge and expanded by it.
-        when(mTabModel.getTabGroupCollapsed(GROUP_REOPENED)).thenReturn(true, false);
+        when(mTabModel.getTabGroupCollapsed(TabGroupId.fromRawToken(GROUP_REOPENED)))
+                .thenReturn(true, false);
         stubSavedGroup(SYNC_ID_A, GROUP_REOPENED);
 
         UndoClosureSnapshot snapshot =
@@ -551,31 +579,34 @@ public class UndoGroupRestorerUnitTest {
                 new int[] {TAB_ID_1, TAB_ID_2},
                 snapshot);
 
-        verify(mUiActionHandler, never()).openTabGroup(anyString());
+        verify(mUiActionHandler, never()).openTabGroup(anyString(), anyInt());
         InOrder inOrder = inOrder(mTabModel);
-        inOrder.verify(mTabModel).getTabGroupCollapsed(GROUP_REOPENED);
+        inOrder.verify(mTabModel).getTabGroupCollapsed(TabGroupId.fromRawToken(GROUP_REOPENED));
         inOrder.verify(mTabModel)
                 .mergeListOfTabsToExistingGroup(
                         Collections.singletonList(mTab2),
-                        GROUP_REOPENED,
+                        TabGroupId.fromRawToken(GROUP_REOPENED),
                         /* indexInGroup= */ 0,
                         DONT_NOTIFY);
         inOrder.verify(mTabModel)
                 .mergeListOfTabsToExistingGroup(
                         Collections.singletonList(mTab1),
-                        GROUP_REOPENED,
+                        TabGroupId.fromRawToken(GROUP_REOPENED),
                         /* indexInGroup= */ 2,
                         DONT_NOTIFY);
         inOrder.verify(mTabModel)
                 .setTabGroupCollapsed(
-                        GROUP_REOPENED, /* isCollapsed= */ true, /* animate= */ false);
+                        TabGroupId.fromRawToken(GROUP_REOPENED),
+                        /* isCollapsed= */ true,
+                        /* animate= */ false);
         verify(mTabModel, never()).createTabGroupForTabGroupSync(any(), any());
     }
 
     @Test
     public void testPartialSyncedGroup_OpenInAnotherWindow_LeavesTabsUngrouped() {
-        when(mTabModel.containsTabGroup(GROUP_A)).thenReturn(false);
-        when(mTabModel.containsTabGroup(GROUP_REOPENED)).thenReturn(false);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(GROUP_A))).thenReturn(false);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(GROUP_REOPENED)))
+                .thenReturn(false);
         stubSavedGroup(SYNC_ID_A, GROUP_REOPENED);
 
         UndoClosureSnapshot snapshot =
@@ -586,13 +617,13 @@ public class UndoGroupRestorerUnitTest {
         UndoGroupRestorer.apply(
                 mTabModel, mSyncService, mUiActionHandler, new int[] {TAB_ID_1}, snapshot);
 
-        verify(mUiActionHandler, never()).openTabGroup(anyString());
+        verify(mUiActionHandler, never()).openTabGroup(anyString(), anyInt());
         verifyNoGroupMutations();
     }
 
     @Test
     public void testPartialSyncedGroup_CaseC_ReopensHiddenGroupAndMerges() {
-        when(mTabModel.containsTabGroup(GROUP_A)).thenReturn(false);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(GROUP_A))).thenReturn(false);
         stubOpenTabGroup(SYNC_ID_A, GROUP_REOPENED, Collections.emptyList());
 
         UndoClosureSnapshot snapshot =
@@ -610,28 +641,31 @@ public class UndoGroupRestorerUnitTest {
                 snapshot);
 
         InOrder inOrder = inOrder(mUiActionHandler, mTabModel);
-        inOrder.verify(mUiActionHandler).openTabGroup(SYNC_ID_A);
+        inOrder.verify(mUiActionHandler)
+                .openTabGroup(SYNC_ID_A, OpeningSource.OPENED_FROM_REVISIT_UI);
         inOrder.verify(mTabModel)
                 .mergeListOfTabsToExistingGroup(
                         Collections.singletonList(mTab2),
-                        GROUP_REOPENED,
+                        TabGroupId.fromRawToken(GROUP_REOPENED),
                         /* indexInGroup= */ 0,
                         DONT_NOTIFY);
         inOrder.verify(mTabModel)
                 .mergeListOfTabsToExistingGroup(
                         Collections.singletonList(mTab1),
-                        GROUP_REOPENED,
+                        TabGroupId.fromRawToken(GROUP_REOPENED),
                         /* indexInGroup= */ 2,
                         DONT_NOTIFY);
         inOrder.verify(mTabModel)
                 .setTabGroupCollapsed(
-                        GROUP_REOPENED, /* isCollapsed= */ true, /* animate= */ false);
+                        TabGroupId.fromRawToken(GROUP_REOPENED),
+                        /* isCollapsed= */ true,
+                        /* animate= */ false);
         verify(mTabModel, never()).createTabGroupForTabGroupSync(any(), any());
     }
 
     @Test
     public void testPartialSyncedGroup_CaseC_FallbackToRecreateWhenReopenFails() {
-        when(mTabModel.containsTabGroup(GROUP_A)).thenReturn(false);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(GROUP_A))).thenReturn(false);
         stubSavedGroup(SYNC_ID_A, /* localGroupId= */ null);
 
         UndoClosureSnapshot snapshot =
@@ -643,14 +677,19 @@ public class UndoGroupRestorerUnitTest {
                 mTabModel, mSyncService, mUiActionHandler, new int[] {TAB_ID_1}, snapshot);
 
         InOrder inOrder = inOrder(mUiActionHandler, mTabModel);
-        inOrder.verify(mUiActionHandler).openTabGroup(SYNC_ID_A);
-        inOrder.verify(mTabModel).createTabGroupForTabGroupSync(List.of(mTab1), GROUP_A);
+        inOrder.verify(mUiActionHandler)
+                .openTabGroup(SYNC_ID_A, OpeningSource.OPENED_FROM_REVISIT_UI);
+        inOrder.verify(mTabModel)
+                .createTabGroupForTabGroupSync(List.of(mTab1), TabGroupId.fromRawToken(GROUP_A));
     }
 
     private SavedTabGroup stubSavedGroup(String syncId, @Nullable Token localGroupId) {
         SavedTabGroup savedGroup = new SavedTabGroup();
         savedGroup.syncId = syncId;
-        savedGroup.localId = localGroupId != null ? new LocalTabGroupId(localGroupId) : null;
+        savedGroup.localId =
+                localGroupId != null
+                        ? new LocalTabGroupId(TabGroupId.fromRawToken(localGroupId))
+                        : null;
         when(mSyncService.getGroup(syncId)).thenReturn(savedGroup);
         return savedGroup;
     }
@@ -659,14 +698,18 @@ public class UndoGroupRestorerUnitTest {
         SavedTabGroup savedGroup = stubSavedGroup(syncId, /* localGroupId= */ null);
         doAnswer(
                         inv -> {
-                            savedGroup.localId = new LocalTabGroupId(reopenedGroupId);
-                            when(mTabModel.containsTabGroup(reopenedGroupId)).thenReturn(true);
-                            when(mTabModel.getTabsInGroup(reopenedGroupId))
+                            savedGroup.localId =
+                                    new LocalTabGroupId(TabGroupId.fromRawToken(reopenedGroupId));
+                            when(mTabModel.containsTabGroup(
+                                            TabGroupId.fromOptionalToken(reopenedGroupId)))
+                                    .thenReturn(true);
+                            when(mTabModel.getTabsInGroup(
+                                            TabGroupId.fromOptionalToken(reopenedGroupId)))
                                     .thenReturn(reopenedTabs);
-                            return null;
+                            return true;
                         })
                 .when(mUiActionHandler)
-                .openTabGroup(syncId);
+                .openTabGroup(syncId, OpeningSource.OPENED_FROM_REVISIT_UI);
     }
 
     private void verifyNoGroupMutations() {

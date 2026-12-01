@@ -10,6 +10,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -257,7 +258,7 @@ void SaveAndFillManagerImpl::PopulateCreditCardInfo(
     CreditCard& card,
     const UserProvidedCardSaveAndFillDetails&
         user_provided_card_save_and_fill_details) {
-  const std::string app_locale =
+  const base::i18n::LanguageTag& app_locale =
       payments_autofill_client()->GetPaymentsDataManager().app_locale();
 
   card.SetInfo(CREDIT_CARD_NUMBER,
@@ -349,7 +350,7 @@ void SaveAndFillManagerImpl::PopulateInitialUploadDetails() {
   upload_details_.upload_card_source = UploadCardSource::kUpstreamSaveAndFill;
   upload_details_.billing_customer_number = GetBillingCustomerId(
       payments_autofill_client()->GetPaymentsDataManager());
-  upload_details_.app_locale = autofill_client_->GetAppLocale().tag_string();
+  upload_details_.app_locale = autofill_client_->GetAppLocale();
   // For Save and Fill dialog, the account email should always be shown in the
   // legal message.
   upload_details_.client_behavior_signals.push_back(

@@ -36,12 +36,13 @@ suite('OrganizerPanelAppTest', () => {
     loadTimeData.resetForTesting({
       audioMuted: 'Audio muted',
       clearSearch: 'Clear search',
-      close: 'Close',
+      close: 'Close tab search',
       closeSplitView: 'Close split view: $1, $2',
       closeTab: 'Close $1',
       collapse: 'Collapse',
       createTabGroup: 'Create tab group',
       currentlyPlaying: 'Currently playing',
+      escHint: 'Press Escape to close',
       expand: 'Expand',
       foreignTabsEnabled: false,
       isIncognitoMode: false,
@@ -62,7 +63,7 @@ suite('OrganizerPanelAppTest', () => {
       tabGroupMoreOptions: 'More options',
       tabGroupMoreOptionsWithTitle: 'More options for $1',
       tabGroups: 'Tab groups',
-      tabsOnOtherDevices: 'Tabs on other devices',
+      tabsOnOtherDevices: 'Tabs by device',
     });
     mockOrganizerPanelHandler =
         TestMock.fromClass(OrganizerPanelPageHandlerRemote);
@@ -107,6 +108,63 @@ suite('OrganizerPanelAppTest', () => {
     app = document.createElement('organizer-panel-app');
     document.body.appendChild(app);
     await microtasksFinished();
+  });
+
+  async function withVisibilityState(
+      fn: (setVisibility: (state: DocumentVisibilityState) => void) =>
+          Promise<void>| void) {
+    const originalDescriptor =
+        Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    try {
+      await fn((state: DocumentVisibilityState) => {
+        Object.defineProperty(
+            document, 'visibilityState',
+            {value: state, configurable: true, writable: true});
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'visibilityState', originalDescriptor);
+      } else {
+        Reflect.deleteProperty(document, 'visibilityState');
+      }
+    }
+  }
+
+  test('sets Escape hint on search input until first blur', async () => {
+    const searchField = app.$.searchField;
+    const searchInput = searchField.getSearchInput();
+    assertEquals(
+        'Press Escape to close',
+        searchField.getAttribute('input-aria-description'));
+    assertEquals(
+        'Press Escape to close', searchInput.getAttribute('aria-description'));
+
+    searchInput.focus();
+    searchInput.blur();
+    await microtasksFinished();
+    assertFalse(searchField.hasAttribute('input-aria-description'));
+    assertEquals('', searchInput.getAttribute('aria-description'));
+
+    searchInput.focus();
+    await microtasksFinished();
+    assertFalse(searchField.hasAttribute('input-aria-description'));
+    assertEquals('', searchInput.getAttribute('aria-description'));
+
+    await withVisibilityState(async setVisibility => {
+      setVisibility('hidden');
+      searchInput.dispatchEvent(
+          new FocusEvent('focusout', {bubbles: true, composed: true}));
+      await microtasksFinished();
+      setVisibility('visible');
+      await microtasksFinished();
+      assertEquals(
+          'Press Escape to close',
+          searchField.getAttribute('input-aria-description'));
+      assertEquals(
+          'Press Escape to close',
+          searchInput.getAttribute('aria-description'));
+    });
   });
 
   test('renders search field with correct label and shortcut', () => {
@@ -185,8 +243,7 @@ suite('OrganizerPanelAppTest', () => {
 
     assertEquals(4, testApp.$.list.sectionDelegates.length);
     assertEquals(
-        'Tabs on other devices',
-        testApp.$.list.sectionDelegates[3]!.getHeader());
+        'Tabs by device', testApp.$.list.sectionDelegates[3]!.getHeader());
     const sections =
         testApp.$.list.shadowRoot.querySelectorAll('organizer-list-section');
     assertEquals(4, sections.length);
@@ -225,26 +282,10 @@ suite('OrganizerPanelAppTest', () => {
     const divider =
         app.$.list.shadowRoot.querySelector<HTMLElement>('.divider');
     assertTrue(!!divider);
-    assertFalse(app.verticalTabsEnabled);
-    assertFalse(app.hasAttribute('vertical-tabs-enabled'));
-    assertEquals('rgb(10, 20, 30)', getComputedStyle(divider).backgroundColor);
-
-    remotePage.onVerticalTabsEnabledChanged(true);
-    await microtasksFinished();
-
-    assertTrue(app.verticalTabsEnabled);
-    assertTrue(app.hasAttribute('vertical-tabs-enabled'));
     assertEquals('rgb(10, 20, 30)', getComputedStyle(divider).backgroundColor);
 
     app.style.removeProperty('--color-organizer-panel-divider');
     await microtasksFinished();
-    assertEquals('rgb(40, 50, 60)', getComputedStyle(divider).backgroundColor);
-
-    remotePage.onVerticalTabsEnabledChanged(false);
-    await microtasksFinished();
-
-    assertFalse(app.verticalTabsEnabled);
-    assertFalse(app.hasAttribute('vertical-tabs-enabled'));
     assertEquals('rgb(40, 50, 60)', getComputedStyle(divider).backgroundColor);
   });
 
@@ -356,35 +397,21 @@ suite('OrganizerPanelAppTest', () => {
     assertEquals('test search', app.$.list.searchQuery);
     assertEquals(50, app.$.list.scrollTop);
 
-    const originalDescriptor =
-        Object.getOwnPropertyDescriptor(document, 'visibilityState');
-    try {
-      Object.defineProperty(
-          document, 'visibilityState',
-          {value: 'hidden', configurable: true, writable: true});
-      document.dispatchEvent(new Event('visibilitychange'));
+    await withVisibilityState(async setVisibility => {
+      setVisibility('hidden');
       await microtasksFinished();
 
       assertEquals('', app.$.searchField.getValue());
       assertEquals('', app.$.list.searchQuery);
       assertEquals(0, app.$.list.scrollTop);
 
-      Object.defineProperty(
-          document, 'visibilityState',
-          {value: 'visible', configurable: true, writable: true});
-      document.dispatchEvent(new Event('visibilitychange'));
+      setVisibility('visible');
       await microtasksFinished();
 
       assertEquals('', app.$.searchField.getValue());
       assertEquals('', app.$.list.searchQuery);
       assertEquals(0, app.$.list.scrollTop);
-    } finally {
-      if (originalDescriptor) {
-        Object.defineProperty(document, 'visibilityState', originalDescriptor);
-      } else {
-        Reflect.deleteProperty(document, 'visibilityState');
-      }
-    }
+    });
   });
 
   test('clicking close button closes panel', async () => {
@@ -674,27 +701,6 @@ suite('OrganizerPanelAppTest', () => {
     assertEquals(1, metrics.count('OrganizerPanel.OpenCrossDeviceTab'));
   });
 
-  async function withVisibilityState(
-      fn: (setVisibility: (state: DocumentVisibilityState) => void) =>
-          Promise<void>| void) {
-    const originalDescriptor =
-        Object.getOwnPropertyDescriptor(document, 'visibilityState');
-    try {
-      await fn((state: DocumentVisibilityState) => {
-        Object.defineProperty(
-            document, 'visibilityState',
-            {value: state, configurable: true, writable: true});
-        document.dispatchEvent(new Event('visibilitychange'));
-      });
-    } finally {
-      if (originalDescriptor) {
-        Object.defineProperty(document, 'visibilityState', originalDescriptor);
-      } else {
-        Reflect.deleteProperty(document, 'visibilityState');
-      }
-    }
-  }
-
   test('records StartSearch user action at most once per session', async () => {
     // Empty search does not record StartSearch.
     app.$.searchField.setValue('');
@@ -828,4 +834,22 @@ suite('OrganizerPanelAppTest', () => {
           assertEquals(0, mockOrganizerPanelHandler.getCallCount('showUI'));
         });
       });
+
+  test('window focus preserves existing focus on list control', async () => {
+    const sections = app.$.list.getVisibleSections();
+    const lastSection = sections[sections.length - 1]!;
+    lastSection.expanded = true;
+    await microtasksFinished();
+
+    lastSection.$.header.focusMenuButton();
+    await microtasksFinished();
+    assertEquals(lastSection.$.header.$.menuButton, getDeepActiveElement());
+    assertEquals(app.$.list, app.shadowRoot.activeElement);
+
+    window.dispatchEvent(new Event('focus'));
+    await microtasksFinished();
+
+    assertEquals(lastSection.$.header.$.menuButton, getDeepActiveElement());
+    assertEquals(app.$.list, app.shadowRoot.activeElement);
+  });
 });

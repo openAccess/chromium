@@ -2,8 +2,8 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//components/signin/features.gni")
 import("//extensions/buildflags/buildflags.gni")
+import("//ui/webui/webui_features.gni")
 
 if (!is_android) {
   source_set("bookmarks") {
@@ -11,19 +11,29 @@ if (!is_android) {
       "bookmark_prefs.cc",
       "bookmark_promo_delegate.cc",
       "bookmarks_message_handler.cc",
+      "bookmarks_message_handler_desktop.cc",
       "bookmarks_ui.cc",
+      "bookmarks_ui_platform_delegate_desktop.cc",
     ]
     public = [
       "bookmark_prefs.h",
       "bookmark_promo_delegate.h",
       "bookmarks_message_handler.h",
+      "bookmarks_message_handler_desktop.h",
       "bookmarks_ui.h",
+      "bookmarks_ui_platform_delegate.h",
+    ]
+    public_deps = [
+      "//components/browser_apis/bookmarks:mojom",
+      "//mojo/public/cpp/bindings",
+      "//ui/base/mojom",
     ]
     deps = [
       "//base",
       "//chrome/app:generated_resources",
       "//chrome/app/theme:theme_resources",
       "//chrome/browser/bookmarks",
+      "//chrome/browser/enterprise/isolated_mode",
       "//chrome/browser/prefs",
       "//chrome/browser/profiles:profile",
       "//chrome/browser/profiles/batch_upload",
@@ -43,11 +53,11 @@ if (!is_android) {
       "//chrome/browser/ui/webui/page_not_available_for_guest",
       "//chrome/browser/ui/webui/side_panel/bookmarks:mojo_bindings",
       "//chrome/browser/ui/webui/signin:signin_utils",
+      "//chrome/browser/undo",
       "//chrome/common",
       "//components/bookmarks/browser",
       "//components/bookmarks/common",
       "//components/bookmarks/managed",
-      "//components/browser_apis/bookmarks:mojom",
       "//components/enterprise/isolated_mode",
       "//components/favicon_base",
       "//components/policy/core/common",
@@ -58,6 +68,8 @@ if (!is_android) {
       "//components/strings:components_strings",
       "//components/sync/base",
       "//components/sync/service",
+      "//components/tabs:public",
+      "//components/undo",
       "//content/public/browser",
       "//google_apis",
       "//ui/base",
@@ -71,13 +83,24 @@ if (!is_android) {
 
   source_set("unit_tests") {
     testonly = true
-    sources = [ "bookmark_promo_delegate_unittest.cc" ]
+    sources = [
+      "bookmark_promo_delegate_unittest.cc",
+      "bookmarks_message_handler_unittest.cc",
+    ]
     deps = [
       ":bookmarks",
+      "//base",
       "//base/test:test_support",
       "//chrome/app:generated_resources",
+      "//chrome/browser/bookmarks",
+      "//chrome/browser/profiles:profile",
       "//chrome/browser/profiles/batch_upload",
       "//chrome/browser/profiles/batch_upload:test_support",
+      "//chrome/test:test_support",
+      "//components/bookmarks/browser",
+      "//components/bookmarks/common",
+      "//components/bookmarks/test",
+      "//components/keyed_service/core",
       "//components/prefs",
       "//components/signin/core/browser:test_support",
       "//components/signin/public/base",
@@ -86,8 +109,12 @@ if (!is_android) {
       "//components/sync/base",
       "//components/sync/service",
       "//components/sync_preferences:test_support",
+      "//content/public/browser",
+      "//content/test:test_support",
+      "//testing/gmock",
       "//testing/gtest",
       "//ui/base",
+      "//url",
     ]
   }
 
@@ -135,5 +162,76 @@ if (is_android) {
       "//chrome/app/theme:theme_resources",
       "//ui/base",
     ]
+  }
+
+  if (enable_webui_bookmarks) {
+    source_set("bookmarks_ui_helper_android") {
+      sources = [ "bookmarks_ui_helper_android.cc" ]
+      public = [ "bookmarks_ui_helper_android.h" ]
+      public_deps = [
+        "//base",
+        "//components/bookmarks/browser",
+        "//components/browser_apis/bookmarks:mojom",
+        "//mojo/public/cpp/bindings",
+        "//ui/base/mojom",
+      ]
+      deps = [
+        "//chrome/browser/bookmarks",
+        "//chrome/browser/prefs",
+        "//chrome/browser/profiles:profile",
+        "//chrome/browser/tab_list",
+        "//chrome/browser/ui:incognito_allowed_url",
+        "//chrome/browser/ui/android/tab_model",
+        "//chrome/browser/ui/browser_window",
+        "//chrome/browser/ui/browser_window:create_browser_window",
+        "//components/browser_apis/bookmarks",
+        "//components/browser_apis/bookmarks:impl",
+        "//components/policy/core/common",
+        "//components/tab_groups",
+        "//components/tabs:public",
+        "//content/public/browser",
+        "//ui/base",
+        "//url",
+      ]
+    }
+
+    source_set("unit_tests") {
+      testonly = true
+      sources = [ "bookmarks_ui_helper_android_unittest.cc" ]
+      deps = [
+        ":bookmarks_ui_helper_android",
+        "//base",
+        "//base/test:test_support",
+        "//chrome/browser/bookmarks",
+        "//chrome/browser/profiles:profile",
+        "//chrome/browser/tab_list",
+        "//chrome/browser/tab_list:test_support",
+        "//chrome/browser/ui/android/tab_model",
+        "//chrome/browser/ui/android/tab_model:test_support",
+        "//chrome/browser/ui/browser_window",
+        "//chrome/browser/ui/browser_window:create_browser_window",
+        "//chrome/browser/ui/browser_window/test:test_support",
+        "//chrome/test:test_support",
+        "//components/bookmarks/browser",
+        "//components/bookmarks/test",
+        "//components/browser_apis/bookmarks:mojom",
+        "//components/keyed_service/core",
+        "//components/policy/core/common",
+        "//components/sync_preferences:test_support",
+        "//components/tab_groups",
+        "//components/tabs:public",
+        "//components/tabs:test_support",
+        "//content/public/browser",
+        "//content/test:test_support",
+        "//mojo/public/cpp/bindings",
+        "//testing/gmock",
+        "//testing/gtest",
+        "//ui/base",
+        "//ui/base:test_support",
+        "//ui/base/mojom",
+        "//ui/base/unowned_user_data",
+        "//url",
+      ]
+    }
   }
 }

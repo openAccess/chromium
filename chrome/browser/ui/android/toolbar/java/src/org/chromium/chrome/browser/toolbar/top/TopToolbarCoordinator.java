@@ -20,6 +20,7 @@ import androidx.annotation.ColorInt;
 import org.chromium.base.Callback;
 import org.chromium.base.DeviceInfo;
 import org.chromium.base.Log;
+import org.chromium.base.shared_preferences.SharedPreferenceObserver;
 import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.supplier.NonNullObservableSupplier;
 import org.chromium.base.supplier.NullableObservableSupplier;
@@ -53,6 +54,8 @@ import org.chromium.chrome.browser.layouts.LayoutType;
 import org.chromium.chrome.browser.omnibox.LocationBar;
 import org.chromium.chrome.browser.omnibox.OmniboxStub;
 import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
+import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
+import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabObscuringHandler;
@@ -66,6 +69,7 @@ import org.chromium.chrome.browser.toolbar.ToolbarFeatures;
 import org.chromium.chrome.browser.toolbar.ToolbarProgressBar;
 import org.chromium.chrome.browser.toolbar.ToolbarTabController;
 import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarButtonVariant;
+import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarPrefs;
 import org.chromium.chrome.browser.toolbar.back_button.BackButtonCoordinator;
 import org.chromium.chrome.browser.toolbar.download_button.DownloadButtonCoordinator;
 import org.chromium.chrome.browser.toolbar.extensions.ExtensionsToolbarCoordinator;
@@ -90,7 +94,6 @@ import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateMa
 import org.chromium.components.browser_ui.device_lock.DeviceLockActivityLauncher;
 import org.chromium.components.browser_ui.widget.ClipDrawableProgressBar.DrawingInfo;
 import org.chromium.components.feature_engagement.Tracker;
-import org.chromium.components.signin.SigninFeatureMap;
 import org.chromium.ui.base.ActivityResultTracker;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.base.WindowAndroid;
@@ -185,6 +188,9 @@ public class TopToolbarCoordinator implements Toolbar, TopControlLayer {
 
     private final TtcEntryPoint.Observer mTtcEntryPointObserver = this::updateTtcButton;
 
+    /** Follows the toolbar shortcut settings, which decide whether TTC is pinned. */
+    private @Nullable SharedPreferenceObserver mTtcPinnedObserver;
+
     /**
      * Creates a new {@link TopToolbarCoordinator}.
      *
@@ -243,7 +249,8 @@ public class TopToolbarCoordinator implements Toolbar, TopControlLayer {
      * @param onSigninTapped Runnable to be called when the signin button is tapped.
      * @param downloadButtonStateSupplier Supplies the state the download toolbar button should
      *     display.
-     * @param onDownloadButtonClicked Runnable to be called when the download button is tapped.
+     * @param onDownloadButtonClicked Callback invoked when the download button is clicked; receives
+     *     whether the click came from a touchscreen.
      * @param suppressTabStripAtStart if {@code true}, suppress tab strip when Chrome starts.
      * @param omniboxResourceProvider The {@link OmniboxResourceProvider} for Omnibox resources.
      */
@@ -295,7 +302,7 @@ public class TopToolbarCoordinator implements Toolbar, TopControlLayer {
             SnackbarManager snackbarManager,
             Runnable onSigninTapped,
             NonNullObservableSupplier<DownloadToolbarButtonState> downloadButtonStateSupplier,
-            Runnable onDownloadButtonClicked,
+            Callback<Boolean> onDownloadButtonClicked,
             boolean suppressTabStripAtStart,
             OmniboxResourceProvider omniboxResourceProvider) {
         mSuppressTabStripAtStart = suppressTabStripAtStart;
@@ -310,29 +317,27 @@ public class TopToolbarCoordinator implements Toolbar, TopControlLayer {
                         mToolbarLayout,
                         () -> toolbarDataProvider.getTab());
 
-        if (SigninFeatureMap.sSigninLevelUpButton.isEnabled()) {
-            ViewStub signinButtonStub = mToolbarLayout.findViewById(R.id.signin_button_stub);
-            if (signinButtonStub != null) {
-                mSigninButtonCoordinator =
-                        new SigninButtonCoordinator(
-                                toolbarLayout.getContext(),
-                                windowAndroid,
-                                signinButtonStub,
-                                tabSupplier,
-                                mToolbarLayout::isShowingNtp,
-                                omniboxStubSupplier,
-                                onSigninTapped,
-                                mToolbarLayout::beginButtonTransition,
-                                profileSupplier,
-                                signinAndHistorySyncActivityLauncher,
-                                activityResultTracker,
-                                deviceLockActivityLauncher,
-                                bottomSheetController,
-                                modalDialogManager,
-                                snackbarManager,
-                                normalThemeColorProvider,
-                                incognitoStateProvider);
-            }
+        ViewStub signinButtonStub = mToolbarLayout.findViewById(R.id.signin_button_stub);
+        if (signinButtonStub != null) {
+            mSigninButtonCoordinator =
+                    new SigninButtonCoordinator(
+                            toolbarLayout.getContext(),
+                            windowAndroid,
+                            signinButtonStub,
+                            tabSupplier,
+                            mToolbarLayout::isShowingNtp,
+                            omniboxStubSupplier,
+                            onSigninTapped,
+                            mToolbarLayout::beginButtonTransition,
+                            profileSupplier,
+                            signinAndHistorySyncActivityLauncher,
+                            activityResultTracker,
+                            deviceLockActivityLauncher,
+                            bottomSheetController,
+                            modalDialogManager,
+                            snackbarManager,
+                            normalThemeColorProvider,
+                            incognitoStateProvider);
         }
         if (DownloadFeatures.isDownloadToolbarButtonEnabled()) {
             ViewStub downloadButtonStub = mToolbarLayout.findViewById(R.id.download_button_stub);
@@ -406,6 +411,15 @@ public class TopToolbarCoordinator implements Toolbar, TopControlLayer {
             // button should show and handles its clicks.
             mTtcEntryPoint = TtcEntryPoint.from(windowAndroid);
             mTtcEntryPoint.addObserver(mTtcEntryPointObserver);
+            mTtcPinnedObserver =
+                    ChromeSharedPreferences.getInstance()
+                            .observe(
+                                    List.of(
+                                            ChromePreferenceKeys
+                                                    .ADAPTIVE_TOOLBAR_CUSTOMIZATION_SETTINGS,
+                                            ChromePreferenceKeys
+                                                    .ADAPTIVE_TOOLBAR_CUSTOMIZATION_ENABLED),
+                                    key -> updateTtcButton());
             updateTtcButton();
         }
         controlContainer.setPostInitializationDependencies(
@@ -657,8 +671,15 @@ public class TopToolbarCoordinator implements Toolbar, TopControlLayer {
     private void updateTtcButton() {
         TtcEntryPoint entryPoint = mTtcEntryPoint;
         if (entryPoint == null || !(mToolbarLayout instanceof ToolbarTablet toolbarTablet)) return;
+        // TTC is pinned by choosing it as the toolbar shortcut.
+        boolean isPinned =
+                AdaptiveToolbarPrefs.isCustomizationPreferenceEnabled()
+                        && AdaptiveToolbarPrefs.getCustomizationSetting()
+                                == AdaptiveToolbarButtonVariant.TTC;
         toolbarTablet.setTtcButtonState(
-                entryPoint.shouldShow(), entryPoint.isActive(), v -> entryPoint.toggleSession());
+                entryPoint.shouldShow() && isPinned,
+                entryPoint.isActive(),
+                v -> entryPoint.toggleSession());
     }
 
     /** Cleans up any code as necessary. */
@@ -671,6 +692,10 @@ public class TopToolbarCoordinator implements Toolbar, TopControlLayer {
         if (mTtcEntryPoint != null) {
             mTtcEntryPoint.removeObserver(mTtcEntryPointObserver);
             mTtcEntryPoint = null;
+        }
+        if (mTtcPinnedObserver != null) {
+            mTtcPinnedObserver.destroy();
+            mTtcPinnedObserver = null;
         }
         if (mOverlayCoordinator != null) {
             mOverlayCoordinator.destroy();

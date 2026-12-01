@@ -7,6 +7,7 @@
 #include <memory>
 #include <utility>
 
+#include "base/feature_list.h"
 #include "base/functional/callback_helpers.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
@@ -27,6 +28,7 @@
 #include "chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_ui_manager.h"
 #include "chrome/browser/ui/omnibox/omnibox_next_features.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/waap/window_creation.h"
 #include "chrome/browser/user_education/user_education_service.h"
 #include "chrome/browser/user_education/user_education_service_factory.h"
 #include "components/feature_engagement/public/feature_constants.h"
@@ -264,6 +266,17 @@ void OmniboxEverywhereService::ShowRegionSelectOverlay(
   std::move(callback).Run(SkBitmap());
 }
 
+void OmniboxEverywhereService::ShowRegionSelectOverlayForDisplays(
+    RegionSelectDisplaysParams params,
+    RegionSelectedCallback callback) {
+  if (auto* manager = ui_manager()) {
+    manager->ShowRegionSelectOverlayForDisplays(std::move(params),
+                                                std::move(callback));
+    return;
+  }
+  std::move(callback).Run(SkBitmap());
+}
+
 void OmniboxEverywhereService::OnFileChooserOpened() {
   if (ui_manager()) {
     ui_manager()->OnFileChooserOpened();
@@ -398,7 +411,7 @@ gfx::Rect OmniboxEverywhereService::GetInPlaceWindowBounds() const {
   return CalculateInPlaceWindowBounds(popup_bounds, work_area);
 }
 
-void OmniboxEverywhereService::OpenUrlWithInPlaceWindow(
+void OmniboxEverywhereService::OpenUrlInNewWindow(
     const GURL& url,
     ui::PageTransition transition,
     base::OnceCallback<void(content::NavigationHandle&)>
@@ -412,10 +425,39 @@ void OmniboxEverywhereService::OpenUrlWithInPlaceWindow(
     browser_params.initial_bounds = GetInPlaceWindowBounds();
     browser_params.initial_origin_specified =
         BrowserWindowCreateParams::ValueSpecified::kSpecified;
-    bwi = CreateBrowserWindow(std::move(browser_params));
+    bwi = waap::CreateBrowserWindowAndRecordCreationSource(
+        std::move(browser_params), waap::NewWindowCreationSource::kNavigation);
   }
 
   NavigateInBrowserWindow(bwi, url,
                           ui::mojom::WindowOpenDisposition::kNewForegroundTab,
                           transition, std::move(navigation_handle_callback));
+}
+
+void OmniboxEverywhereService::OpenQueryUrl(
+    const GURL& url,
+    ui::mojom::WindowOpenDisposition disposition,
+    ui::PageTransition transition,
+    base::OnceCallback<void(content::NavigationHandle&)>
+        navigation_handle_callback) {
+  if (ShouldOpenQueryInNewWindow(disposition)) {
+    OpenUrlInNewWindow(url, transition, std::move(navigation_handle_callback));
+    return;
+  }
+  OpenUrl(url, disposition, transition, std::move(navigation_handle_callback));
+}
+
+// static
+bool OmniboxEverywhereService::CanOpenInNewWindow(
+    ui::mojom::WindowOpenDisposition disposition) {
+  return disposition == ui::mojom::WindowOpenDisposition::kCurrentTab ||
+         disposition == ui::mojom::WindowOpenDisposition::kNewWindow;
+}
+
+// static
+bool OmniboxEverywhereService::ShouldOpenQueryInNewWindow(
+    ui::mojom::WindowOpenDisposition disposition) {
+  return CanOpenInNewWindow(disposition) &&
+         base::FeatureList::IsEnabled(
+             omnibox::kOmniboxEverywhereNewWindowForAllQueries);
 }

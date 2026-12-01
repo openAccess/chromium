@@ -7,6 +7,7 @@
 #include "third_party/blink/renderer/core/css/font_face.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/element.h"
+#include "third_party/blink/renderer/core/dom/id_target_observer.h"
 #include "third_party/blink/renderer/core/frame/web_feature.h"
 #include "third_party/blink/renderer/core/html/html_document.h"
 #include "third_party/blink/renderer/core/html/html_frame_owner_element.h"
@@ -16,6 +17,9 @@
 #include "third_party/blink/renderer/core/loader/document_loader.h"
 #include "third_party/blink/renderer/core/loader/pending_link_preload.h"
 #include "third_party/blink/renderer/core/script/script_element_base.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
+#include "third_party/blink/renderer/platform/weborigin/kurl.h"
+#include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 
 namespace blink {
 
@@ -52,12 +56,110 @@ class ImperativeFontLoadFinishedCallback final
 
 }  // namespace
 
+class RenderBlockingResourceManager::PendingExpectLink final
+    : public GarbageCollected<PendingExpectLink> {
+ public:
+  PendingExpectLink(RenderBlockingResourceManager& manager,
+                    Document& document,
+                    const HTMLLinkElement& link,
+                    const AtomicString& fragment)
+      : fragment_(fragment) {
+    if (fragment_.empty()) {
+      return;
+    }
+    // Mirror steps 3-6 of "the indicated part of the document" in
+    // TreeScope::FindAnchor(), which tries the raw fragment first (except in
+    // SVG documents) and then falls back to the UTF-8 percent-decoded
+    // fragment:
+    // https://html.spec.whatwg.org/C/#the-indicated-part-of-the-document
+    decoded_fragment_ =
+        AtomicString(DecodeUrlEscapeSequences(fragment_, DecodeUrlMode::kUtf8));
+    IdTargetObserverRegistry& registry =
+        document.EnsureIdTargetObserverRegistry();
+    if (!document.IsSVGDocument()) {
+      raw_observer_ =
+          MakeGarbageCollected<IdObserver>(registry, fragment_, manager, link);
+    }
+    if (!decoded_fragment_.empty() &&
+        (document.IsSVGDocument() || decoded_fragment_ != fragment_)) {
+      decoded_observer_ = MakeGarbageCollected<IdObserver>(
+          registry, decoded_fragment_, manager, link);
+    }
+  }
+
+  const AtomicString& Fragment() const { return fragment_; }
+
+  bool MayMatch(const Document& document, const Element& element) const {
+    if (fragment_.empty()) {
+      return false;
+    }
+    return (!document.IsSVGDocument() &&
+            document.ElementMatchesAnchorName(element, fragment_)) ||
+           (!decoded_fragment_.empty() &&
+            document.ElementMatchesAnchorName(element, decoded_fragment_));
+  }
+
+  bool MayMatchAnchorName(const Document& document,
+                          const AtomicString& anchor_name) const {
+    if (fragment_.empty() || anchor_name.empty()) {
+      return false;
+    }
+    return (!document.IsSVGDocument() &&
+            document.AnchorNameMatches(anchor_name, fragment_)) ||
+           (!decoded_fragment_.empty() &&
+            document.AnchorNameMatches(anchor_name, decoded_fragment_));
+  }
+
+  void Unregister() {
+    if (raw_observer_) {
+      raw_observer_->Unregister();
+      raw_observer_ = nullptr;
+    }
+    if (decoded_observer_) {
+      decoded_observer_->Unregister();
+      decoded_observer_ = nullptr;
+    }
+  }
+
+  void Trace(Visitor* visitor) const {
+    visitor->Trace(raw_observer_);
+    visitor->Trace(decoded_observer_);
+  }
+
+ private:
+  class IdObserver final : public IdTargetObserver {
+   public:
+    IdObserver(IdTargetObserverRegistry& registry,
+               const AtomicString& id,
+               RenderBlockingResourceManager& manager,
+               const HTMLLinkElement& link)
+        : IdTargetObserver(registry, id), manager_(manager), link_(link) {}
+
+    void IdTargetChanged() override {
+      if (link_) {
+        manager_->TryResolvePendingExpectLink(*link_);
+      }
+    }
+
+    void Trace(Visitor* visitor) const override {
+      visitor->Trace(manager_);
+      visitor->Trace(link_);
+      IdTargetObserver::Trace(visitor);
+    }
+
+   private:
+    Member<RenderBlockingResourceManager> manager_;
+    WeakMember<const HTMLLinkElement> link_;
+  };
+
+  AtomicString fragment_;
+  AtomicString decoded_fragment_;
+  Member<IdObserver> raw_observer_;
+  Member<IdObserver> decoded_observer_;
+};
+
 RenderBlockingResourceManager::RenderBlockingResourceManager(Document& document)
-    : element_render_blocking_links_(
-          MakeGarbageCollected<RenderBlockingElementLinkMap>(BindRepeating(
-              &RenderBlockingResourceManager::OnRenderBlockingElementLinkEmpty,
-              WrapWeakPersistent(this)))),
-      document_(document),
+    : document_(document),
       font_preload_max_blocking_timer_(
           document.GetTaskRunner(TaskType::kInternalFrameLifecycleControl),
           this,
@@ -131,71 +233,140 @@ void RenderBlockingResourceManager::FontPreloadingTimerFired(TimerBase*) {
 }
 
 void RenderBlockingResourceManager::AddPendingParsingElementLink(
-    const AtomicString& id,
-    const HTMLLinkElement* link,
-    RenderBlockingLevel blocking_level) {
+    const AtomicString& fragment,
+    const HTMLLinkElement* link) {
   CHECK(link);
 
-  // We can only add resources until the body element is parsed.
-  // Also we need a valid id.
-  if (document_->body() || id.empty()) {
+  // We can only add render-blocking links until the body element is inserted,
+  // and only when href resolves to a same-document URL with a fragment. Note
+  // that href="#" yields an empty (non-null) fragment, which resolves to the
+  // Document node rather than an Element and blocks until parsing stops.
+  if (document_->body() || fragment.IsNull()) {
     return;
   }
 
-  element_render_blocking_links_->AddLinkWithTargetElement(id, link,
-                                                           blocking_level);
-  if (blocking_level == RenderBlockingLevel::kBlock) {
-    document_->SetHasRenderBlockingExpectLinkElements(true);
+  // An element that is already complete, e.g. one inserted by script before
+  // the link, will not be reported again, so check for it now.
+  if (FindParsedTargetElementAndCountUse(fragment)) {
+    return;
+  }
+
+  if (auto it = pending_expect_links_.find(link);
+      it != pending_expect_links_.end()) {
+    it->value->Unregister();
+    pending_expect_links_.erase(it);
+  }
+
+  pending_expect_links_.Set(link, MakeGarbageCollected<PendingExpectLink>(
+                                      *this, *document_, *link, fragment));
+  document_->SetHasRenderBlockingExpectLinkElements(true);
+}
+
+bool RenderBlockingResourceManager::FindParsedTargetElementAndCountUse(
+    const AtomicString& fragment) {
+  if (fragment.empty()) {
+    return false;
+  }
+  // Resolve via FindAnchor() so duplicate IDs/names in tree order, ID
+  // precedence over <a name>, and raw-fragment precedence over percent-decoded
+  // fragments are respected. FindAnchor() only finds elements in the document
+  // tree (not in shadow trees) and returns the Document itself for the top of
+  // the document.
+  const auto* target = DynamicTo<Element>(document_->FindAnchor(fragment));
+  if (!target || !target->IsFinishedParsingChildren()) {
+    return false;
+  }
+  if (IsA<HTMLFrameOwnerElement>(*target)) {
+    document_->CountUse(
+        WebFeature::kRenderBlockingAttributeTargetingFrameOwner);
+  }
+  return true;
+}
+
+void RenderBlockingResourceManager::TryResolvePendingExpectLink(
+    const HTMLLinkElement& link) {
+  auto it = pending_expect_links_.find(&link);
+  if (it == pending_expect_links_.end()) {
+    return;
+  }
+  if (!FindParsedTargetElementAndCountUse(it->value->Fragment())) {
+    return;
+  }
+  it->value->Unregister();
+  pending_expect_links_.erase(it);
+  if (pending_expect_links_.empty()) {
+    OnPendingExpectLinksEmpty();
   }
 }
 
-void RenderBlockingResourceManager::RemovePendingParsingElement(
-    const AtomicString& id,
-    Element* element) {
-  // <link rel=expect> matches elements found using "select the indicated part"
-  // https://html.spec.whatwg.org/multipage/browsing-the-web.html#select-the-indicated-part
-  // which only matches elements in the document tree (as in, not in a shadow
-  // tree)
-  if (element->IsInShadowTree() || !element->isConnected()) {
+void RenderBlockingResourceManager::ReevaluatePendingExpectLinksForElement(
+    const Element& element) {
+  if (pending_expect_links_.empty()) {
     return;
   }
-  if (element_render_blocking_links_->RemoveTargetElement(id) &&
-      IsA<HTMLFrameOwnerElement>(element)) {
-    document_->CountUse(
-        WebFeature::kRenderBlockingAttributeTargetingFrameOwner);
+  HeapVector<Member<const HTMLLinkElement>, 4> candidates;
+  for (const auto& [link, entry] : pending_expect_links_) {
+    if (link && entry->MayMatch(*document_, element)) {
+      candidates.push_back(link.Get());
+    }
+  }
+  for (const auto& link : candidates) {
+    TryResolvePendingExpectLink(*link);
+  }
+}
+
+void RenderBlockingResourceManager::NotifyNamedAnchorChanged(
+    const AtomicString& name) {
+  if (name.empty() || pending_expect_links_.empty()) {
+    return;
+  }
+  HeapVector<Member<const HTMLLinkElement>, 4> candidates;
+  for (const auto& [link, entry] : pending_expect_links_) {
+    if (link && entry->MayMatchAnchorName(*document_, name)) {
+      candidates.push_back(link.Get());
+    }
+  }
+  for (const auto& link : candidates) {
+    TryResolvePendingExpectLink(*link);
   }
 }
 
 void RenderBlockingResourceManager::RemovePendingParsingElementLink(
-    const AtomicString& id,
     const HTMLLinkElement* link) {
-  element_render_blocking_links_->RemoveLinkWithTargetElement(id, link);
+  auto it = pending_expect_links_.find(link);
+  if (it == pending_expect_links_.end()) {
+    return;
+  }
+  it->value->Unregister();
+  pending_expect_links_.erase(it);
+  if (pending_expect_links_.empty()) {
+    OnPendingExpectLinksEmpty();
+  }
 }
 
 void RenderBlockingResourceManager::ClearPendingParsingElements() {
-  if (!element_render_blocking_links_->HasElement(
-          RenderBlockingLevel::kBlock)) {
+  if (pending_expect_links_.empty()) {
     return;
   }
-  element_render_blocking_links_->ForEach(BindRepeating(
-      [](Document* document, RenderBlockingLevel, const HTMLLinkElement& link) {
-        document->AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
-            mojom::blink::ConsoleMessageSource::kOther,
-            mojom::blink::ConsoleMessageLevel::kWarning,
-            StrCat({"Did not find element expected to be parsed from: <link "
-                    "rel=expect href=\"",
-                    link.FastGetAttribute(html_names::kHrefAttr), "\">"})));
-      },
-      WrapPersistent(document_.Get())));
-  element_render_blocking_links_->Clear();
+  for (const auto& [link, entry] : pending_expect_links_) {
+    entry->Unregister();
+    if (!link) {
+      continue;
+    }
+    document_->AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
+        mojom::blink::ConsoleMessageSource::kOther,
+        mojom::blink::ConsoleMessageLevel::kWarning,
+        StrCat({"Did not find element expected to be parsed from: <link "
+                "rel=expect href=\"",
+                link->FastGetAttribute(html_names::kHrefAttr), "\">"})));
+  }
+  pending_expect_links_.clear();
+  OnPendingExpectLinksEmpty();
 }
 
-void RenderBlockingResourceManager::OnRenderBlockingElementLinkEmpty(
-    RenderBlockingLevel level) {
-  if (level == RenderBlockingLevel::kBlock) {
-    document_->SetHasRenderBlockingExpectLinkElements(false);
-    RenderBlockingResourceUnblocked();
-  }
+void RenderBlockingResourceManager::OnPendingExpectLinksEmpty() {
+  document_->SetHasRenderBlockingExpectLinkElements(false);
+  RenderBlockingResourceUnblocked();
 }
 
 void RenderBlockingResourceManager::SetFontPreloadTimeoutForTest(
@@ -275,7 +446,7 @@ void RenderBlockingResourceManager::EnsureStartFontPreloadMaxFCPDelayTimer() {
 }
 
 void RenderBlockingResourceManager::Trace(Visitor* visitor) const {
-  visitor->Trace(element_render_blocking_links_);
+  visitor->Trace(pending_expect_links_);
   visitor->Trace(document_);
   visitor->Trace(pending_stylesheet_owner_nodes_);
   visitor->Trace(pending_scripts_);

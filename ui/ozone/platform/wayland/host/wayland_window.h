@@ -151,6 +151,10 @@ class WaylandWindow : public PlatformWindow,
   bool HasPointerFocus() const;
   bool HasKeyboardFocus() const;
 
+  // Returns the cursor set with SetCursor(), or nullptr if there is none or it
+  // hasn't finished loading.
+  scoped_refptr<BitmapCursor> GetLoadedCursor() const;
+
   // The methods set or return whether this window has touch focus and should
   // dispatch touch events.
   void set_touch_focus(bool focus) { has_touch_focus_ = focus; }
@@ -169,13 +173,20 @@ class WaylandWindow : public PlatformWindow,
   // popups parented to bubbles are tracked by the bubble.
   void HideChildPopups();
 
+  // Returns true if one of this window's direct child bubbles is a visible
+  // security surface. Nested bubbles are not considered, matching the sibling
+  // restacking done by `WaylandBubble`.
+  bool HasVisibleSecuritySurfaceBubble() const;
+
   // Called only by `WaylandBubble`s that are managed in this instance's
   // `child_bubbles_` list.
   void AddBubble(WaylandBubble* window);
   void RemoveBubble(WaylandBubble* window);
-  void ActivateBubble(WaylandBubble* window);
 
-  WaylandBubble* active_bubble() { return active_bubble_; }
+  const std::vector<raw_ptr<WaylandBubble>>& child_bubbles() const {
+    return child_bubbles_;
+  }
+  bool shutting_down() const { return shutting_down_; }
 
   // Takes over a child bubble's `subsurface` and/or `surface`, deferring their
   // destruction until this window's in-flight applied state request commits:
@@ -276,6 +287,7 @@ class WaylandWindow : public PlatformWindow,
   int64_t GetVizSequenceIdForAppliedState() const override;
   int64_t GetVizSequenceIdForLatchedState() const override;
   void SetLatchImmediately(bool latch_immediately) override;
+  void ActivateWithinToplevel() override;
 
   // EventTarget:
   bool CanAcceptEvent(const Event& event) override;
@@ -380,6 +392,7 @@ class WaylandWindow : public PlatformWindow,
 
   // Returns a root parent window within the same hierarchy.
   WaylandWindow* GetRootParentWindow();
+  const WaylandWindow* GetRootParentWindow() const;
 
   // Returns a top most child window within the same hierarchy.
   WaylandWindow* GetTopMostChildWindow();
@@ -410,6 +423,9 @@ class WaylandWindow : public PlatformWindow,
   // activation status of delegate()->OnActivationChanged() as bubble.
   virtual bool IsActive() const;
   virtual bool IsSuspended() const;
+  // Called by WaylandFrameManager when its frame callback occlusion state
+  // changes.
+  virtual void OnFrameCallbackOcclusionChanged();
 
   // WaylandWindow can be any type of object - WaylandBubble,
   // WaylandToplevelWindow, WaylandPopup. The following methods cast itself to
@@ -418,6 +434,7 @@ class WaylandWindow : public PlatformWindow,
   virtual WaylandBubble* AsWaylandBubble();
   virtual WaylandPopup* AsWaylandPopup();
   virtual WaylandToplevelWindow* AsWaylandToplevelWindow();
+  virtual const WaylandToplevelWindow* AsWaylandToplevelWindow() const;
 
   scoped_refptr<base::SingleThreadTaskRunner> ui_task_runner() {
     return ui_task_runner_;
@@ -448,9 +465,6 @@ class WaylandWindow : public PlatformWindow,
 
   WaylandConnection* connection() { return connection_; }
   const WaylandConnection* connection() const { return connection_; }
-  const std::vector<raw_ptr<WaylandBubble>>& child_bubbles() {
-    return child_bubbles_;
-  }
 
   // Update the bounds of the window in DIP. Unlike SetBoundInDIP, it will not
   // send a request to the compositor even if the screen coordinate is enabled.
@@ -685,12 +699,6 @@ class WaylandWindow : public PlatformWindow,
   // AcceleratedWidget for this window. This will be unique even over time.
   gfx::AcceleratedWidget accelerated_widget_;
 
-  // `active_bubble_` represents the WaylandBubble that should take activation
-  // when this WaylandWindow has activation from wayland server. It can be set
-  // on a WaylandWindow regardless of whether or not this WaylandWindow has
-  // activation. If this WaylandWindow has activation the bubble is considered
-  // the active WaylandWindow in the window hierarchy.
-  raw_ptr<WaylandBubble> active_bubble_ = nullptr;
   std::vector<raw_ptr<WaylandBubble>> child_bubbles_;
 
   // |root_surface_| is a surface for the opaque background. Its z-order is
@@ -709,10 +717,8 @@ class WaylandWindow : public PlatformWindow,
   // |subsurface_stack_above_| refers to subsurfaces that are stacked above the
   // primary. These include the subsurfaces to be hidden as well.
   // Subsurface at the front of the list is the closest to the primary.
-  std::list<raw_ptr<WaylandSubsurface, CtnExperimental>>
-      subsurface_stack_above_;
-  std::list<raw_ptr<WaylandSubsurface, CtnExperimental>>
-      subsurface_stack_below_;
+  std::list<raw_ptr<WaylandSubsurface>> subsurface_stack_above_;
+  std::list<raw_ptr<WaylandSubsurface>> subsurface_stack_below_;
 
   // The stack of sub-surfaces currently committed. This list is altered when
   // the subsurface arrangement are played back by WaylandFrameManager.

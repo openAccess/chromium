@@ -104,16 +104,14 @@ class FormSaverImplSaveTest
       public ::testing::WithParamInterface<SaveOperation> {
  protected:
   // Either saves, updates or replaces |pending| according to the test param.
-  void SaveCredential(
-      PasswordForm pending,
-      const std::vector<raw_ptr<const PasswordForm, VectorExperimental>>&
-          matches,
-      const std::u16string& old_password);
+  void SaveCredential(PasswordForm pending,
+                      const std::vector<raw_ptr<const PasswordForm>>& matches,
+                      const std::u16string& old_password);
 };
 
 void FormSaverImplSaveTest::SaveCredential(
     PasswordForm pending,
-    const std::vector<raw_ptr<const PasswordForm, VectorExperimental>>& matches,
+    const std::vector<raw_ptr<const PasswordForm>>& matches,
     const std::u16string& old_password) {
   PasswordForm expected = pending;
   switch (GetParam()) {
@@ -175,8 +173,8 @@ TEST_P(FormSaverImplSaveTest, Write_AndDeleteEmptyUsernameCredentials) {
 
   PasswordForm no_username = pending;
   no_username.username_value.clear();
-  const std::vector<raw_ptr<const PasswordForm, VectorExperimental>> matches = {
-      &non_empty_username, &no_username};
+  const std::vector<raw_ptr<const PasswordForm>> matches = {&non_empty_username,
+                                                            &no_username};
 
   EXPECT_CALL(*mock_store_, RemoveLogin(_, EqStoredCredential(no_username)));
   SaveCredential(pending, matches, std::u16string());
@@ -220,11 +218,26 @@ TEST_P(FormSaverImplSaveTest, Write_AndDoNotDeleteEmptyUsernamePSLCredentials) {
   PasswordForm no_username_psl = pending;
   no_username_psl.username_value.clear();
   no_username_psl.match_type = affiliations::MatchType::kPSL;
-  const std::vector<raw_ptr<const PasswordForm, VectorExperimental>> matches = {
-      &stored, &no_username_psl};
+  const std::vector<raw_ptr<const PasswordForm>> matches = {&stored,
+                                                            &no_username_psl};
 
   EXPECT_CALL(*mock_store_, RemoveLogin).Times(0);
   SaveCredential(pending, matches, std::u16string());
+}
+
+// Check that grouped credentials in matches are exempt from deletion, even if
+// they have an empty username and the same password as the pending credential.
+TEST_P(FormSaverImplSaveTest,
+       Write_AndDoNotDeleteEmptyUsernameGroupedCredentials) {
+  PasswordForm pending = CreatePending(u"nameofuser", u"wordToP4a55");
+
+  PasswordForm no_username_grouped =
+      CreatePending(u"", u"wordToP4a55", affiliations::MatchType::kGrouped);
+  no_username_grouped.url = GURL("https://grouped.example.org");
+  no_username_grouped.signon_realm = no_username_grouped.url.spec();
+
+  EXPECT_CALL(*mock_store_, RemoveLogin).Times(0);
+  SaveCredential(pending, {&no_username_grouped}, std::u16string());
 }
 
 // Check that on storing a credential, other credentials with the same password
@@ -264,6 +277,68 @@ TEST_P(FormSaverImplSaveTest, Write_AndUpdatePasswordValuesOnPSLMatch) {
 
   PasswordForm duplicate =
       CreatePending(u"nameofuser", kOldPassword, affiliations::MatchType::kPSL);
+  duplicate.url = GURL("https://www.example.in");
+  duplicate.signon_realm = duplicate.url.spec();
+
+  PasswordForm expected_update = duplicate;
+  expected_update.password_value = PasswordString(kNewPassword);
+  expected_update.date_password_modified = base::Time::Now();
+  EXPECT_CALL(*mock_store_,
+              UpdateLogin(EqStoredCredential(expected_update), _));
+  SaveCredential(CreatePending(u"nameofuser", kNewPassword), {&duplicate},
+                 kOldPassword);
+}
+
+// Stores a credential and makes sure that a grouped match with the same
+// username and old password is not updated.
+TEST_P(FormSaverImplSaveTest,
+       Write_AndDoNotUpdatePasswordValuesOnGroupedMatch) {
+  constexpr char16_t kOldPassword[] = u"old_password";
+  constexpr char16_t kNewPassword[] = u"new_password";
+
+  PasswordForm grouped = CreatePending(u"nameofuser", kOldPassword,
+                                       affiliations::MatchType::kGrouped);
+  grouped.url = GURL("https://grouped.example.org");
+  grouped.signon_realm = grouped.url.spec();
+
+  EXPECT_CALL(*mock_store_, UpdateLogin).Times(0);
+  EXPECT_CALL(*mock_store_, UpdateLoginWithPrimaryKey).Times(0);
+  SaveCredential(CreatePending(u"nameofuser", kNewPassword), {&grouped},
+                 kOldPassword);
+}
+
+// Stores a credential and makes sure that a match that is both affiliated and
+// grouped is still updated.
+TEST_P(FormSaverImplSaveTest,
+       Write_AndUpdatePasswordValuesOnAffiliatedAndGroupedMatch) {
+  constexpr char16_t kOldPassword[] = u"old_password";
+  constexpr char16_t kNewPassword[] = u"new_password";
+
+  PasswordForm duplicate = CreatePending(
+      u"nameofuser", kOldPassword,
+      affiliations::MatchType::kAffiliated | affiliations::MatchType::kGrouped);
+  duplicate.url = GURL("https://affiliated.example.org");
+  duplicate.signon_realm = duplicate.url.spec();
+
+  PasswordForm expected_update = duplicate;
+  expected_update.password_value = PasswordString(kNewPassword);
+  expected_update.date_password_modified = base::Time::Now();
+  EXPECT_CALL(*mock_store_,
+              UpdateLogin(EqStoredCredential(expected_update), _));
+  SaveCredential(CreatePending(u"nameofuser", kNewPassword), {&duplicate},
+                 kOldPassword);
+}
+
+// Stores a credential and makes sure that a match that is both PSL and grouped
+// is still updated.
+TEST_P(FormSaverImplSaveTest,
+       Write_AndUpdatePasswordValuesOnPSLAndGroupedMatch) {
+  constexpr char16_t kOldPassword[] = u"old_password";
+  constexpr char16_t kNewPassword[] = u"new_password";
+
+  PasswordForm duplicate = CreatePending(
+      u"nameofuser", kOldPassword,
+      affiliations::MatchType::kPSL | affiliations::MatchType::kGrouped);
   duplicate.url = GURL("https://www.example.in");
   duplicate.signon_realm = duplicate.url.spec();
 
@@ -392,7 +467,7 @@ TEST_P(FormSaverImplSaveTest, Write_AndUpdatePasswordValues_IgnoreNonMatches) {
 
   PasswordForm empty_username = pending;
   empty_username.username_value.clear();
-  const std::vector<raw_ptr<const PasswordForm, VectorExperimental>> matches = {
+  const std::vector<raw_ptr<const PasswordForm>> matches = {
       &different_username, &different_password, &empty_username};
 
   pending.password_value = PasswordString(kNewPassword);

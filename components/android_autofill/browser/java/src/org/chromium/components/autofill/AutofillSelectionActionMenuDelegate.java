@@ -10,10 +10,10 @@ import android.view.View;
 import org.chromium.base.SelectionActionMenuClientWrapper.MenuType;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.content_public.browser.SelectionMenuItem;
-import org.chromium.content_public.browser.SelectionPopupController;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.selection.SelectionActionMenuDelegate;
+import org.chromium.content_public.browser.selection.SelectionMenuItem;
+import org.chromium.content_public.browser.selection.SelectionPopupController;
 
 import java.util.List;
 
@@ -60,5 +60,12 @@ public class AutofillSelectionActionMenuDelegate implements SelectionActionMenuD
             SelectionMenuItem item, WebContents webContents, @Nullable View containerView) {
         return mAutofillSelectionMenuItemHelper != null
                 && mAutofillSelectionMenuItemHelper.handleMenuItemClick(item);
+    }
+
+    @Override
+    public boolean shouldLoadTextProcessingIcons() {
+        // This is the base class for all WebView delegates. WebView menus show
+        // icons so return true to ensure text processing icons are loaded.
+        return true;
     }
 }

@@ -5,6 +5,7 @@
 #include "chrome/browser/actor/tools/execute_js_tool_host.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <string>
 #include <utility>
 
@@ -16,6 +17,7 @@
 #include "chrome/browser/actor/aggregated_journal_render_frame_binder.h"
 #include "chrome/common/actor/action_result.h"
 #include "chrome/common/actor/actor_constants.h"
+#include "components/actor/core/actor_util.h"
 #include "components/actor/core/aggregated_journal.h"
 #include "components/actor/public/mojom/actor_types.mojom.h"
 #include "components/optimization_guide/content/browser/page_content_proto_util.h"
@@ -40,25 +42,36 @@ ExecuteJsToolHost::ExecuteJsToolHost(
     ToolDelegate& tool_delegate,
     ActorSurfaceHandle target_actor_surface_handle,
     const base::UnguessableToken& target_document_id,
-    mojom::ToolActionPtr action)
+    std::string script_code,
+    uint32_t timeout_ms)
     : Tool(task_id, tool_delegate),
       actor_surface_handle_(target_actor_surface_handle),
       target_document_id_(target_document_id),
-      action_(std::move(action)) {}
+      script_code_(std::move(script_code)),
+      timeout_ms_(timeout_ms) {}
 
 ExecuteJsToolHost::~ExecuteJsToolHost() {
   TearDown();
 }
 
 void ExecuteJsToolHost::TearDown() {
+  // Unless the renderer finished the tool, cancel it there, whatever ended it
+  // early, e.g. its tab moving to another window or closing. Otherwise, its
+  // script could keep blocking the renderer, which other pages can share,
+  // until the script times out.
+  if (lifecycle_ == Lifecycle::kInvokeSent) {
+    CancelInRenderer();
+  }
+  lifecycle_ = Lifecycle::kDone;
   timeout_timer_.Stop();
   Observe(nullptr);
   tab_will_detach_subscription_ = {};
   target_document_render_frame_.reset();
+  canceller_.reset();
   weak_ptr_factory_.InvalidateWeakPtrs();
 }
 
-void ExecuteJsToolHost::Validate(ToolCallback callback) {
+void ExecuteJsToolHost::Validate(DeprecatedToolCallback callback) {
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
       base::BindOnce(std::move(callback),
@@ -97,7 +110,7 @@ ExecuteJsToolHost::GetObservationDelayer(
   return nullptr;
 }
 
-void ExecuteJsToolHost::Invoke(ToolCallback callback) {
+void ExecuteJsToolHost::Invoke(DeprecatedToolCallback callback) {
   auto* frame = target_document_.AsRenderFrameHostIfValid();
   if (!frame) {
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
@@ -110,10 +123,10 @@ void ExecuteJsToolHost::Invoke(ToolCallback callback) {
   AggregatedJournalRenderFrameBinder::EnsureBound(journal(), *frame);
   tool_done_callback_ = std::move(callback);
 
-  const auto& execute_js_action = action_->get_execute_js();
-
   auto invocation = actor::mojom::ToolInvocation::New();
-  invocation->action = action_->Clone();
+  invocation->action =
+      mojom::ToolAction::NewExecuteJs(mojom::ExecuteJsAction::New(
+          script_code_, timeout_ms_, canceller_.BindNewPipeAndPassReceiver()));
   invocation->task_id = task_id();
   invocation->target =
       actor::mojom::ToolTarget::NewDomNodeId(kRootElementDomNodeId);
@@ -137,9 +150,7 @@ void ExecuteJsToolHost::Invoke(ToolCallback callback) {
 
   // Mirror the renderer's handling of the timeout.
   base::TimeDelta timeout =
-      execute_js_action->timeout_ms
-          ? base::Milliseconds(execute_js_action->timeout_ms)
-          : kExecuteJsDefaultTimeout;
+      timeout_ms_ ? base::Milliseconds(timeout_ms_) : kExecuteJsDefaultTimeout;
   timeout = std::min(timeout, kExecuteJsMaxTimeout);
   timeout_timer_.Start(FROM_HERE, timeout + kRendererTimeoutSlack,
                        base::BindOnce(&ExecuteJsToolHost::OnToolTimeout,
@@ -148,19 +159,15 @@ void ExecuteJsToolHost::Invoke(ToolCallback callback) {
 
 void ExecuteJsToolHost::Cancel() {
   if (lifecycle_ == Lifecycle::kInvokeSent) {
-    if (target_document_render_frame_) {
-      target_document_render_frame_->CancelTool(task_id());
-    }
     PostErrorResult(std::move(tool_done_callback_),
                     mojom::ActionResultCode::kInvokeCanceled);
   }
 }
 
 std::string ExecuteJsToolHost::DebugString() const {
-  return absl::StrFormat(
-      "ExecuteJsToolHost: script_code:%s",
-      base::TruncateUTF8ToByteSize(action_->get_execute_js()->script_code,
-                                   kExecuteJsMaxLoggedScriptBytes));
+  return absl::StrFormat("ExecuteJsToolHost: script_code:%s",
+                         base::TruncateUTF8ToByteSize(
+                             script_code_, kExecuteJsMaxLoggedScriptBytes));
 }
 
 GURL ExecuteJsToolHost::JournalURL() const {
@@ -172,14 +179,54 @@ std::string ExecuteJsToolHost::JournalEvent() const {
   return DebugString();
 }
 
-void ExecuteJsToolHost::UpdateTaskBeforeInvoke(ActorTask& task,
-                                               ToolCallback callback) const {
+void ExecuteJsToolHost::UpdateTaskBeforeInvoke(
+    ActorTask& task,
+    DeprecatedToolCallback callback) const {
   task.AddActorSurface(actor_surface_handle_, /*stop_task_on_detach=*/true,
                        std::move(callback));
 }
 
 ActorSurfaceHandle ExecuteJsToolHost::GetTargetActorSurface() const {
   return actor_surface_handle_;
+}
+
+// static
+void ExecuteJsToolHost::SanitizeResponse(mojom::ExecuteJsResponse& response) {
+  if (!base::IsStringUTF8AllowingNoncharacters(response.result)) {
+    response.result.clear();
+    response.truncated = false;
+  } else if (response.result.size() > kExecuteJsMaxResultBytes) {
+    TruncateValidUtf8ToByteSize(response.result, kExecuteJsMaxResultBytes);
+    response.truncated = true;
+  }
+  if (response.js_error_message) {
+    if (!base::IsStringUTF8AllowingNoncharacters(*response.js_error_message)) {
+      response.js_error_message.reset();
+    } else if (response.js_error_message->size() >
+               kExecuteJsMaxErrorMessageBytes) {
+      TruncateValidUtf8ToByteSize(*response.js_error_message,
+                                  kExecuteJsMaxErrorMessageBytes);
+    }
+  }
+  if (!response.console_logs.empty()) {
+    if (!base::IsStringUTF8AllowingNoncharacters(response.console_logs)) {
+      response.console_logs.clear();
+    } else {
+      if (response.console_logs.size() > kExecuteJsMaxConsoleBytes) {
+        TruncateValidUtf8ToByteSize(response.console_logs,
+                                    kExecuteJsMaxConsoleBytes);
+      }
+      size_t line_breaks = 0;
+      for (size_t pos = 0;
+           (pos = response.console_logs.find('\n', pos)) != std::string::npos;
+           ++pos) {
+        if (++line_breaks == kExecuteJsMaxConsoleLines) {
+          response.console_logs.resize(pos);
+          break;
+        }
+      }
+    }
+  }
 }
 
 void ExecuteJsToolHost::OnToolInvoked(mojom::ActionResultPtr result) {
@@ -191,12 +238,10 @@ void ExecuteJsToolHost::OnToolInvoked(mojom::ActionResultPtr result) {
   auto callback = std::move(tool_done_callback_);
   TearDown();
 
-  // The renderer already truncates long results, but don't rely on it.
-  if (mojom::ExecuteJsResponse* response = result->execute_js_response.get();
-      response && response->result.size() > kExecuteJsMaxResultBytes) {
-    response->result = std::string(base::TruncateUTF8ToByteSize(
-        response->result, kExecuteJsMaxResultBytes));
-    response->truncated = true;
+  // The renderer already truncates long results and console output, but don't
+  // rely on it.
+  if (mojom::ExecuteJsResponse* response = result->execute_js_response.get()) {
+    SanitizeResponse(*response);
   }
 
   if (callback) {
@@ -204,10 +249,9 @@ void ExecuteJsToolHost::OnToolInvoked(mojom::ActionResultPtr result) {
   }
 }
 
-void ExecuteJsToolHost::PostErrorResult(ToolCallback tool_callback,
+void ExecuteJsToolHost::PostErrorResult(DeprecatedToolCallback tool_callback,
                                         mojom::ActionResultCode code,
                                         const std::string& message) {
-  lifecycle_ = Lifecycle::kDone;
   TearDown();
   if (tool_callback) {
     std::move(tool_callback)
@@ -216,12 +260,21 @@ void ExecuteJsToolHost::PostErrorResult(ToolCallback tool_callback,
 }
 
 void ExecuteJsToolHost::OnToolTimeout() {
-  if (target_document_render_frame_) {
-    target_document_render_frame_->CancelTool(task_id());
-  }
   PostErrorResult(std::move(tool_done_callback_),
                   mojom::ActionResultCode::kExecuteJsTimeout,
                   "The renderer did not finish the script in time.");
+}
+
+void ExecuteJsToolHost::CancelInRenderer() {
+  // The renderer handles `CancelTool()` on its main thread, which the script
+  // blocks while it runs, so also cancel through `canceller_`, which the
+  // renderer handles off the main thread.
+  if (canceller_) {
+    canceller_->Cancel();
+  }
+  if (target_document_render_frame_) {
+    target_document_render_frame_->CancelTool(task_id());
+  }
 }
 
 void ExecuteJsToolHost::RenderFrameDeleted(content::RenderFrameHost* rfh) {
@@ -253,9 +306,6 @@ void ExecuteJsToolHost::DidStartNavigation(
       !navigation_handle->IsSameDocument()) {
     // The RenderFrame, and the tool in it, can outlive the document, so stop
     // the tool rather than let it wait for a promise until its timeout.
-    if (target_document_render_frame_) {
-      target_document_render_frame_->CancelTool(task_id());
-    }
     PostErrorResult(std::move(tool_done_callback_),
                     mojom::ActionResultCode::kExecuteJsNavigated,
                     "The target frame navigated while the script was running.");

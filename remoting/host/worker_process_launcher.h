@@ -40,8 +40,10 @@ class WorkerProcessLauncher {
     virtual ~Delegate();
 
     // Asynchronously starts the worker process and creates an IPC channel it
-    // can connect to. |event_handler| must remain valid until KillProcess() has
-    // been called.
+    // can connect to. `event_handler` must remain valid until KillProcess() has
+    // been called. Once the worker process has been started, the delegate must
+    // invoke `event_handler->OnProcessLaunched()` (or
+    // `event_handler->OnFatalError()` if the launch fails).
     virtual void LaunchProcess(WorkerProcessLauncher* event_handler) = 0;
 
     // Provides a way to request an associated interface from the worker process
@@ -62,9 +64,12 @@ class WorkerProcessLauncher {
 
   // Creates the launcher that will use |launcher_delegate| to manage the worker
   // process and |ipc_handler| to handle IPCs. The caller must ensure that
-  // |ipc_handler| outlives this object.
+  // |ipc_handler| outlives this object. If |auto_relaunch| is true, the worker
+  // process is automatically relaunched after exiting (unless stopped,
+  // destroyed, or exited with a permanent error).
   WorkerProcessLauncher(std::unique_ptr<Delegate> launcher_delegate,
-                        WorkerProcessIpcDelegate* ipc_handler);
+                        WorkerProcessIpcDelegate* ipc_handler,
+                        bool auto_relaunch = true);
 
   WorkerProcessLauncher(const WorkerProcessLauncher&) = delete;
   WorkerProcessLauncher& operator=(const WorkerProcessLauncher&) = delete;
@@ -73,8 +78,8 @@ class WorkerProcessLauncher {
 
   // Asks the worker process to crash and generate a dump, and closes the IPC
   // channel. |location| is passed to the worker so that it is on the stack in
-  // the dump. Restarts the worker process forcefully, if it does not exit on
-  // its own.
+  // the dump. Terminates the worker process forcefully if it does not exit on
+  // its own, and relaunches it if |auto_relaunch_| is true.
   void Crash(const base::Location& location);
 
   // Provides a way to request an associated interface from the worker process
@@ -82,7 +87,10 @@ class WorkerProcessLauncher {
   void GetRemoteAssociatedInterface(
       mojo::GenericPendingAssociatedReceiver receiver);
 
-  // Notification methods invoked by |Delegate|.
+  // Notification methods invoked by `Delegate`.
+
+  // Called when the worker process has been started.
+  void OnProcessLaunched();
 
   // Called when the process has exited.
   void OnProcessExited(int exit_code);
@@ -118,8 +126,12 @@ class WorkerProcessLauncher {
   // Set the desired timeout for |kill_process_timer_|.
   void SetKillProcessTimeoutForTest(const base::TimeDelta& timeout);
 
-  // Stops the worker process and schedules next launch attempt unless the
-  // object is being destroyed already.
+  // Sets the desired timeout for `launch_result_timer_`.
+  void SetLaunchResultTimeoutForTest(const base::TimeDelta& timeout);
+
+  // Stops the worker process and schedules the next launch attempt if
+  // |auto_relaunch_| is true (unless the object is being destroyed already or
+  // the process exited with a permanent error).
   void StopWorker();
 
   // Handles IPC messages sent by the worker process.
@@ -149,7 +161,11 @@ class WorkerProcessLauncher {
   // cancel the launch attempt if it is taking too long.
   base::OneShotTimer launch_result_timer_;
 
+  // The timeout for `launch_result_timer_`.
+  base::TimeDelta launch_result_timeout_;
+
   bool process_launched_ = false;
+  const bool auto_relaunch_;
 
   SEQUENCE_CHECKER(sequence_checker_);
 };

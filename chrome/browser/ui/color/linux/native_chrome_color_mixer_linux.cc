@@ -200,6 +200,11 @@ void AddNativeChromeColorMixer(ui::ColorProvider* provider,
       GetToolbarTopSeparatorColorTransform(kColorToolbar, high_contrast);
   mixer[kColorToolbarTopSeparatorFrameInactive] = {
       kColorToolbarTopSeparatorFrameActive};
+  if (high_contrast) {
+    // Restore the toolkit frame colors over the generic high contrast ones.
+    mixer[ui::kColorFrameActive] = {ui::kColorNativeFrameActive};
+    mixer[ui::kColorFrameInactive] = {ui::kColorNativeFrameInactive};
+  }
 
   // App menu surfaces. Keep the upstream (Material) colors when the toolkit
   // palette matches color_mode; otherwise derive them from the toolkit's
@@ -228,6 +233,7 @@ void AddNativeChromeColorMixer(ui::ColorProvider* provider,
   mixer[kColorAppMenuZoomButtonHover] = native_if_mismatch(subtle_hover);
   mixer[kColorAppMenuZoomSeparator] =
       native_if_mismatch(ui::kColorMenuSeparator);
+  mixer[kColorAppMenuSeparator] = native_if_mismatch(ui::kColorMenuSeparator);
   mixer[ui::kColorAppMenuProfileRowBackground] =
       native_if_mismatch(card_background);
   mixer[ui::kColorMenuButtonBackground] = native_if_mismatch(card_background);

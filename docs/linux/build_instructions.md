@@ -320,7 +320,7 @@ load("@builtin//struct.star", "module")
 def __platform_properties(ctx):
     # fyi: this image is created by
     # https://chromium.googlesource.com/infra/infra/+/refs/heads/main/rbe/images/siso-chromium/linux/Dockerfile
-    container_image = "docker://gcr.io/chops-public-images-prod/rbe/siso-chromium/linux@sha256:bd0231e5a90df1485cc44f624494fd3df3c7bae5dcbef51b7929429f1170a345"
+    container_image = "docker://gcr.io/chops-public-images-prod/rbe/siso-chromium/linux@sha256:e3fdb24ab387b93a720176815634382deabe5eddfdd1eaf6d4c90a24e099294d"
     return {
         "default": {
             # set platform properties for your worker.
@@ -619,11 +619,21 @@ other settings):
     command to set it in the current session from the shell, or add the
     `vm.max_map_count=262144` to /etc/sysctl.conf to save it permanently.
 
+### "No usable sandbox"
+
+Recent versions of Ubuntu have enabled a security feature that interferes with
+Chromium's sandbox in developer builds:
+
+```
+[...:FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:145] No usable sandbox! ...
+```
+
+For more information and workarounds, refer to
+[AppArmor User Namespace Restrictions](../security/apparmor-userns-restrictions.md).
+
 ### More links
 
 * Information about [building with Clang](../clang.md).
-* You may want to [use a chroot](using_a_chroot.md) to
-    isolate yourself from versioning or packaging conflicts.
 * Cross-compiling for ARM? See [LinuxChromiumArm](chromium_arm.md).
 * Want to use Eclipse as your IDE? See
     [LinuxEclipseDev](eclipse_dev.md).

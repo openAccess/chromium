@@ -9,6 +9,7 @@
 #include <crtdbg.h>
 
 #include <algorithm>
+#include <array>
 #include <map>
 #include <memory>
 #include <string>
@@ -24,8 +25,10 @@
 #include "base/no_destructor.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/path_service.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "base/win/access_control_list.h"
+#include "base/win/registry.h"
 #include "base/win/scoped_handle.h"
 #include "base/win/security_descriptor.h"
 #include "base/win/sid.h"
@@ -291,11 +294,24 @@ bool CrashpadWin::Initialize() {
   annotations["plat"] = "Win64";
 #endif
 
+  const RegistryConfig registry_config = ReadRegistryConfig();
+  const std::string upload_url =
+      registry_config.upload_url.value_or(kDefaultCrashpadUploadUrl);
+  if (registry_config.upload_url.has_value()) {
+    LOG(WARNING) << "Overriding Crashpad upload URL via HKLM\\"
+                 << kCrashpadRegistryKeyPath << ": " << upload_url;
+  }
+
   std::vector<std::string> arguments;
   // Make sure Crashpad's generate_dump tool includes monitor-self annotations.
   // This creates a second crashpad instance that monitors the handler so it can
   // report crashes in the handler.
   arguments.push_back("--monitor-self-annotation=ptype=crashpad-handler");
+  if (registry_config.disable_rate_limit) {
+    arguments.push_back("--no-rate-limit");
+    LOG(WARNING) << "Disabling Crashpad upload rate limit via HKLM\\"
+                 << kCrashpadRegistryKeyPath;
+  }
 
   base::FilePath handler_path;
   if (!GetCrashpadHandlerPath(&handler_path)) {
@@ -307,9 +323,8 @@ bool CrashpadWin::Initialize() {
   {
     ScopedClearStdIoHandles clear_stdio_handles;
     handler_started = client->StartHandler(
-        handler_path, database_path, metrics_path, kDefaultCrashpadUploadUrl,
-        annotations, arguments, /*restartable=*/false,
-        /*asynchronous_start=*/false);
+        handler_path, database_path, metrics_path, upload_url, annotations,
+        arguments, /*restartable=*/false, /*asynchronous_start=*/false);
   }
   if (!handler_started) {
     LOG(ERROR) << "Failed to start Crashpad handler.";
@@ -372,6 +387,73 @@ bool CrashpadWin::CanUnprivilegedClientsConnect() const {
 CrashpadWin& CrashpadWin::GetInstance() {
   static base::NoDestructor<CrashpadWin> instance;
   return *instance;
+}
+
+// static
+CrashpadWin::RegistryConfig CrashpadWin::ReadRegistryConfig() {
+  RegistryConfig config;
+  base::win::RegKey crashpad_reg_key;
+  const LONG open_res = crashpad_reg_key.Open(
+      HKEY_LOCAL_MACHINE, kCrashpadRegistryKeyPath, KEY_READ);
+  if (open_res != ERROR_SUCCESS) {
+    if (open_res != ERROR_FILE_NOT_FOUND) {
+      LOG(ERROR) << "Failed to open HKLM\\" << kCrashpadRegistryKeyPath
+                 << " (error=" << open_res << ")";
+    }
+    return config;
+  }
+
+  // Matches base::win::RegKey::ReadValue's 1024-wchar limit (including NUL);
+  // longer values return ERROR_MORE_DATA and are rejected below.
+  std::array<wchar_t, kMaxCrashpadUploadUrlChars + 1> raw_url;
+  DWORD url_bytes = sizeof(raw_url);
+  DWORD url_type = 0;
+  const LONG url_res = crashpad_reg_key.ReadValue(
+      kCrashpadUploadUrlValue, raw_url.data(), &url_bytes, &url_type);
+  if (url_res != ERROR_FILE_NOT_FOUND) {
+    if (url_res != ERROR_SUCCESS || url_type != REG_SZ ||
+        url_bytes % sizeof(wchar_t) != 0) {
+      LOG(ERROR) << "Ignoring unreadable or non-REG_SZ Crashpad UploadUrl in "
+                    "HKLM\\"
+                 << kCrashpadRegistryKeyPath << " (error=" << url_res
+                 << ", type=" << url_type << ")";
+    } else {
+      size_t url_len = url_bytes / sizeof(wchar_t);
+      if (url_len > 0 && raw_url[url_len - 1] == L'\0') {
+        --url_len;
+      }
+      std::string upload_url;
+      if (base::WideToUTF8(std::wstring_view(raw_url.data(), url_len),
+                           &upload_url) &&
+          IsValidCrashpadUploadUrlOverride(upload_url)) {
+        config.upload_url = std::move(upload_url);
+      } else {
+        LOG(ERROR) << "Ignoring invalid Crashpad UploadUrl in HKLM\\"
+                   << kCrashpadRegistryKeyPath;
+      }
+    }
+  }
+
+  DWORD disable_rate_limit = 0;
+  DWORD rate_bytes = sizeof(disable_rate_limit);
+  DWORD rate_type = 0;
+  const LONG rate_res =
+      crashpad_reg_key.ReadValue(kCrashpadDisableRateLimitValue,
+                                 &disable_rate_limit, &rate_bytes, &rate_type);
+  if (rate_res != ERROR_FILE_NOT_FOUND) {
+    if (rate_res == ERROR_SUCCESS && rate_type == REG_DWORD &&
+        rate_bytes == sizeof(disable_rate_limit)) {
+      config.disable_rate_limit = (disable_rate_limit != 0);
+    } else {
+      LOG(ERROR)
+          << "Ignoring unreadable or non-REG_DWORD Crashpad DisableRateLimit "
+             "in HKLM\\"
+          << kCrashpadRegistryKeyPath << " (error=" << rate_res
+          << ", type=" << rate_type << ")";
+    }
+  }
+
+  return config;
 }
 
 // static

@@ -28,6 +28,7 @@
 #include "chrome/browser/ui/views/permissions/chip/permission_dashboard_controller.h"
 #include "chrome/browser/ui/views/permissions/chip/permission_dashboard_view.h"
 #include "chrome/browser/ui/views/permissions/chip/permission_prompt_chip_model.h"
+#include "chrome/browser/ui/views/permissions/permission_prompt_bubble_base_view.h"
 #include "chrome/browser/ui/views/permissions/permission_prompt_bubble_view_factory.h"
 #include "chrome/browser/ui/views/permissions/permission_prompt_style.h"
 #include "chrome/common/webui_url_constants.h"
@@ -46,6 +47,7 @@
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/button/button.h"
 #include "ui/views/controls/button/button_controller.h"
+#include "ui/views/view_utils.h"
 #include "ui/views/widget/widget.h"
 
 ChipController::ChipController(
@@ -169,6 +171,12 @@ void ChipController::OnWidgetDestroying(views::Widget* widget) {
   permission_prompt_observers_.Notify(&Observer::OnPermissionPromptHidden);
 
   if (!prompt_decision_.has_value()) {
+    PromptOptions dismissed_options = std::monostate();
+    if (auto* prompt_bubble =
+            views::AsViewClass<PermissionPromptBubbleBaseView>(
+                bubble_tracker_.view())) {
+      dismissed_options = prompt_bubble->GetPromptOptions();
+    }
     widget->RemoveObserver(this);
     bubble_tracker_.SetView(nullptr);
     if (IsPermissionPromptChipVisible() &&
@@ -185,7 +193,7 @@ void ChipController::OnWidgetDestroying(views::Widget* widget) {
       // This method will be called only if a user dismissed permission prompt
       // popup bubble. In case the user made decision, prompt_decision_ will
       // not be empty.
-      OnPromptBubbleDismissed();
+      OnPromptBubbleDismissed(dismissed_options);
     }
   }
 }
@@ -200,30 +208,24 @@ void ChipController::OnWidgetDestroyed(views::Widget* widget) {
 
   permissions::PermissionAction action = prompt_decision_.value();
   prompt_decision_.reset();
+  PromptOptions prompt_options =
+      std::exchange(prompt_options_, std::monostate());
 
   if (!active_chip_permission_request_manager_.has_value() ||
       !active_chip_permission_request_manager_.value()->IsRequestInProgress()) {
     return;
   }
 
-  CHECK_NE(active_chip_permission_request_manager_.value()
-               ->Requests()
-               .front()
-               ->GetContentSettingsType(),
-           ContentSettingsType::GEOLOCATION_WITH_OPTIONS);
-
   switch (action) {
     case permissions::PermissionAction::GRANTED:
-      active_chip_permission_request_manager_.value()->Accept(
-          /*prompt_options=*/std::monostate());
+      active_chip_permission_request_manager_.value()->Accept(prompt_options);
       break;
     case permissions::PermissionAction::GRANTED_ONCE:
       active_chip_permission_request_manager_.value()->AcceptThisTime(
-          /*prompt_options=*/std::monostate());
+          prompt_options);
       break;
     case permissions::PermissionAction::DENIED:
-      active_chip_permission_request_manager_.value()->Deny(
-          /*prompt_options=*/std::monostate());
+      active_chip_permission_request_manager_.value()->Deny(prompt_options);
       break;
     default:
       NOTREACHED();
@@ -398,8 +400,10 @@ void ChipController::ClosePermissionPrompt() {
   bubble_widget->Close();
 }
 
-void ChipController::PromptDecided(permissions::PermissionAction action) {
+void ChipController::PromptDecided(permissions::PermissionAction action,
+                                   const PromptOptions& prompt_options) {
   prompt_decision_ = action;
+  prompt_options_ = prompt_options;
   // Keep prompt decision inside ChipController and wait for `widget` to be
   // closed.
   ClosePermissionPrompt();
@@ -408,10 +412,12 @@ void ChipController::PromptDecided(permissions::PermissionAction action) {
 void ChipController::RemoveBubbleObserverAndResetTimersAndChipCallbacks() {
   is_waiting_for_anchor_ = false;
   anchor_weak_factory_.InvalidateWeakPtrs();
+  disallowed_custom_cursors_scope_.RunAndReset();
+  prompt_decision_.reset();
+  prompt_options_ = std::monostate();
 
   views::Widget* const bubble_widget = GetBubbleWidget();
   if (bubble_widget) {
-    disallowed_custom_cursors_scope_.RunAndReset();
     bubble_widget->RemoveObserver(this);
     // `Close()` is asynchronous. Forget the bubble and any decision made on it
     // before closing it, so that neither synchronous close callbacks nor a
@@ -419,7 +425,6 @@ void ChipController::RemoveBubbleObserverAndResetTimersAndChipCallbacks() {
     // showing, and its destruction can't dismiss or decide that prompt's
     // requests.
     bubble_tracker_.SetView(nullptr);
-    prompt_decision_.reset();
     bubble_widget->Close();
     permission_prompt_observers_.Notify(&Observer::OnPermissionPromptHidden);
   }
@@ -501,11 +506,16 @@ void ChipController::ShowPageInfoDialog() {
     return;
   }
 
+  views::BubbleAnchor anchor = chip_->GetAnchor();
+  if (anchor.IsNull()) {
+    return;
+  }
+
   // Prevent chip from collapsing while prompt bubble is open.
   ResetTimers();
 
   std::unique_ptr<PageInfoBubbleSpecification> specification =
-      PageInfoBubbleSpecification::Builder(chip_->GetAnchor(),
+      PageInfoBubbleSpecification::Builder(anchor,
                                            contents->GetTopLevelNativeWindow(),
                                            contents, entry->GetVirtualURL())
           .AddInitializedCallback(
@@ -516,6 +526,7 @@ void ChipController::ShowPageInfoDialog() {
               base::BindOnce(&ChipController::OnPageInfoBubbleClosed,
                              weak_factory_.GetWeakPtr()))
           .Build();
+  GetLocationBar()->ConfigurePageInfoBubbleSpecification(*specification);
 
   views::BubbleDialogDelegateView* const bubble =
       PageInfoBubbleView::CreatePageInfoBubble(std::move(specification));
@@ -621,7 +632,7 @@ void ChipController::OnExpandAnimationEnded() {
 
   if (permission_prompt_model_->ShouldBubbleStartOpen() &&
       !is_bubble_suppressed_) {
-    OpenPermissionPromptBubble();
+    OpenPermissionPromptBubble(/*user_initiated=*/false);
   } else {
     StartCollapseTimer();
   }
@@ -652,7 +663,7 @@ void ChipController::HideChip() {
   GetLocationBar()->InvalidateLayout();
 }
 
-void ChipController::OpenPermissionPromptBubble() {
+void ChipController::OpenPermissionPromptBubble(bool user_initiated) {
   CHECK(!IsBubbleShowing(), base::NotFatalUntil::M162);
   if (!permission_prompt_model_ || !permission_prompt_model_->GetDelegate() ||
       permission_prompt_model_->GetDelegate()->Requests().empty() ||
@@ -680,10 +691,10 @@ void ChipController::OpenPermissionPromptBubble() {
   is_waiting_for_anchor_ = true;
   chip_->WaitForAnchor(
       base::BindOnce(&ChipController::OnPromptBubbleAnchorReady,
-                     anchor_weak_factory_.GetWeakPtr()));
+                     anchor_weak_factory_.GetWeakPtr(), user_initiated));
 }
 
-void ChipController::OnPromptBubbleAnchorReady() {
+void ChipController::OnPromptBubbleAnchorReady(bool user_initiated) {
   is_waiting_for_anchor_ = false;
 
   if (IsBubbleShowing() || !permission_prompt_model_ ||
@@ -691,6 +702,9 @@ void ChipController::OnPromptBubbleAnchorReady() {
       permission_prompt_model_->GetDelegate()->Requests().empty() ||
       !location_bar_->GetWebContents() || !IsPermissionPromptChipVisible() ||
       is_bubble_suppressed_) {
+    if (!IsBubbleShowing() && IsPermissionPromptChipVisible()) {
+      StartCollapseOrDismissTimer();
+    }
     return;
   }
 
@@ -708,6 +722,7 @@ void ChipController::OnPromptBubbleAnchorReady() {
             permission_prompt_model_->GetDelegate(),
             PermissionPromptStyle::kChip);
     bubble_tracker_.SetView(prompt_bubble);
+    prompt_bubble->set_opened_by_user(user_initiated);
     prompt_bubble->Show();
   } else if (permission_prompt_model_->GetPromptStyle() ==
              PermissionPromptStyle::kQuietChip) {
@@ -716,34 +731,39 @@ void ChipController::OnPromptBubbleAnchorReady() {
         content_settings_image_delegate_->GetContentSettingWebContents();
 
     if (web_contents) {
-      std::unique_ptr<ContentSettingQuietRequestBubbleModel>
-          content_setting_bubble_model =
-              std::make_unique<ContentSettingQuietRequestBubbleModel>(
-                  content_settings_image_delegate_
-                      ->GetContentSettingBubbleModelDelegate(),
-                  web_contents->GetPrimaryPage());
-      ui::TrackedElement* anchor = location_bar_->GetAnchorOrNull();
-      CHECK(anchor, base::NotFatalUntil::M162);  // We should get here only if
-                                                 // location bar is visible.
-      ContentSettingBubbleContents* quiet_request_bubble =
-          new ContentSettingBubbleContents(
-              std::move(content_setting_bubble_model), web_contents,
-              views::BubbleAnchor(anchor), views::BubbleBorder::TOP_LEFT);
-      quiet_request_bubble->set_close_on_deactivate(false);
-      views::Widget* bubble_widget =
-          views::BubbleDialogDelegateView::CreateBubble(quiet_request_bubble);
-      quiet_request_bubble->set_close_on_deactivate(false);
-      bubble_tracker_.SetView(quiet_request_bubble);
-      bubble_widget->Show();
+      if (ui::TrackedElement* anchor = location_bar_->GetAnchorOrNull()) {
+        std::unique_ptr<ContentSettingQuietRequestBubbleModel>
+            content_setting_bubble_model =
+                std::make_unique<ContentSettingQuietRequestBubbleModel>(
+                    content_settings_image_delegate_
+                        ->GetContentSettingBubbleModelDelegate(),
+                    web_contents->GetPrimaryPage());
+        ContentSettingBubbleContents* quiet_request_bubble =
+            new ContentSettingBubbleContents(
+                std::move(content_setting_bubble_model), web_contents,
+                views::BubbleAnchor(anchor), views::BubbleBorder::TOP_LEFT);
+        quiet_request_bubble->set_close_on_deactivate(false);
+        views::Widget* bubble_widget =
+            views::BubbleDialogDelegateView::CreateBubble(quiet_request_bubble);
+        quiet_request_bubble->set_close_on_deactivate(false);
+        bubble_tracker_.SetView(quiet_request_bubble);
+        bubble_widget->Show();
+      }
     }
   }
 
   // It is possible that a Chip got reset while the permission prompt bubble was
-  // displayed.
+  // displayed, or that no bubble could be shown (e.g. when the quiet-chip
+  // location bar anchor is not tracked).
   if (permission_prompt_model_ && IsBubbleShowing()) {
     ObservePromptBubble();
     permission_prompt_model_->GetDelegate()->SetPromptShown();
     permission_prompt_observers_.Notify(&Observer::OnPermissionPromptShown);
+  } else {
+    disallowed_custom_cursors_scope_.RunAndReset();
+    if (IsPermissionPromptChipVisible()) {
+      StartCollapseOrDismissTimer();
+    }
   }
 }
 
@@ -762,7 +782,8 @@ void ChipController::ObservePromptBubble() {
   }
 }
 
-void ChipController::OnPromptBubbleDismissed() {
+void ChipController::OnPromptBubbleDismissed(
+    const PromptOptions& prompt_options) {
   CHECK(permission_prompt_model_, base::NotFatalUntil::M162);
   if (!permission_prompt_model_) {
     return;
@@ -775,8 +796,7 @@ void ChipController::OnPromptBubbleDismissed() {
     permission_prompt_model_->GetDelegate()->SetDecisionTime();
     // If a permission popup bubble is closed/dismissed, a permission request
     // should be dismissed as well.
-    permission_prompt_model_->GetDelegate()->Dismiss(
-        /*prompt_options=*/std::monostate());
+    permission_prompt_model_->GetDelegate()->Dismiss(prompt_options);
   }
 }
 
@@ -807,7 +827,7 @@ void ChipController::OnRequestChipButtonPressed() {
     ClosePermissionPromptBubbleWithReason(
         views::Widget::ClosedReason::kCloseButtonClicked);
   } else {
-    OpenPermissionPromptBubble();
+    OpenPermissionPromptBubble(/*user_initiated=*/true);
   }
 }
 

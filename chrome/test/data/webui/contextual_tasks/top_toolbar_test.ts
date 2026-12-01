@@ -9,7 +9,6 @@ import {ToolbarBrowserProxyImpl} from 'chrome://contextual-tasks/contextual_task
 import type {ContextualTasksFaviconGroupElement} from 'chrome://contextual-tasks/favicon_group.js';
 import type {ProfileTooltipElement} from 'chrome://contextual-tasks/profile_tooltip.js';
 import type {TopToolbarElement} from 'chrome://contextual-tasks/top_toolbar.js';
-import type {UnboundedDialog} from 'chrome://contextual-tasks/utils.js';
 import type {CrIconElement} from 'chrome://resources/cr_elements/cr_icon/cr_icon.js';
 import type {CrIconButtonElement} from 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
@@ -60,6 +59,7 @@ suite('TopToolbarTest', () => {
     ToolbarBrowserProxyImpl.setInstance(toolbarProxy);
     loadTimeData.overrideValues({
       contextManagementInComposeboxEnabled: false,
+      contextualTasksDogfoodFeedbackEnabled: false,
       contextualTasksEnableSpatialModelToolbarLayout: false,
       contextualTasksEnableSpatialModelToolbarLayoutNewThreadInOverflow: false,
       contextualTasksUnboundedMenuEnabled: false,
@@ -1087,7 +1087,7 @@ suite('TopToolbarTest', () => {
     const menu = topToolbar.$.overflowMenu.get();
     // Stubbed so the test never depends on real platform surface support.
     // The unbounded lifecycle itself is covered by unbounded_menu_test.ts.
-    const dialogEl = menu.$.menu.getDialog() as UnboundedDialog;
+    const dialogEl = menu.$.menu.getDialog() as UnboundedDialogElement;
     dialogEl.showUnboundedElement = () => Promise.resolve();
     dialogEl.hideUnboundedElement = () => Promise.resolve();
 
@@ -1136,6 +1136,17 @@ suite('TopToolbarTest', () => {
       document.body.innerHTML = window.trustedTypes!.emptyHTML;
       toolbarUiService = toolbarProxy.toolbarUiService;
       topToolbar = document.createElement('top-toolbar');
+      // Provide layout constants normally loaded by toolbar_app's
+      // layout_constants.css when top-toolbar is mounted standalone in tests.
+      topToolbar.style.setProperty('--location-bar-height', '34px');
+      topToolbar.style.setProperty(
+          '--location-bar-page-info-icon-vertical-padding', '5px');
+      topToolbar.style.setProperty('--location-bar-chip-padding', '4px');
+      topToolbar.style.setProperty('--location-bar-chip-icon-size', '16px');
+      topToolbar.style.setProperty(
+          '--location-bar-child-corner-radius', '12px');
+      topToolbar.style.setProperty(
+          '--location-bar-child-internal-spacing', '4px');
       document.body.appendChild(topToolbar);
       await microtasksFinished();
     });
@@ -1348,6 +1359,51 @@ suite('TopToolbarTest', () => {
                   id === 'kContextualTasksSuperGButtonElementId');
           assertTrue(!!gButtonStatus);
           assertTrue(gButtonStatus[1]);
+        });
+
+    test(
+        'matches logo-to-title spacing when permission chip replaces logo',
+        async () => {
+          topToolbar.style.width = '360px';
+          topToolbar.title = 'Sample thread title';
+          topToolbar.isAimEligible = true;
+          await microtasksFinished();
+
+          const topRow =
+              topToolbar.shadowRoot.querySelector<HTMLElement>('#top-row')!;
+          const logoContainer =
+              topRow.querySelector<HTMLElement>('.top-toolbar-logo-container')!;
+          const titleEl =
+              topRow.querySelector<HTMLElement>('.top-toolbar-title')!;
+          const dashboard =
+              topRow.querySelector<HTMLElement>('permission-dashboard')!;
+
+          const logoToTitleGap = titleEl.getBoundingClientRect().left -
+              logoContainer.getBoundingClientRect().right;
+          assertEquals(12, Math.round(logoToTitleGap));
+
+          topToolbar.permissionDashboardState = {
+            indicatorChip: createFakeChip(),
+            requestChip: createFakeChip({
+              isVisible: true,
+              isFullyCollapsed: true,
+              iconName: 'webui-toolbar-shared:mic',
+            }),
+            isDividerVisible: false,
+          };
+          await microtasksFinished();
+
+          assertTrue(!!dashboard.shadowRoot);
+          const requestChip =
+              dashboard.shadowRoot.querySelector<HTMLElement>('#request-chip');
+          assertTrue(!!requestChip);
+          assertEquals(
+              24, Math.round(requestChip.getBoundingClientRect().width));
+          assertEquals(
+              24, Math.round(requestChip.getBoundingClientRect().height));
+          const chipToTitleGap = titleEl.getBoundingClientRect().left -
+              requestChip.getBoundingClientRect().right;
+          assertEquals(12, Math.round(chipToTitleGap));
         });
   });
   // </if>
@@ -1710,6 +1766,54 @@ suite('TopToolbarTest', () => {
       assertEquals(
           2,
           metrics.count('ContextualTasks.WebUI.AccountMenuButton.Shown', true));
+    });
+  });
+
+  suite('Dogfood feedback', () => {
+    async function createTopToolbar(dogfoodFeedbackEnabled: boolean) {
+      loadTimeData.overrideValues({
+        contextualTasksDogfoodFeedbackEnabled: dogfoodFeedbackEnabled,
+      });
+      document.body.innerHTML = window.trustedTypes!.emptyHTML;
+      topToolbar = document.createElement('top-toolbar');
+      document.body.appendChild(topToolbar);
+      await microtasksFinished();
+    }
+
+    test('hides dogfood feedback button when disabled', async () => {
+      await createTopToolbar(/*dogfoodFeedbackEnabled=*/ false);
+
+      assertEquals(
+          null, topToolbar.shadowRoot.querySelector('#dogfoodFeedbackButton'));
+    });
+
+    test('shows dogfood feedback button when enabled', async () => {
+      await createTopToolbar(/*dogfoodFeedbackEnabled=*/ true);
+
+      const button = topToolbar.shadowRoot.querySelector<CrIconButtonElement>(
+          '#dogfoodFeedbackButton');
+      assertTrue(!!button);
+      assertEquals('Submit Contextual Tasks Dogfood Feedback', button.title);
+      assertEquals(
+          'Submit Contextual Tasks Dogfood Feedback',
+          button.getAttribute('aria-label'));
+      // Placed first in the action buttons, so the other buttons keep their
+      // positions.
+      const actionButtons =
+          topToolbar.shadowRoot.querySelector('.top-toolbar-action-buttons');
+      assertTrue(!!actionButtons);
+      assertEquals(button, actionButtons.firstElementChild);
+    });
+
+    test('dogfood feedback button opens feedback form', async () => {
+      await createTopToolbar(/*dogfoodFeedbackEnabled=*/ true);
+
+      const button = topToolbar.shadowRoot.querySelector<CrIconButtonElement>(
+          '#dogfoodFeedbackButton');
+      assertTrue(!!button);
+      button.click();
+      await toolbarProxy.handler.whenCalled('openDogfoodFeedback');
+      assertEquals(1, toolbarProxy.handler.getCallCount('openDogfoodFeedback'));
     });
   });
 });

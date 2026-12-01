@@ -888,6 +888,20 @@
     },
 
     'chrome_android_finch_smoke_tests': {
+      'variations_android_desktop_smoke_tests': {
+        'test_common': {
+          'mixins': [
+            'has_native_resultdb_integration',
+          ],
+          'args': [
+            '--target-platform=android_desktop',
+          ],
+        },
+        'test': 'variations_desktop_smoke_tests',
+        'mixins': [
+          '17-desktop-x64-emulator',
+        ],
+      },
       'variations_android_smoke_tests': {
         'test_common': {
           'mixins': [
@@ -898,6 +912,9 @@
           ],
         },
         'test': 'variations_desktop_smoke_tests',
+        'mixins': [
+          '11-x86-emulator',
+        ],
       },
       'variations_webview_smoke_tests': {
         'test_common': {
@@ -909,6 +926,9 @@
           ],
         },
         'test': 'variations_desktop_smoke_tests',
+        'mixins': [
+          '11-x86-emulator',
+        ],
       },
     },
 
@@ -2722,6 +2742,36 @@
       },
     },
 
+    'litert_conversation_e2e_tests_cpu_suite': {
+      'litert_conversation_e2e_tests_cpu': {
+        'test_common': {
+          'mixins': [
+            'has_native_resultdb_integration',
+          ],
+          'args': [
+            '--benchmark_binary_dir=./',
+            '--backends=cpu',
+          ],
+        },
+        'test': 'litert_conversation_e2e_tests',
+      },
+    },
+
+    'litert_conversation_e2e_tests_gpu_suite': {
+      'litert_conversation_e2e_tests_gpu': {
+        'test_common': {
+          'mixins': [
+            'has_native_resultdb_integration',
+          ],
+          'args': [
+            '--benchmark_binary_dir=./',
+            '--backends=gpu',
+          ],
+        },
+        'test': 'litert_conversation_e2e_tests',
+      },
+    },
+
     'litert_e2e_tests_cpu_suite': {
       'litert_e2e_tests_cpu': {
         'test_common': {
@@ -2931,17 +2981,6 @@
       },
     },
 
-    'openscreen_chromium_gtests': {
-      'cast_unittests': {},
-      'components_unittests': {
-        'swarming': {
-          'shards': 2,
-        },
-      },
-      'media_unittests': {},
-      'openscreen_unittests': {},
-    },
-
     'optimization_guide_android_gtests': {
     },
 
@@ -3002,6 +3041,8 @@
         'results_handler': 'layout tests',
         'args': [
           '--additional-driver-flag=--disable-features=WebNNCoreML,WebNNDirectML,WebNNOnnxRuntime',
+          '--additional-driver-flag=--enable-features=Vulkan',
+          '--additional-driver-flag=--use-webgpu-power-preference=default-high-performance',
           '--ignore-default-expectations',
           '--additional-expectations=../../third_party/blink/web_tests/OptimizationGuideExpectations',
           '--test-launcher-filter-file=../../third_party/blink/web_tests/TestLists/optimization_guide.filter',
@@ -4005,7 +4046,7 @@
           'chrome-intelligence-swarming-pool',
           'non-gce',
           'x64_ai_wpt_shards',
-          'linux_gpu_high_tier_gemma4_ai_wpt_dimensions',
+          'linux_gpu_high_tier_ai_wpt_dimensions',
           'ci_only',
         ],
       },
@@ -4014,7 +4055,7 @@
           'chrome-intelligence-swarming-pool',
           'non-gce',
           'x64_ai_wpt_shards',
-          'linux_gpu_high_tier_gemma4_ai_wpt_dimensions',
+          'linux_gpu_high_tier_ai_wpt_dimensions',
         ],
       },
       'chrome_ai_wpt_tests_manifest_gpu_high_tier_suite': {
@@ -4038,7 +4079,6 @@
           'chrome-intelligence-swarming-pool',
           'non-gce',
           'x64_ai_wpt_shards',
-          'linux_gpu_high_tier_gemma4_ai_wpt_dimensions',
           'ci_only',
         ],
       },
@@ -4047,7 +4087,6 @@
           'chrome-intelligence-swarming-pool',
           'non-gce',
           'x64_ai_wpt_shards',
-          'linux_gpu_high_tier_gemma4_ai_wpt_dimensions',
         ],
       },
       'chrome_ai_wpt_tests_manifest_gpu_low_tier_suite': {
@@ -4055,6 +4094,18 @@
           'chrome-intelligence-swarming-pool',
           'non-gce',
           'x64_ai_wpt_shards',
+        ],
+      },
+      'litert_conversation_e2e_tests_cpu_suite': {
+        'mixins': [
+          'chrome-intelligence-swarming-pool',
+          'non-gce',
+        ],
+      },
+      'litert_conversation_e2e_tests_gpu_suite': {
+        'mixins': [
+          'chrome-intelligence-swarming-pool',
+          'non-gce',
         ],
       },
       'litert_e2e_tests_cpu_suite': {
@@ -4116,6 +4167,8 @@
       },
       'chrome_ai_wpt_tests_manifest_gemma4_suite': {},
       'chrome_ai_wpt_tests_manifest_suite': {},
+      'litert_conversation_e2e_tests_cpu_suite': {},
+      'litert_conversation_e2e_tests_gpu_suite': {},
       'litert_e2e_tests_cpu_suite': {},
       'litert_e2e_tests_gpu_suite': {},
       'litert_lm_advanced_main_legacy_tests_cpu_suite': {},
@@ -4246,32 +4299,52 @@
           'win_gpu_ai_wpt_dimensions',
         ],
       },
+      'litert_conversation_e2e_tests_cpu_suite': {
+        'mixins': [
+          'chrome-intelligence-swarming-pool',
+          'non-gce',
+          'win-any',
+          'x86-64',
+        ],
+      },
+      'litert_conversation_e2e_tests_gpu_suite': {
+        'mixins': [
+          'chrome-intelligence-swarming-pool',
+          'non-gce',
+          'win-any',
+          'x86-64',
+        ],
+      },
       'litert_e2e_tests_cpu_suite': {
         'mixins': [
           'chrome-intelligence-swarming-pool',
           'non-gce',
-          'win10',
+          'win-any',
+          'x86-64',
         ],
       },
       'litert_e2e_tests_gpu_suite': {
         'mixins': [
           'chrome-intelligence-swarming-pool',
           'non-gce',
-          'win10',
+          'win-any',
+          'x86-64',
         ],
       },
       'litert_lm_advanced_main_legacy_tests_cpu_suite': {
         'mixins': [
           'chrome-intelligence-swarming-pool',
           'non-gce',
-          'win10',
+          'win-any',
+          'x86-64',
         ],
       },
       'litert_lm_advanced_main_legacy_tests_gpu_suite': {
         'mixins': [
           'chrome-intelligence-swarming-pool',
           'non-gce',
-          'win10',
+          'win-any',
+          'x86-64',
         ],
       },
       'model_validation_tests_light_suite': {

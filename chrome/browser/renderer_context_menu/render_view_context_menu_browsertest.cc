@@ -47,6 +47,7 @@
 #include "chrome/browser/contextual_tasks/contextual_tasks_panel_controller.h"
 #include "chrome/browser/contextual_tasks/search_journey_tracker.h"
 #include "chrome/browser/contextual_tasks/search_journey_tracker_factory.h"
+#include "chrome/browser/devtools/devtools_availability_checker.h"
 #include "chrome/browser/download/download_stats.h"
 #include "chrome/browser/download/download_test_file_activity_observer.h"
 #include "chrome/browser/enterprise/data_controls/desktop_data_controls_dialog_test_helper.h"
@@ -91,7 +92,6 @@
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/toasts/toast_controller.h"
-#include "chrome/browser/ui/toasts/toast_features.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/web_applications/test/web_app_browsertest_util.h"
 #include "chrome/browser/ui/webui/context_hub/context_hub.mojom-features.h"
@@ -197,8 +197,11 @@
 #include "url/gurl.h"
 
 #if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/ui/tab_contents/chrome_web_contents_menu_helper.h"
 #include "chrome/browser/ui/views/context_hub/memory_banks_palette_bubble_controller.h"
 #include "chrome/browser/ui/views/context_hub/save_to_memory_bank_bubble_controller.h"
+#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_profile.h"
+#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_user_profile.h"
 #endif
 
 #if BUILDFLAG(ENABLE_COMPOSE)
@@ -262,9 +265,7 @@ class ContextMenuBrowserTestBase : public MixinBasedInProcessBrowserTest {
   ContextMenuBrowserTestBase() {
     scoped_feature_list_.InitWithFeatures(
         {media::kContextMenuSaveVideoFrameAs,
-         media::kContextMenuSearchForVideoFrame,
-         toast_features::kLinkCopiedToast, toast_features::kImageCopiedToast,
-         toast_features::kVideoFrameCopiedToast},
+         media::kContextMenuSearchForVideoFrame},
         {});
   }
 
@@ -1036,7 +1037,7 @@ class ContextMenuForSupervisedUsersBrowserTest
     menu->ExecuteCommand(IDC_CONTENT_CONTEXT_SAVELINKAS, /*event_flags=*/0);
     observer.WaitForFinished();
 
-    std::vector<raw_ptr<download::DownloadItem, VectorExperimental>> items;
+    std::vector<raw_ptr<download::DownloadItem, DanglingUntriaged>> items;
     download_manager->GetAllDownloads(&items);
     CHECK_EQ(1u, items.size());
     return items[0];
@@ -3548,6 +3549,34 @@ IN_PROC_BROWSER_TEST_F(DevToolsPolicyContextMenuBrowserTest, DevToolsAllowed) {
   EXPECT_TRUE(menu->IsCommandIdEnabled(IDC_VIEW_SOURCE));
 }
 
+// Executing View Source while DevTools are blocked for the page shows the
+// policy dialog on the page's tab and records the check that blocked.
+IN_PROC_BROWSER_TEST_F(DevToolsPolicyContextMenuBrowserTest,
+                       ViewSourceRecordsBlockReason) {
+  SetDevToolsAvailability(policy::DeveloperToolsAvailability::kDisallowed);
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), embedded_test_server()->GetURL("/empty.html")));
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+
+  std::unique_ptr<TestRenderViewContextMenu> menu = CreateContextMenu(
+      GURL(), GURL(), u"", blink::mojom::ContextMenuDataMediaType::kNone,
+      ui::mojom::MenuSourceType::kTouch);
+  ASSERT_TRUE(menu);
+
+  base::HistogramTester histogram_tester;
+  menu->ExecuteCommand(IDC_VIEW_SOURCE, 0);
+
+  // The page's own tab is blocked, so no view-source tab is opened.
+  EXPECT_EQ(web_contents,
+            browser()->GetTabStripModel()->GetActiveWebContents());
+  histogram_tester.ExpectUniqueSample("DevTools.BlockedByPolicy.Reason",
+                                      DevToolsBlockReason::kPolicyDisallowed,
+                                      1);
+}
+
 IN_PROC_BROWSER_TEST_F(PdfPluginContextMenuBrowserTest,
                        FullPagePdfHasPageItems) {
   std::unique_ptr<TestRenderViewContextMenu> menu = SetupAndCreateMenu();
@@ -5259,5 +5288,41 @@ IN_PROC_BROWSER_TEST_F(ABASearchJourneysContextMenuBrowserTest,
   ASSERT_TRUE(tracker());
   EXPECT_EQ(0u, tracker()->GetRingBufferSizeForTesting());
 }
+
+#if !BUILDFLAG(IS_ANDROID)
+class ContextMenuTopChromeWebUIBrowserTest : public InProcessBrowserTest {
+ private:
+  base::test::ScopedFeatureList feature_list_{
+      features::kTopChromeWebUISharedRenderer};
+};
+
+// With kTopChromeWebUISharedRenderer, a Top Chrome WebUI can be in
+// TopChromeWebUIProfile, which is shared by the windows of all profiles and has
+// no prefs or services for the context menu. The menu uses those of the user
+// profile of the WebUI instead.
+IN_PROC_BROWSER_TEST_F(ContextMenuTopChromeWebUIBrowserTest,
+                       UsesUserProfileForEditableField) {
+  Profile* user_profile = browser()->GetProfile();
+  user_profile->GetPrefs()->SetBoolean(
+      prefs::kDefaultSearchProviderContextMenuAccessAllowed, true);
+  Profile* top_chrome_webui_profile = webui::GetTopChromeWebUIProfile();
+  ASSERT_TRUE(top_chrome_webui_profile);
+  std::unique_ptr<WebContents> web_contents =
+      WebContents::Create(WebContents::CreateParams(top_chrome_webui_profile));
+  webui::SetUserProfile(web_contents.get(), user_profile);
+
+  content::ContextMenuParams params;
+  params.is_editable = true;
+  params =
+      AddContextMenuParamsPropertiesFromPreferences(web_contents.get(), params);
+  EXPECT_EQ(1u, params.properties.count(
+                    prefs::kDefaultSearchProviderContextMenuAccessAllowed));
+
+  TestRenderViewContextMenu menu(*web_contents->GetPrimaryMainFrame(), params);
+  menu.Init();
+  EXPECT_EQ(user_profile, menu.GetBrowserContext());
+  EXPECT_TRUE(menu.IsItemPresent(IDC_CONTENT_CONTEXT_PASTE));
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 }  // namespace

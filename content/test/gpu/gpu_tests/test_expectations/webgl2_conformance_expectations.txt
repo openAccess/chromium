@@ -99,8 +99,6 @@
 # tags: [ unsafe-webgpu-disabled unsafe-webgpu-enabled ]
 # Clang coverage
 # tags: [ clang-coverage no-clang-coverage ]
-# Skia Graphite
-# tags: [ graphite-enabled graphite-disabled ]
 # Memory capacity
 # tags: [ memory_lt_16gb memory_ge_16gb ]
 # results: [ Failure RetryOnFailure Skip Slow ]
@@ -525,6 +523,9 @@ crbug.com/487128735 [ android android-pixel-2 passthrough ] conformance/extensio
 # the default 15 second heartbeat timeout because of that.
 crbug.com/1426916 [ chromeos chromeos-board-amd64-generic passthrough ] deqp/functional/gles3/uniformapi/random.html [ Slow ]
 
+[ android-pixel-2 ] deqp/functional/gles3/vertexarrays/multiple_attributes.stride.html [ Slow ]
+
+# Was still timing out sometimes with Slow
 [ win intel-0x4680 ] deqp/functional/gles3/multisample/fbo_max_samples.html [ Failure ]
 
 ###################
@@ -585,8 +586,6 @@ crbug.com/365680830 [ angle-metal arch-arm64 no-asan sequoia ] deqp/functional/g
 # Win failures     #
 ####################
 
-# Flaky across the board on Windows; implementation likely isn't sufficiently parallelized and async
-crbug.com/438691606 [ win ] conformance/extensions/khr-parallel-shader-compile.html [ Failure ]
 
 crbug.com/angleproject/4417 [ win angle-d3d11 ] conformance2/rendering/framebuffer-render-to-layer-angle-issue.html [ Failure ]
 crbug.com/angleproject/4417 [ win angle-d3d11 ] conformance2/rendering/framebuffer-render-to-layer.html [ Failure ]
@@ -598,8 +597,6 @@ crbug.com/1073613 [ angle-d3d11 win nvidia ] conformance2/textures/misc/tex-3d-m
 crbug.com/1073613 [ angle-d3d11 win nvidia ] conformance2/textures/misc/tex-mipmap-levels.html [ Failure ]
 crbug.com/1073613 [ angle-d3d11 win nvidia ] deqp/functional/gles3/shadertexturefunction/texturesize.html [ Failure ]
 
-# Win11/GTX 1660 experimental failures when going to 610.74
-crbug.com/543984226 [ win11 nvidia-0x2184 nvidia_ge_32.0.16.1074 ] deqp/functional/gles3/framebufferblit/depth_stencil.html [ Failure ]
 
 ## Win / AMD ##
 
@@ -612,7 +609,7 @@ crbug.com/401515599 [ win11 amd-0x7480 ] deqp/functional/gles3/transformfeedback
 
 # Win / Snapdragon X Elite / D3D11
 crbug.com/41496016 [ win11 qualcomm-0x36334330 angle-d3d11 ] conformance/textures/misc/mipmap-fbo.html [ Failure ]
-crbug.com/41496016 [ win11 qualcomm-0x36334330 angle-d3d11 renderer-skia-gl ] conformance2/extensions/webgl-shader-pixel-local-storage.html [ Failure ]
+crbug.com/41496016 [ win11 qualcomm-0x36334330 angle-d3d11 ] conformance2/extensions/webgl-shader-pixel-local-storage.html [ Failure ]
 crbug.com/41496016 [ win11 qualcomm-0x36334330 angle-d3d11 ] deqp/functional/gles3/shadertexturefunction/texelfetchoffset.html [ Failure ]
 crbug.com/41496274 [ win11 qualcomm-0x36334330 angle-d3d11 ] deqp/functional/gles3/transformfeedback/basic_types_interleaved_lines.html [ Failure ]
 crbug.com/41496274 [ win11 qualcomm-0x36334330 angle-d3d11 ] deqp/functional/gles3/transformfeedback/basic_types_interleaved_points.html [ Failure ]
@@ -703,7 +700,6 @@ crbug.com/1334684 [ angle-metal intel sequoia ] deqp/functional/gles3/shaderbuil
 
 
 # WebGL: INVALID_ENUM: getShaderParameter
-crbug.com/444250724 [ amd-0x7340 renderer-graphite-dawn-metal sonoma ] conformance/extensions/khr-parallel-shader-compile.html [ Failure ]
 crbug.com/444250724 [ intel-0x3e9b renderer-graphite-dawn-metal sequoia ] conformance/extensions/khr-parallel-shader-compile.html [ Failure ]
 
 
@@ -725,7 +721,7 @@ crbug.com/444250724 [ intel-0x3e9b renderer-graphite-dawn-metal sequoia ] confor
 
 ## Linux AMD RX 5500 XT ##
 
-crbug.com/445727124 [ linux amd-0x7340 ] deqp/functional/gles3/shaderoperator/unary_operator_00.html [ Failure ]
+crbug.com/445727124 [ amd-0x7340 angle-opengl display-server-x linux ] deqp/functional/gles3/shaderoperator/unary_operator_00.html [ Failure ]
 
 ## Linux AMD RX 5500 XT Wayland ##
 crbug.com/40167934 [ linux amd display-server-wayland ] conformance/extensions/khr-parallel-shader-compile.html [ Failure ]
@@ -844,7 +840,6 @@ crbug.com/549733256 [ android android-pixel-6 arm passthrough ] deqp/functional/
 crbug.com/446122639 [ android android-pixel-10 ] WebglExtension_OES_texture_float_linear [ Failure ]
 crbug.com/446122639 [ android android-pixel-10 ] conformance/context/context-size-change.html [ Failure ]
 crbug.com/446122639 [ android android-pixel-10 ] conformance/glsl/functions/glsl-function-cross.html [ Failure ]
-crbug.com/551573368 [ android android-pixel-10 ] conformance/glsl/variables/glsl-built-ins.html [ Failure ]
 crbug.com/446122639 [ android android-pixel-10 ] conformance/ogles/GL/build/build_009_to_016.html [ Failure ]
 crbug.com/446122639 [ android android-pixel-10 ] conformance/rendering/gl-scissor-fbo-test.html [ Failure ]
 # extensions
@@ -867,7 +862,6 @@ crbug.com/446941342 [ android android-pixel-10 ] conformance2/rendering/read-dra
 crbug.com/446941342 [ android android-pixel-10 ] conformance2/textures/misc/compressed-tex-image.html [ Failure ]
 crbug.com/568282113 [ android android-pixel-10 ] conformance2/textures/misc/texel-fetch-undefined.html [ Failure ]
 crbug.com/551573368 [ android android-pixel-10 ] deqp/functional/gles3/integerstatequery.html [ Failure ]
-crbug.com/551573368 [ android android-pixel-10 ] deqp/functional/gles3/shaderbuiltinvar.html [ Failure ]
 crbug.com/446941342 [ android android-pixel-10 ] deqp/functional/gles3/shaderstruct.html [ Failure ]
 # New failures from OS upgrade.
 crbug.com/513192891 [ android android-pixel-10 ] conformance/rendering/out-of-bounds-array-buffers.html [ Failure ]
@@ -877,16 +871,18 @@ crbug.com/513192891 [ android android-pixel-10 ] conformance/rendering/out-of-bo
 crbug.com/558993697 [ android android-pixel-11-pro-xl ] WebglExtension_OES_texture_float_linear [ Failure ]
 crbug.com/558993697 [ android android-pixel-11-pro-xl passthrough ] WebglExtension_WEBGL_clip_cull_distance [ Failure ]
 crbug.com/558993697 [ android android-pixel-11-pro-xl ] conformance/glsl/functions/glsl-function-cross.html [ Failure ]
-crbug.com/576731808 [ android android-pixel-11-pro-xl angle-opengles passthrough ] conformance/misc/uninitialized-test.html [ Failure ]
 crbug.com/558993697 [ android android-pixel-11-pro-xl ] conformance/offscreencanvas/offscreencanvas-transfer-image-bitmap.html [ Failure ]
 crbug.com/558993697 [ android android-pixel-11-pro-xl ] conformance2/extensions/webgl-multi-draw-instanced-base-vertex-base-instance.html [ Failure ]
 crbug.com/558993697 [ android android-pixel-11-pro-xl ] conformance2/offscreencanvas/offscreencanvas-transfer-image-bitmap.html [ Failure ]
 crbug.com/558993697 [ android android-pixel-11-pro-xl ] conformance2/reading/read-pixels-from-fbo-test.html [ Failure ]
-crbug.com/576731808 [ android android-pixel-11-pro-xl angle-opengles passthrough ] conformance2/textures/misc/tex-input-validation.html [ Failure ]
 crbug.com/558993697 [ android android-pixel-11-pro-xl ] deqp/functional/gles3/pixelbufferobject.html [ Failure ]
 crbug.com/558993697 [ android android-pixel-11-pro-xl ] deqp/functional/gles3/shaderoperator/unary_operator_00.html [ Failure ]
 crbug.com/576731808 [ android android-pixel-11-pro-xl angle-opengles passthrough ] deqp/functional/gles3/texturespecification/teximage2d_pbo_2d_01.html [ Failure ]
+crbug.com/576731808 [ android android-pixel-11-pro-xl angle-opengles passthrough ] deqp/functional/gles3/texturespecification/texsubimage2d_pbo_2d_00.html [ Failure ]
 crbug.com/576731808 [ android android-pixel-11-pro-xl angle-opengles passthrough ] deqp/functional/gles3/texturespecification/texsubimage2d_pbo_2d_01.html [ Failure ]
+
+# Intentionally sub-standard limit value, for a workaround.
+crbug.com/577781532 [ android android-pixel-11-pro-xl ] deqp/functional/gles3/integerstatequery.html [ Failure ]
 
 ############################
 # Android Desktop failures #
@@ -894,7 +890,6 @@ crbug.com/576731808 [ android android-pixel-11-pro-xl angle-opengles passthrough
 
 # Brya failures
 crbug.com/416483574 [ android android-brya passthrough ] conformance/extensions/webgl-compressed-texture-size-limit.html [ Failure ]
-crbug.com/416408899 [ android android-brya passthrough ] conformance2/canvas/drawingbuffer-storage-test.html [ Failure ]
 crbug.com/416408899 [ android android-brya passthrough ] conformance2/renderbuffers/framebuffer-test.html [ Failure ]
 crbug.com/416417899 [ android android-brya passthrough ] deqp/functional/gles3/negativebufferapi.html [ Failure ]
 crbug.com/416417899 [ android android-brya passthrough ] deqp/functional/gles3/negativetextureapi.html [ Failure ]
@@ -1006,15 +1001,12 @@ crbug.com/352104898 [ fuchsia fuchsia-board-qemu-x64 ] WebglExtension_WEBGL_comp
 crbug.com/352104898 [ fuchsia fuchsia-board-qemu-x64 ] WebglExtension_WEBGL_provoking_vertex [ Failure ]
 crbug.com/352104898 [ fuchsia fuchsia-board-qemu-x64 ] conformance/context/context-attributes-alpha-depth-stencil-antialias.html [ Failure ]
 crbug.com/352104898 [ fuchsia fuchsia-board-qemu-x64 ] conformance/extensions/webgl-compressed-texture-size-limit.html [ Slow ]
-crbug.com/352104898 [ fuchsia fuchsia-board-qemu-x64 ] conformance2/canvas/drawingbuffer-storage-test.html [ Failure ]
 crbug.com/352104898 [ fuchsia fuchsia-board-qemu-x64 ] conformance2/extensions/ext-disjoint-timer-query-webgl2.html [ Failure ]
 crbug.com/352104898 [ fuchsia fuchsia-board-qemu-x64 ] conformance2/extensions/webgl-stencil-texturing.html [ Failure ]
-crbug.com/352104898 [ fuchsia fuchsia-board-qemu-x64 ] conformance2/misc/uninitialized-test-2.html [ Failure ]
 crbug.com/352104898 [ fuchsia fuchsia-board-qemu-x64 ] conformance2/transform_feedback/transform_feedback.html [ Failure ]
 crbug.com/352104898 [ fuchsia fuchsia-board-qemu-x64 ] deqp/functional/gles3/fbomultisample.2_samples.html [ Failure ]
 crbug.com/352104898 [ fuchsia fuchsia-board-qemu-x64 ] deqp/functional/gles3/fbomultisample.4_samples.html [ Failure ]
 crbug.com/352104898 [ fuchsia fuchsia-board-qemu-x64 ] deqp/functional/gles3/fbomultisample.8_samples.html [ Failure ]
-crbug.com/352104898 [ fuchsia fuchsia-board-qemu-x64 ] deqp/functional/gles3/fborender/resize_01.html [ Failure ]
 crbug.com/352104898 [ fuchsia fuchsia-board-qemu-x64 ] deqp/functional/gles3/shaderoperator/unary_operator_00.html [ Failure ]
 crbug.com/352104898 [ fuchsia fuchsia-board-qemu-x64 passthrough ] WebglExtension_EXT_render_snorm [ Failure ]
 crbug.com/352104898 [ fuchsia fuchsia-board-qemu-x64 passthrough ] WebglExtension_EXT_texture_mirror_clamp_to_edge [ Failure ]
@@ -1028,10 +1020,9 @@ crbug.com/352104898 [ fuchsia fuchsia-board-qemu-x64 passthrough angle-vulkan ] 
 crbug.com/1448567 [ android android-pixel-2 passthrough ] conformance2/transform_feedback/simultaneous_binding.html [ Failure ]
 crbug.com/1448569 [ win angle-d3d11 ] conformance2/glsl3/texture-bias.html [ Failure ]
 
-crbug.com/332743717 [ android android-pixel-4 angle-disabled no-passthrough ] conformance2/canvas/drawingbuffer-storage-test.html [ Failure ]
-crbug.com/332743717 [ linux ] conformance2/canvas/drawingbuffer-storage-test.html [ Failure ]
-crbug.com/332743717 [ chromeos chromeos-board-amd64-generic ] conformance2/canvas/drawingbuffer-storage-test.html [ Failure ]
-crbug.com/332743717 [ android android-pixel-2 angle-disabled no-passthrough ] conformance2/canvas/drawingbuffer-storage-test.html [ Failure ]
+# The test creates too-large renderbuffers
+crbug.com/332743717 conformance2/canvas/drawingbuffer-storage-test.html [ Failure ]
+
 crbug.com/332743717 [ win intel-0x4680 ] conformance2/query/occlusion-query-scissor.html [ Failure ]
 
 

@@ -10,8 +10,10 @@
 #include <optional>
 #include <vector>
 
+#include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/types/optional_ref.h"
+#include "components/trusted_vault/trusted_vault_key_and_version.h"
 #include "components/webauthn/core/browser/device_authorization/device_authorization_types.h"
 #include "components/webauthn/core/browser/passkey_model.h"
 #include "device/fido/attestation_object.h"
@@ -115,7 +117,7 @@ bool IsPasskeyValid(const sync_pb::WebauthnCredentialSpecifics& passkey);
 bool IsGpmPasskeyValid(const sync_pb::WebauthnCredentialSpecifics& passkey);
 
 // Generates a passkey for the given RP ID and user. `trusted_vault_key` must be
-// the security domain secret of the `hw_protected` domain.
+// the security domain secret and version of the `hw_protected` domain.
 // `device_authorization_key` must have the most recent version. Returns a
 // passkey sync entity with the sealed `encrypted` or
 // `security_domain_encrypted` member set, and the unsealed private key. If
@@ -129,8 +131,7 @@ std::pair<sync_pb::WebauthnCredentialSpecifics, std::vector<uint8_t>>
 GeneratePasskeyAndEncryptSecrets(
     std::string_view rp_id,
     const PasskeyModel::UserEntity& user_entity,
-    base::span<const uint8_t> trusted_vault_key,
-    int32_t trusted_vault_key_version,
+    const trusted_vault::TrustedVaultKeyAndVersion& trusted_vault_key,
     base::optional_ref<const DeviceAuthorizationKey> device_authorization_key,
     const ExtensionInputData& extension_input_data,
     ExtensionOutputData* extension_output_data);
@@ -195,6 +196,18 @@ std::optional<std::vector<uint8_t>> GenerateEcSignature(
 
 // Returns whether the provided algorithm is supported.
 bool IsSupportedAlgorithm(int32_t algorithm);
+
+// Returns the key in `keys` with the highest version, or `std::nullopt` if
+// `keys` is empty.
+base::optional_ref<const DeviceAuthorizationKey>
+FindLatestDeviceAuthorizationKey(
+    const DeviceAuthorizationKeys& keys LIFETIME_BOUND);
+
+// Returns the bytes of the key in `keys` with `version`, or `std::nullopt` if
+// there is no such key.
+std::optional<base::span<const uint8_t>> FindDeviceAuthorizationKeyWithVersion(
+    const DeviceAuthorizationKeys& keys LIFETIME_BOUND,
+    int32_t version);
 
 }  // namespace webauthn::passkey_model_utils
 

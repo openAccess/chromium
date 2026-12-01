@@ -21,26 +21,9 @@
 #import "ios/chrome/browser/overlays/ui_bundled/infobar_modal/infobar_modal_overlay_coordinator+modal_configuration.h"
 #import "ios/chrome/browser/overlays/ui_bundled/infobar_modal/save_card/save_card_infobar_modal_overlay_mediator_delegate.h"
 #import "ios/chrome/browser/overlays/ui_bundled/overlay_request_mediator+subclassing.h"
+#import "ios/chrome/browser/shared/ui/util/accessibility_util.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
 #import "ui/gfx/image/image.h"
-
-namespace {
-// Time duration to wait before auto-closing modal in save card success
-// confirmation state.
-static constexpr base::TimeDelta kConfirmationStateDuration =
-    base::Seconds(1.5);
-
-// Time duration to wait before auto-closing modal in save card success
-// confirmation state when VoiceOver is running. This is slightly greater than
-// `kConfirmationStateDuration` to give VoiceOver enough time to read the
-// required content.
-// TODO(crbug.com/413009143): When VO is running do not use this and listen for
-// VO announcement to finish before auto-closing the modal in confirmation
-// state.
-static constexpr base::TimeDelta kConfirmationStateDurationIfVoiceOverRunning =
-    base::Seconds(5);
-
-}  // namespace
 
 @interface SaveCardInfobarModalOverlayMediator ()
 // The save card modal config from the request.
@@ -71,11 +54,13 @@ static constexpr base::TimeDelta kConfirmationStateDurationIfVoiceOverRunning =
       autofill::AutofillSaveCardInfoBarDelegateIOS* delegate =
           static_cast<autofill::AutofillSaveCardInfoBarDelegateIOS*>(
               config->delegate());
-      __weak __typeof__(self) weakSelf = self;
-      delegate->SetCreditCardUploadCompletionCallback(
-          base::BindOnce(^(BOOL card_saved) {
-            [weakSelf creditCardUploadCompleted:card_saved];
-          }));
+      if (delegate) {
+        __weak __typeof__(self) weakSelf = self;
+        delegate->SetCreditCardUploadCompletionCallback(
+            base::BindOnce(^(BOOL card_saved) {
+              [weakSelf creditCardUploadCompleted:card_saved];
+            }));
+      }
     }
   }
   return self;
@@ -114,10 +99,13 @@ static constexpr base::TimeDelta kConfirmationStateDurationIfVoiceOverRunning =
   if (!delegate) {
     return;
   }
+  InfoBarIOS* infobar = GetOverlayRequestInfobar(self.request);
+  if (!infobar) {
+    return;
+  }
 
   delegate->SetInfobarIsPresenting(YES);
 
-  InfoBarIOS* infobar = GetOverlayRequestInfobar(self.request);
   NSString* cardNumber = [NSString
       stringWithFormat:@"•••• %@", base::SysUTF16ToNSString(
                                        delegate->card_last_four_digits())];
@@ -222,7 +210,13 @@ static constexpr base::TimeDelta kConfirmationStateDurationIfVoiceOverRunning =
                            cardCvc:(NSString*)cardCvc {
   autofill::AutofillSaveCardInfoBarDelegateIOS* delegate =
       self.saveCardDelegate;
+  if (!delegate) {
+    return;
+  }
   InfoBarIOS* infobar = GetOverlayRequestInfobar(self.request);
+  if (!infobar) {
+    return;
+  }
 
   delegate->LogSaveCreditCardInfoBarResultMetric(
       autofill::autofill_metrics::SaveCreditCardPromptResultIOS::kAccepted,
@@ -249,11 +243,13 @@ static constexpr base::TimeDelta kConfirmationStateDurationIfVoiceOverRunning =
 
 - (void)dismissModalAndOpenURL:(const GURL&)linkURL {
   InfoBarIOS* infobar = GetOverlayRequestInfobar(self.request);
+  autofill::AutofillSaveCardInfoBarDelegateIOS* delegate =
+      self.saveCardDelegate;
 
-  if (infobar && !infobar->accepted()) {
+  if (infobar && !infobar->accepted() && delegate) {
     // Logs that modal is being dismissed without being accepted due to link
     // clicked by the user.
-    self.saveCardDelegate->LogSaveCreditCardInfoBarResultMetric(
+    delegate->LogSaveCreditCardInfoBarResultMetric(
         autofill::autofill_metrics::SaveCreditCardPromptResultIOS::kLinkClicked,
         autofill::autofill_metrics::SaveCreditCardPromptOverlayType::kModal);
   }
@@ -286,12 +282,13 @@ static constexpr base::TimeDelta kConfirmationStateDurationIfVoiceOverRunning =
   } else {
     autofill::AutofillSaveCardInfoBarDelegateIOS* delegate =
         self.saveCardDelegate;
-
-    // Logs that modal is being dismissed without being accepted due to cancel
-    // button tapped by the user.
-    delegate->LogSaveCreditCardInfoBarResultMetric(
-        autofill::autofill_metrics::SaveCreditCardPromptResultIOS::kDenied,
-        autofill::autofill_metrics::SaveCreditCardPromptOverlayType::kModal);
+    if (delegate) {
+      // Logs that modal is being dismissed without being accepted due to cancel
+      // button tapped by the user.
+      delegate->LogSaveCreditCardInfoBarResultMetric(
+          autofill::autofill_metrics::SaveCreditCardPromptResultIOS::kDenied,
+          autofill::autofill_metrics::SaveCreditCardPromptOverlayType::kModal);
+    }
   }
 }
 
@@ -303,7 +300,8 @@ static constexpr base::TimeDelta kConfirmationStateDurationIfVoiceOverRunning =
       self.saveCardDelegate;
   // Only display legal Messages if the card is being uploaded and there are
   // any.
-  if (delegate->is_for_upload() && !delegate->legal_message_lines().empty()) {
+  if (delegate && delegate->is_for_upload() &&
+      !delegate->legal_message_lines().empty()) {
     return
         [AutofillLegalMessageLine convertFrom:delegate->legal_message_lines()];
   }
@@ -330,11 +328,7 @@ static constexpr base::TimeDelta kConfirmationStateDurationIfVoiceOverRunning =
   // Auto close modal after showing successful card save confirmation.
   __weak __typeof(self) weakSelf = self;
   _autoCloseConfirmationTimer.Start(
-      FROM_HERE,
-      UIAccessibilityIsVoiceOverRunning()
-          ? kConfirmationStateDurationIfVoiceOverRunning
-          : kConfirmationStateDuration,
-      base::BindOnce(^{
+      FROM_HERE, GetConfirmationDismissDelay(), base::BindOnce(^{
         [weakSelf dimissConfirmationStateOnTimeout];
       }));
 }

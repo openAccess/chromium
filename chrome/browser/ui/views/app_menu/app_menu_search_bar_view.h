@@ -8,7 +8,9 @@
 #include <string_view>
 
 #include "base/callback_list.h"
+#include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/views/layout/box_layout_view.h"
@@ -19,7 +21,8 @@ class AppMenuSearchBarView : public views::BoxLayoutView {
   METADATA_HEADER(AppMenuSearchBarView, views::BoxLayoutView)
 
  public:
-  DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kSearchFieldElementId);
+  static constexpr ui::ElementIdentifier kSearchFieldElementId =
+      kAppMenuSearchFieldElementId;
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kSearchIconElementId);
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kClearButtonElementId);
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kSeparatorElementId);
@@ -31,8 +34,10 @@ class AppMenuSearchBarView : public views::BoxLayoutView {
 
   std::u16string_view GetText() const;
   void SetText(std::u16string_view text);
-  [[nodiscard]] base::CallbackListSubscription AddTextChangedCallback(
-      views::PropertyChangedCallback callback);
+  // Runs `callback` once per change of the query, after the change is
+  // complete.
+  [[nodiscard]] base::CallbackListSubscription AddQueryChangedCallback(
+      base::RepeatingClosure callback);
 
  private:
   // The textfield, with the focus and key handling it needs inside the menu.

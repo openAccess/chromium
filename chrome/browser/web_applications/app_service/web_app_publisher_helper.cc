@@ -958,8 +958,10 @@ void WebAppPublisherHelper::UninstallWebApp(
   auto origin = url::Origin::Create(web_app->start_url());
 
   CHECK(provider_, base::NotFatalUntil::M162);
-  CHECK(provider_->registrar_unsafe().CanUserUninstallWebApp(web_app->app_id()),
-        base::NotFatalUntil::M162);
+  // TODO(crbug.com/589484897): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(
+      provider_->registrar_unsafe().CanUserUninstallWebApp(web_app->app_id()));
   webapps::WebappUninstallSource webapp_uninstall_source =
       ConvertUninstallSourceToWebAppUninstallSource(uninstall_source);
   provider_->scheduler().RemoveUserUninstallableManagements(
@@ -2079,8 +2081,7 @@ void WebAppPublisherHelper::LaunchAppWithFilesCheckingUserPermission(
 #if BUILDFLAG(IS_WIN)
         std::string converted_extension_utf8;
         std::wstring file_extension = file.Extension();
-        if (base::WideToUTF8(file_extension.c_str(), file_extension.size(),
-                             &converted_extension_utf8)) {
+        if (base::WideToUTF8(file_extension, &converted_extension_utf8)) {
           file_extension_string = converted_extension_utf8;
         } else {
           file_extension_string = std::nullopt;

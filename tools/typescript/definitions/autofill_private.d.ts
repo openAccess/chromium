@@ -158,6 +158,7 @@ declare global {
         ORDER_DATE,
         ORDER_MERCHANT_NAME,
         SHIPMENT_TRACKING_NUMBER,
+        ADDRESS_HOME_DEPENDENT_SUB_LOCALITY,
       }
 
       export enum AddressRecordType {
@@ -312,6 +313,7 @@ declare global {
         storedInWallet?: boolean;
         isReadOnly?: boolean;
         contextToken?: string;
+        consentStringNames?: string[];
       }
 
       export interface EntityInstanceWithLabels {
@@ -339,6 +341,15 @@ declare global {
         walletUrl: string;
       }
 
+      export interface WalletDirectOfferEntry {
+        offerId: string;
+        issuerName?: string;
+        shortTitle?: string;
+        promoCode?: string;
+        expirationDate?: string;
+        offerDetailsUrl?: string;
+      }
+
       export function getAccountInfo(): Promise<AccountInfo|undefined>;
       export function saveAddress(address: AddressEntry): void;
       export function removeAddress(guid: string): void;
@@ -360,6 +371,8 @@ declare global {
       export function getPayOverTimeIssuerList():
           Promise<PayOverTimeIssuerEntry[]>;
       export function getLoyaltyCardList(): Promise<LoyaltyCardEntry[]>;
+      export function getWalletDirectOfferList():
+          Promise<WalletDirectOfferEntry[]>;
       export function authenticateUserAndFlipMandatoryAuthToggle(): void;
       export function authenticateUserBeforeViewingEntityData():
           Promise<boolean>;

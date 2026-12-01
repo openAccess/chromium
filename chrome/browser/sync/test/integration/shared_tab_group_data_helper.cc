@@ -6,7 +6,6 @@
 
 #include <algorithm>
 
-#include "chrome/browser/sync/test/integration/sync_datatype_helper.h"
 #include "chrome/browser/sync/test/integration/sync_test.h"
 #include "components/saved_tab_groups/public/saved_tab_group.h"
 #include "components/saved_tab_groups/public/saved_tab_group_tab.h"
@@ -108,8 +107,9 @@ bool AreServicesEqual(TabGroupSyncService* service_1,
 }  // namespace
 
 ServerSharedTabGroupMatchChecker::ServerSharedTabGroupMatchChecker(
+    fake_server::FakeServer* fake_server,
     const Matcher& matcher)
-    : matcher_(matcher) {}
+    : FakeServerMatchStatusChecker(fake_server), matcher_(matcher) {}
 
 ServerSharedTabGroupMatchChecker::~ServerSharedTabGroupMatchChecker() = default;
 

@@ -4,6 +4,19 @@
 
 #import "ios/chrome/browser/intelligence/bwg/model/fake_gemini_block_data_types.h"
 
+@implementation FakeGeminiBrowserActuationConfirmationCard
+
+- (instancetype)init {
+  self = [super init];
+  if (self) {
+    _sensitiveSites = @[];
+    _fileNames = @[];
+  }
+  return self;
+}
+
+@end
+
 @implementation FakeGeminiBlockNode
 @end
 

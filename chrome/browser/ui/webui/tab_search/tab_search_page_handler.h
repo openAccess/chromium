@@ -7,6 +7,7 @@
 
 #include <stdint.h>
 
+#include <optional>
 #include <set>
 
 #include "base/callback_list.h"
@@ -24,6 +25,7 @@
 #include "components/prefs/pref_change_registrar.h"
 #include "components/sessions/core/tab_restore_service.h"
 #include "components/sessions/core/tab_restore_service_observer.h"
+#include "components/split_tabs/split_tab_id.h"
 #include "components/tabs/public/tab_group.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
@@ -99,7 +101,6 @@ class TabSearchPageHandler
   void OpenRecentlyClosedEntry(int32_t session_id) override;
   void ReplaceActiveSplitTab(int32_t replacement_tab_id) override;
   void SaveRecentlyClosedExpandedPref(bool expanded) override;
-  void StartTabGroupTutorial() override;
   void MaybeShowUI() override;
 
   // TabStripApiBatchedObserver:
@@ -134,7 +135,7 @@ class TabSearchPageHandler
   // results of GetProfileData. Tab url/group combinations that have been
   // previously added to the ProfileData will not be added more than once by
   // leveraging DedupKey comparisons.
-  typedef std::tuple<GURL, std::optional<base::Token>> DedupKey;
+  using DedupKey = std::tuple<GURL, std::optional<base::Token>>;
 
   tab_search::mojom::ProfileDataPtr CreateProfileData();
 
@@ -189,9 +190,6 @@ class TabSearchPageHandler
   // Called by OnNodesRemoved to notify tab closures to the WebUI page.
   void OnTabsRemoved(std::vector<int> tab_ids,
                      std::set<SessionID> tab_restore_ids);
-  // Called by OnNodesRemoved to notify the WebUI page that split tab is
-  // removed from split view.
-  void OnSplitTabRemoved();
 
   // Schedule a timer to call TabsChanged() when it times out
   // in order to reduce numbers of RPC.
@@ -203,6 +201,10 @@ class TabSearchPageHandler
   // Called when the browser window context for this WebUI has changed.
   void BrowserWindowInterfaceChanged();
 
+  // Called when the host tab's split state changes.
+  void OnSplitChanged(tabs::TabInterface* tab,
+                      std::optional<split_tabs::SplitTabId> new_split);
+
   OrganizerPanelController* GetOrganizerPanelController() const;
 
   mojo::Receiver<tab_search::mojom::PageHandler> receiver_;
@@ -210,7 +212,6 @@ class TabSearchPageHandler
   const raw_ptr<content::WebUI> web_ui_;
   const raw_ptr<Profile> profile_;
   const raw_ptr<TopChromeWebUIController> webui_controller_;
-  raw_ptr<BrowserWindowInterface> browser_;
   const raw_ptr<MetricsReporter> metrics_reporter_;
   std::unique_ptr<base::RetainingOneShotTimer> debounce_timer_;
   PrefChangeRegistrar pref_change_registrar_;
@@ -237,8 +238,8 @@ class TabSearchPageHandler
   // Notifies this when the browser window context changes.
   base::CallbackListSubscription browser_window_changed_subscription_;
 
-  // Tracks the SessionIDs of all entries currently in TabRestoreService so
-  // newly created tab entries can be identified on TabRestoreServiceChanged().
+  // Tracks the `SessionID`s of all entries currently in `TabRestoreService` so
+  // newly created entries can be identified on `TabRestoreServiceChanged()`.
   std::set<SessionID> existing_tab_restore_ids_;
 
   // Tracks the SessionIDs of newly created recently closed tab entries waiting
@@ -250,6 +251,9 @@ class TabSearchPageHandler
       tab_restore_service_observation_{this};
 
   std::unique_ptr<tabs_api::TabStripServiceAggregator> aggregator_;
+
+  // Notifies this when the embedding tab's split state changes.
+  base::CallbackListSubscription split_changed_subscription_;
 };
 
 #endif  // CHROME_BROWSER_UI_WEBUI_TAB_SEARCH_TAB_SEARCH_PAGE_HANDLER_H_

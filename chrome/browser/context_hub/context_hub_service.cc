@@ -40,6 +40,7 @@
 #include "chrome/browser/context_hub/auto_todos/auto_todo_entry.h"
 #include "chrome/browser/context_hub/auto_todos/auto_todos_store.h"
 #include "chrome/browser/context_hub/features.h"
+#include "chrome/browser/context_hub/image_caption_job.h"
 #include "chrome/browser/context_hub/memory_bank/memory_bank.h"
 #include "chrome/browser/context_hub/memory_bank/memory_bank_entry.h"
 #include "chrome/browser/context_hub/prefs.h"
@@ -51,12 +52,15 @@
 #include "chrome/browser/contextual_tasks/contextual_tasks_tab_visit_tracker.h"
 #include "chrome/browser/image_fetcher/image_decoder_impl.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/webui/context_hub/context_hub.mojom-features.h"
+#include "chrome/browser/ui/webui/context_hub/context_hub.mojom.h"
 #include "components/image_fetcher/core/image_fetcher.h"
 #include "components/image_fetcher/core/image_fetcher_impl.h"
 #include "components/image_fetcher/core/request_metadata.h"
 #include "components/optimization_guide/core/feature_registry/feature_keys.h"
+#include "components/optimization_guide/core/model_execution/model_broker_client.h"
 #include "components/optimization_guide/core/model_execution/optimization_guide_model_execution_error.h"
 #include "components/optimization_guide/core/model_execution/remote_model_executor.h"
 #include "components/optimization_guide/core/model_quality/model_quality_log_entry.h"
@@ -75,6 +79,9 @@
 #include "components/saved_tab_groups/public/saved_tab_group.h"
 #include "components/saved_tab_groups/public/tab_group_sync_service.h"
 #include "components/saved_tab_groups/public/types.h"
+#include "components/search_engines/search_engine_type.h"
+#include "components/search_engines/template_url.h"
+#include "components/search_engines/template_url_service.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/sessions/core/session_id.h"
 #include "components/signin/public/base/persistent_repeating_timer.h"
@@ -93,6 +100,7 @@
 #include "ui/gfx/codec/png_codec.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/image/image.h"
+#include "url/gurl.h"
 
 #if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/tab_list/tab_removed_reason.h"
@@ -385,6 +393,16 @@ personal_context::proto::AutoTodoItem ToAutoTodoItemProto(
                       *std::move(visit_timestamp);
                 }
               },
+              [source_ref](const SearchQuery& search_query) {
+                personal_context::proto::SearchQuery* search_proto =
+                    source_ref->mutable_search_query();
+                search_proto->set_query(search_query.query);
+                if (std::optional<personal_context::proto::Timestamp>
+                        timestamp =
+                            TimeToProtoTimestamp(search_query.timestamp)) {
+                  *search_proto->mutable_timestamp() = *std::move(timestamp);
+                }
+              },
           },
           ref);
     }
@@ -415,11 +433,14 @@ void AppendTrimmedPart(std::vector<std::string_view>& parts,
   }
 }
 
-// Returns the passage to embed for an image `entry`, combining its host page
-// title and any user-provided annotations (note, collection, and tags).
+// Returns the passage to embed for an image `entry`, combining an optional
+// on-device visual `caption` with its host page title and any user-provided
+// annotations (note, collection, and tags).
 std::vector<std::string> GetPassagesForImageMemoryBankEntry(
-    const MemoryBankEntry& entry) {
+    const MemoryBankEntry& entry,
+    std::string_view caption = {}) {
   std::vector<std::string_view> parts;
+  AppendTrimmedPart(parts, caption);
   AppendTrimmedPart(parts, entry.tab_title);
   if (entry.note) {
     AppendTrimmedPart(parts, *entry.note);
@@ -489,7 +510,8 @@ ContextHubService::ContextHubService(
     std::unique_ptr<MemoryBank> memory_bank,
     std::unique_ptr<TabGroupStore> tab_group_store,
     std::unique_ptr<ContextHubBackend> context_hub_backend,
-    std::unique_ptr<AutoTodosStore> auto_todos_store)
+    std::unique_ptr<AutoTodosStore> auto_todos_store,
+    std::unique_ptr<optimization_guide::ModelBrokerClient> model_broker_client)
     : profile_(CHECK_DEREF(profile)),
       identity_manager_(CHECK_DEREF(identity_manager)),
       personal_context_service_(CHECK_DEREF(personal_context_service)),
@@ -506,6 +528,7 @@ ContextHubService::ContextHubService(
       todo_feedback_cache_(features::kMaxTodoFeedbackCacheSize.Get()),
       context_hub_backend_(std::move(context_hub_backend)),
       memory_bank_(std::move(memory_bank)),
+      model_broker_client_(std::move(model_broker_client)),
       tab_group_store_(std::move(tab_group_store)),
       auto_todos_store_(std::move(auto_todos_store)) {
   CHECK(memory_bank_);
@@ -546,9 +569,10 @@ ContextHubService::ContextHubService(
     browser_tab_strip_tracker_->Init();
 #endif
   }
-  // Embeddings are only stored in the database backend. Observe last since the
-  // provider may notify synchronously, which starts the embeddings backfill.
-  if (embedder_ && embedder_metadata_provider && context_hub_backend_) {
+  if (embedder_ && context_hub_backend_ && embedder_metadata_provider) {
+    // Embeddings are only stored in the database backend. Observe last since
+    // the provider may notify synchronously, which starts the embeddings
+    // backfill.
     embedder_metadata_observation_.Observe(embedder_metadata_provider);
   }
 }
@@ -626,6 +650,29 @@ void ContextHubService::OnFirstPartyAutoTodosTimerTriggered() {
     auto_todos_store_->DeleteExpiredEntries(base::DoNothing());
   }
   MaybeTriggerFirstPartyAutoTodosGeneration();
+}
+
+GURL ContextHubService::BuildGoogleSearchUrl(std::string_view query) const {
+  TemplateURLService* template_url_service =
+      TemplateURLServiceFactory::GetForProfile(&profile_.get());
+  if (!template_url_service) {
+    return GURL();
+  }
+  const TemplateURL* default_provider =
+      template_url_service->GetDefaultSearchProvider();
+  const SearchTermsData& search_terms_data =
+      template_url_service->search_terms_data();
+  // Search History queries come from Google Search, so only re-link them when
+  // Google is the default search provider; sending them to another engine
+  // would not reproduce the user's search.
+  if (!default_provider ||
+      default_provider->GetEngineType(search_terms_data) !=
+          SEARCH_ENGINE_GOOGLE ||
+      !default_provider->url_ref().SupportsReplacement(search_terms_data)) {
+    return GURL();
+  }
+  return default_provider->GenerateSearchURL(search_terms_data,
+                                             base::UTF8ToUTF16(query));
 }
 
 void ContextHubService::OnPrimaryAccountChanged(
@@ -742,6 +789,7 @@ void ContextHubService::EmbedderMetadataUpdated(
   // in-flight jobs from a previous model version and let the backend wipe
   // stored embeddings before recomputing them below.
   memory_bank_pending_annotation_update_ids_.clear();
+  memory_bank_image_caption_jobs_.clear();
   memory_bank_embedding_jobs_.clear();
   memory_bank_query_embedding_job_.reset();
   context_hub_backend_->SetMemoryBankEmbeddingsVersion(
@@ -756,6 +804,7 @@ void ContextHubService::OnMemoryBankEmbeddingsVersionSet(bool success) {
     // new ones rather than mixing models. A later metadata update retries.
     embedder_metadata_.reset();
     memory_bank_pending_annotation_update_ids_.clear();
+    memory_bank_image_caption_jobs_.clear();
     memory_bank_embedding_jobs_.clear();
     memory_bank_query_embedding_job_.reset();
     return;
@@ -807,21 +856,79 @@ void ContextHubService::ComputeMemoryBankEmbeddings(
   if (!CanComputeMemoryBankEmbeddings()) {
     return;
   }
-  std::vector<std::string> passages = GetPassagesForMemoryBankEntry(entry);
+  if (entry.type == MemoryBankType::kImage &&
+      MaybeEnqueueImageCaptionJob(entry)) {
+    return;
+  }
+  StartMemoryBankEmbeddingJob(entry.id, GetPassagesForMemoryBankEntry(entry));
+}
+
+bool ContextHubService::MaybeEnqueueImageCaptionJob(
+    const MemoryBankEntry& entry) {
+  if (!base::FeatureList::IsEnabled(features::kMemoryBankImageCaptions) ||
+      !HasHttpImageUrl(entry) || !image_fetcher_ || !model_broker_client_) {
+    if (memory_bank_image_caption_jobs_.erase(entry.id) > 0) {
+      MaybeStartNextImageCaptionJob();
+    }
+    return false;
+  }
+  // Cancel any in-flight embedding job for this entry while its visual
+  // caption is being generated.
+  memory_bank_embedding_jobs_.erase(entry.id);
+  // TODO(crbug.com/570703760): Use a dedicated traffic annotation for caption
+  // image fetches. `kMemoryBankImageFetchTrafficAnnotation` only describes
+  // Memory Bank Chat fetches.
+  memory_bank_image_caption_jobs_.insert_or_assign(
+      entry.id, std::make_unique<ImageCaptionJob>(
+                    entry, image_fetcher_.get(), model_broker_client_.get(),
+                    kMemoryBankImageFetchTrafficAnnotation,
+                    base::BindOnce(&ContextHubService::OnImageCaptionGenerated,
+                                   weak_factory_.GetWeakPtr())));
+  MaybeStartNextImageCaptionJob();
+  return true;
+}
+
+void ContextHubService::MaybeStartNextImageCaptionJob() {
+  for (const auto& [id, job] : memory_bank_image_caption_jobs_) {
+    if (job->is_running()) {
+      return;
+    }
+  }
+  if (!memory_bank_image_caption_jobs_.empty()) {
+    memory_bank_image_caption_jobs_.begin()->second->Start();
+  }
+}
+
+void ContextHubService::OnImageCaptionGenerated(MemoryBankEntry entry,
+                                                std::string caption) {
+  const int64_t entry_id = entry.id;
+  memory_bank_image_caption_jobs_.erase(entry_id);
+  MaybeStartNextImageCaptionJob();
+  if (memory_bank_pending_annotation_update_ids_.contains(entry_id)) {
+    return;
+  }
+  StartMemoryBankEmbeddingJob(
+      entry_id, GetPassagesForImageMemoryBankEntry(entry, caption));
+}
+
+void ContextHubService::StartMemoryBankEmbeddingJob(
+    int64_t entry_id,
+    std::vector<std::string> passages) {
+  CHECK(CanComputeMemoryBankEmbeddings());
   if (passages.empty()) {
     // TODO(crbug.com/570703760): Clear stored embeddings for the entry in
     // `ContextHubBackend` once per-entry embedding deletion is supported.
-    memory_bank_embedding_jobs_.erase(entry.id);
+    memory_bank_embedding_jobs_.erase(entry_id);
     return;
   }
   // Saved entries are not time critical, so yield to user-initiated work such
   // as search queries.
   memory_bank_embedding_jobs_.insert_or_assign(
-      entry.id,
+      entry_id,
       embedder_->ComputePassagesEmbeddings(
           passage_embeddings::PassagePriority::kPassive, std::move(passages),
           base::BindOnce(&ContextHubService::OnMemoryBankEmbeddingsComputed,
-                         weak_factory_.GetWeakPtr(), entry.id)));
+                         weak_factory_.GetWeakPtr(), entry_id)));
 }
 
 void ContextHubService::OnMemoryBankEmbeddingsComputed(
@@ -1239,6 +1346,32 @@ void ContextHubService::OnFirstPartyAutoTodosFetched(
               ProtoTimestampToTime(history_proto.visit_timestamp());
         }
         first_party.source_references.push_back(std::move(history_entry));
+      } else if (ref.has_search_query()) {
+        const personal_context::proto::SearchQuery& search_proto =
+            ref.search_query();
+        // A blank query gives the UI nothing to show or open, so drop the
+        // reference rather than surfacing an empty search link.
+        std::string_view query =
+            base::TrimWhitespaceASCII(search_proto.query(), base::TRIM_ALL);
+        if (query.empty()) {
+          continue;
+        }
+        // The search URL is built browser-side from the default search
+        // provider; references are only surfaced when Google is the default
+        // search provider.
+        GURL search_url = BuildGoogleSearchUrl(query);
+        if (!search_url.is_valid()) {
+          continue;
+        }
+        SearchQuery search_query{
+            .query = std::string(query),
+            .search_url = std::move(search_url),
+        };
+        if (search_proto.has_timestamp()) {
+          search_query.timestamp =
+              ProtoTimestampToTime(search_proto.timestamp());
+        }
+        first_party.source_references.push_back(std::move(search_query));
       }
     }
     entry.data = std::move(first_party);
@@ -1443,14 +1576,17 @@ std::string ContextHubService::GetEffectiveAutoTabGroupsPreferences() const {
 }
 
 bool ContextHubService::SetAutoTabGroupsPreferences(std::string_view text) {
-  if (!StoreAutoTabGroupsPreferences(text)) {
+  if (!StoreAutoTabGroupsPreferences(
+          text, browser::context_hub::mojom::PreferencesChangeSource::kUser)) {
     return false;
   }
   ++auto_tab_groups_preferences_generation_;
   return true;
 }
 
-bool ContextHubService::StoreAutoTabGroupsPreferences(std::string_view text) {
+bool ContextHubService::StoreAutoTabGroupsPreferences(
+    std::string_view text,
+    browser::context_hub::mojom::PreferencesChangeSource source) {
   if (!base::FeatureList::IsEnabled(
           browser::context_hub::mojom::kAutoTabGroups)) {
     return false;
@@ -1467,7 +1603,7 @@ bool ContextHubService::StoreAutoTabGroupsPreferences(std::string_view text) {
                             trimmed);
   }
   observers_.Notify(&Observer::OnAutoTabGroupsPreferencesChanged,
-                    GetEffectiveAutoTabGroupsPreferences());
+                    GetEffectiveAutoTabGroupsPreferences(), source);
   return true;
 }
 
@@ -1605,12 +1741,14 @@ void ContextHubService::UpdateMemoryBankEntryAnnotations(
 void ContextHubService::DeleteEntries(
     base::span<const int64_t> ids,
     MemoryBank::OperationCompleteCallback callback) {
-  // Drop in-flight embedding jobs first so a late result cannot store
-  // embeddings for an entry that no longer exists.
+  // Drop in-flight captioning and embedding jobs first so a late result cannot
+  // store embeddings for an entry that no longer exists.
   for (int64_t id : ids) {
     memory_bank_pending_annotation_update_ids_.erase(id);
+    memory_bank_image_caption_jobs_.erase(id);
     memory_bank_embedding_jobs_.erase(id);
   }
+  MaybeStartNextImageCaptionJob();
   memory_bank_->DeleteEntries(ids, std::move(callback));
 }
 
@@ -1828,7 +1966,9 @@ void ContextHubService::HandleAutoTabGroupsPreferenceRefinementResult(
   if (refined == GetEffectiveAutoTabGroupsPreferences()) {
     return;
   }
-  StoreAutoTabGroupsPreferences(refined);
+  StoreAutoTabGroupsPreferences(
+      refined,
+      browser::context_hub::mojom::PreferencesChangeSource::kRefinement);
 }
 
 std::vector<TabGroupEntry> ContextHubService::GetConfirmedTabGroups() const {
@@ -2225,7 +2365,7 @@ void ContextHubService::GroupTabs(std::vector<TabData> tabs,
 void ContextHubService::ExecuteSmartSearch(const std::string& query,
                                            SmartSearchCallback callback) {
   personal_context::proto::SmartSearchRequest request_metadata;
-  request_metadata.set_input_query(query);
+  request_metadata.mutable_natural_language_query()->set_input_query(query);
 
   personal_context::ContextMemoryRequestOptions options;
   options.request_timeout = features::kSmartSearchTimeout.Get();
@@ -2251,9 +2391,15 @@ void ContextHubService::OnSmartSearchFetched(
     return;
   }
 
+  if (!response.has_natural_language_query()) {
+    std::move(callback).Run({});
+    return;
+  }
+
+  auto* nlq_response = response.mutable_natural_language_query();
   std::vector<personal_context::proto::SmartSearchItem> results;
-  results.reserve(response.items_size());
-  for (auto& item : *response.mutable_items()) {
+  results.reserve(nlq_response->items_size());
+  for (auto& item : *nlq_response->mutable_items()) {
     personal_context::proto::SmartSearchItem sanitized_item;
     sanitized_item.set_description(item.description());
     for (auto& ref : *item.mutable_source_references()) {
@@ -2270,6 +2416,7 @@ void ContextHubService::OnSmartSearchFetched(
 void ContextHubService::SetImageFetcherForTesting(
     std::unique_ptr<image_fetcher::ImageFetcher> image_fetcher) {
   CHECK_IS_TEST();
+  memory_bank_image_caption_jobs_.clear();
   image_fetcher_ = std::move(image_fetcher);
 }
 

@@ -49,6 +49,7 @@ class GlicInstanceCoordinator {
     kConversationNotFound,
     kNoBoundTabs,
     kTabNotInWindow,
+    kLockedFullscreen,
   };
   static GlicInstanceCoordinator* Get(Profile* profile);
 
@@ -59,6 +60,10 @@ class GlicInstanceCoordinator {
 
   virtual bool IsAnyPanelShowing() const = 0;
   virtual bool IsConversationPresent(
+      const std::string& conversation_id) const = 0;
+  // Returns true if an active non-completed Gemini `ActorTask` with a live
+  // controlled tab exists for `conversation_id` in this profile.
+  virtual bool HasActiveActuationTab(
       const std::string& conversation_id) const = 0;
   // Returns whether a Glic panel for `conversation_id` is currently visible
   // when viewing `tab`—either in `tab`'s side panel (as opposed to another
@@ -90,7 +95,7 @@ class GlicInstanceCoordinator {
       base::span<const tabs::TabHandle> tab_handles,
       GlicUnpinTrigger trigger) = 0;
 
-  virtual base::WeakPtr<GlicInstance> Invoke(GlicInvokeOptions options) = 0;
+  virtual GlicInvocationHandle Invoke(GlicInvokeOptions options) = 0;
 
   // Show, summon, or activate the panel if needed.
   virtual void Show(BrowserWindowInterface* browser,
@@ -130,6 +135,11 @@ class GlicInstanceCoordinator {
 
   // Registers a callback to be run when any instance opens or closes.
   virtual base::CallbackListSubscription AddGlobalShowHideCallback(
+      base::RepeatingClosure callback) = 0;
+
+  // Registers a callback to be run after any invocation ends, whether it
+  // succeeded, failed, or was cancelled.
+  virtual base::CallbackListSubscription AddInvokeFinishedCallback(
       base::RepeatingClosure callback) = 0;
 
   // Reloads the glic web contents or the FRE's web contents (depending on

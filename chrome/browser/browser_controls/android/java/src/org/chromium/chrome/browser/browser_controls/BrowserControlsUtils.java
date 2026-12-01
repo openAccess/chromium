@@ -31,6 +31,17 @@ public class BrowserControlsUtils {
     private static @TriState int sSyncMinHeightWithTotalHeightForTesting;
 
     /**
+     * Returns whether the browser positions the top and bottom browser controls itself instead of
+     * the renderer moving them through OffsetTags. When true, only the content OffsetTag is
+     * registered. True for Controls-in-Browser.
+     */
+    public static boolean isBrowserPositioningControls() {
+        // TODO(peilinwang): Limit CIB to phones, excluding tablets and other large form factors
+        // (desktop, automotive, XR, TV) and make sure the renderer's behavior is consistent.
+        return ChromeFeatureList.sControlsInBrowser.isEnabled();
+    }
+
+    /**
      * Returns the height of the window in pixels based on the window's display and context
      * configuration screenHeightDp.
      *
@@ -87,7 +98,8 @@ public class BrowserControlsUtils {
 
     /**
      * Returns whether Omnibox expansion is suppressed on same-origin navigations while scrolled
-     * down (Experiment A of {@link ChromeFeatureList#CLANK_OMNIBOX_MINIMIZATION}).
+     * down ({@code hide_on_same_origin_nav} arm of {@link
+     * ChromeFeatureList#CLANK_OMNIBOX_MINIMIZATION}).
      */
     public static boolean isHideOmniboxOnSameOriginNavEnabled() {
         return ChromeFeatureList.sClankOmniboxMinimization.isEnabled()
@@ -96,8 +108,8 @@ public class BrowserControlsUtils {
     }
 
     /**
-     * Returns whether the compact Mini-Omnibox toolbar is enabled (Experiment B of {@link
-     * ChromeFeatureList#CLANK_OMNIBOX_MINIMIZATION}).
+     * Returns whether the compact Mini-Omnibox toolbar is enabled ({@code minimize_omnibox} arm of
+     * {@link ChromeFeatureList#CLANK_OMNIBOX_MINIMIZATION}).
      */
     public static boolean isMinimizeOmniboxEnabled() {
         return ChromeFeatureList.sClankOmniboxMinimization.isEnabled()
@@ -105,7 +117,10 @@ public class BrowserControlsUtils {
                         .equals(ChromeFeatureList.sClankOmniboxMinimizationArm.getValue());
     }
 
-    /** Returns the slow-load fallback reveal delay in ms when Experiment A is enabled, or 0. */
+    /**
+     * Returns the slow-load fallback reveal delay in ms when {@link
+     * #isHideOmniboxOnSameOriginNavEnabled()} is true, or 0.
+     */
     public static int getSameOriginOmniboxFallbackShowAfterMs() {
         if (!isHideOmniboxOnSameOriginNavEnabled()) return 0;
         return ChromeFeatureList.sClankOmniboxMinimizationFallbackShowAfterMs.getValue();
@@ -113,7 +128,7 @@ public class BrowserControlsUtils {
 
     /**
      * Returns whether pull-to-refresh should be suppressed until the Omnibox is revealed when
-     * Experiment A is enabled.
+     * {@link #isHideOmniboxOnSameOriginNavEnabled()} is true.
      */
     public static boolean shouldSuppressPullToRefreshOnOmniboxReveal() {
         return isHideOmniboxOnSameOriginNavEnabled()
@@ -121,7 +136,10 @@ public class BrowserControlsUtils {
                         .getValue();
     }
 
-    /** Returns the compact toolbar height in dp when Experiment B is enabled, or 0 otherwise. */
+    /**
+     * Returns the compact toolbar height in dp when {@link #isMinimizeOmniboxEnabled()} is true, or
+     * 0 otherwise.
+     */
     public static int getMiniOmniboxHeightDp() {
         if (!isMinimizeOmniboxEnabled()) return 0;
         return ChromeFeatureList.sClankOmniboxMinimizationMiniToolbarHeightDp.getValue();
@@ -139,6 +157,31 @@ public class BrowserControlsUtils {
      */
     public static boolean areBrowserControlsOffScreen(BrowserControlsStateProvider stateProvider) {
         return stateProvider.getBrowserControlHiddenRatio() == 1.0f;
+    }
+
+    /**
+     * Returns whether the scrollable part of the top controls, which holds the toolbar, is fully
+     * scrolled off screen. A non-scrollable strip above it (the min height, for example the
+     * edge-to-edge top scalp or the status indicator) can still be visible. Returns false for
+     * bottom controls, and when the top controls cannot scroll (height <= min height, for example
+     * when {@code TopControlsLockCoordinator} locks them, or when there are no top controls).
+     */
+    public static boolean isTopToolbarScrolledOffScreen(
+            BrowserControlsStateProvider stateProvider) {
+        if (stateProvider.getControlsPosition()
+                != BrowserControlsStateProvider.ControlsPosition.TOP) {
+            return false;
+        }
+        int minHeight = stateProvider.getTopControlsMinHeight();
+        int height = stateProvider.getTopControlsHeight();
+        if (height <= minHeight) return false;
+        // Scrollable layers rest with their bottom at the bottom of the visible min-height strip
+        // (TopControlsStacker#calculateStackLayersOffsets). Use the smaller of the min height and
+        // its animated offset, so that a partly visible toolbar never counts as off screen.
+        // During height animations, the stacker can clamp layers lower than this, but cc resets
+        // the min-height animation when a scroll begins.
+        int visibleMinHeight = Math.min(minHeight, stateProvider.getTopControlsMinHeightOffset());
+        return stateProvider.getTopControlOffset() <= visibleMinHeight - height;
     }
 
     /**

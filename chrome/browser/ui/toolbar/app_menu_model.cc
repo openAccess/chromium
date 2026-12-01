@@ -50,7 +50,6 @@
 #include "chrome/browser/sharing_hub/sharing_hub_features.h"
 #include "chrome/browser/signin/account_preview_data_service_factory.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
-#include "chrome/browser/signin/signin_ui_util.h"
 #include "chrome/browser/signin/signin_util.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/sync/sync_ui_util.h"
@@ -110,6 +109,7 @@
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_registrar.h"
 #include "chrome/browser/web_applications/web_app_tab_helper.h"
+#include "chrome/browser/webauthn/passkey_unlock_error_strings.h"
 #include "chrome/common/channel_info.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_paths.h"
@@ -135,6 +135,7 @@
 #include "components/profile_metrics/browser_profile_type.h"
 #include "components/saved_tab_groups/public/features.h"
 #include "components/send_tab_to_self/features.h"
+#include "components/signin/core/browser/account_list_utils.h"
 #include "components/signin/public/base/signin_metrics.h"
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/signin/public/base/signin_switches.h"
@@ -304,6 +305,7 @@ struct SigninSectionInfo {
   std::u16string title;
   int command_id = 0;
   int button_string_id = 0;
+  std::u16string button_text;
   raw_ptr<const gfx::VectorIcon> icon = nullptr;
   bool has_actionable_error = false;
   std::optional<signin_metrics::PromoAction> signin_promo_action;
@@ -400,9 +402,14 @@ SigninSectionInfo ComputeSigninSectionInfo(Profile* profile) {
           // error UI in the menu.
           return info;
         case syncer::SyncService::UserActionableError::kPasskeysLocked:
-          // TODO(crbug.com/470338958): Show passkey unlock error UI in the app
-          // menu.
-          return info;
+          info.command_id = IDC_SHOW_PASSKEY_UNLOCK;
+          info.button_text = webauthn::GetPasskeyErrorProfileMenuButtonLabel();
+          info.has_actionable_error = true;
+          info.icon =
+              &(features::IsRoundedIconsEnabled()
+                    ? vector_icons::kAccountCircleOffIcon
+                    : vector_icons::kAccountCircleOffChromeRefreshOldIcon);
+          break;
       }
       CHECK_NE(info.command_id, 0);
       return info;
@@ -423,9 +430,10 @@ SigninSectionInfo ComputeSigninSectionInfo(Profile* profile) {
                       ? kAccountCircleFilledIcon
                       : vector_icons::kAccountCircleOldIcon);
     info.signin_promo_action =
-        signin_ui_util::GetSingleAccountForPromos(
+        signin::GetSingleAccountForPromos(
             identity_manager,
-            AccountPreviewDataServiceFactory::GetForProfile(profile))
+            AccountPreviewDataServiceFactory::GetForProfile(profile),
+            g_browser_process->local_state())
                 .IsEmpty()
             ? signin_metrics::PromoAction::
                   PROMO_ACTION_NEW_ACCOUNT_NO_EXISTING_ACCOUNT
@@ -680,8 +688,15 @@ bool ProfileSubMenuModel::BuildSigninSection(const SigninSectionInfo& info) {
 
   if (info.command_id != 0) {
     CHECK(info.icon);
-    AddItemWithStringIdAndVectorIcon(this, info.command_id,
-                                     info.button_string_id, *info.icon);
+    if (!info.button_text.empty()) {
+      AddItemWithIcon(info.command_id, info.button_text,
+                      ui::ImageModel::FromVectorIcon(
+                          *info.icon, ui::kColorMenuIcon,
+                          ui::SimpleMenuModel::kDefaultIconSize));
+    } else {
+      AddItemWithStringIdAndVectorIcon(this, info.command_id,
+                                       info.button_string_id, *info.icon);
+    }
     if (info.signin_promo_action.has_value()) {
       signin_metrics::LogSignInOffered(signin_metrics::AccessPoint::kMenu,
                                        *info.signin_promo_action);
@@ -789,8 +804,7 @@ PasswordsAndAutofillSubMenuModel::PasswordsAndAutofillSubMenuModel(
           autofill::features::kAutofillEnableOffersAndLoyaltyCardsSettings)) {
     AddItemWithStringIdAndVectorIcon(
         this, IDC_SHOW_OFFERS_AND_LOYALTY_CARDS,
-        IDS_OFFERS_AND_LOYALTY_CARDS_SUBMENU_OPTION,
-        vector_icons::kLoyaltyProgramsIcon);
+        IDS_OFFERS_AND_LOYALTY_CARDS_SUBMENU_OPTION, vector_icons::kSellIcon);
     SetElementIdentifierAt(
         GetIndexOfCommandId(IDC_SHOW_OFFERS_AND_LOYALTY_CARDS).value(),
         AppMenuModel::kOffersAndLoyaltyCardsMenuItem);
@@ -1890,6 +1904,13 @@ void AppMenuModel::LogMenuMetrics(int command_id) {
             "WrenchMenu.TimeToAction.ShowSigninWhenPaused", delta);
       }
       LogMenuAction(MENU_SHOW_SIGNIN_WHEN_PAUSED);
+      break;
+    case IDC_SHOW_PASSKEY_UNLOCK:
+      if (!uma_action_recorded_) {
+        base::UmaHistogramMediumTimes(
+            "WrenchMenu.TimeToAction.ShowPasskeyUnlock", delta);
+      }
+      LogMenuAction(MENU_ACTION_SHOW_PASSKEY_UNLOCK);
       break;
     case IDC_OPEN_GUEST_PROFILE:
       if (!uma_action_recorded_) {

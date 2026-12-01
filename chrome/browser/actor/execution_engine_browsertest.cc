@@ -101,7 +101,6 @@
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
 #include "chrome/browser/safe_browsing/test_safe_browsing_service.h"
 #include "components/safe_browsing/core/browser/db/fake_database_manager.h"
-#include "components/safe_browsing/core/common/features.h"
 #endif
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -286,7 +285,7 @@ IN_PROC_BROWSER_TEST_F(ExecutionEngineCrossProfileBrowserTest,
   Profile& profile2 = profiles::testing::CreateProfileSync(
       profile_manager, profile_manager->GenerateNextProfileDirectoryPath());
 
-  BrowserWindowInterface* browser2 = CreateBrowserWindow(
+  BrowserWindowInterface* browser2 = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(&profile2, /*from_user_gesture=*/true));
   chrome::NewTab(browser2, NewTabTypes::kNoUserAction);
   tabs::TabInterface* tab2 = browser2->GetActiveTabInterface();
@@ -1181,8 +1180,8 @@ IN_PROC_BROWSER_TEST_F(ExecutionEngineBrowserTest, CollectsMultipleToolVotes) {
       "example.com", "/actor/two_clicks.html");
   ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
 
-  base::test::TestFuture<ToolCallback> on_invoke_future1;
-  base::test::TestFuture<ToolCallback> on_invoke_future2;
+  base::test::TestFuture<DeprecatedToolCallback> on_invoke_future1;
+  base::test::TestFuture<DeprecatedToolCallback> on_invoke_future2;
 
   std::unique_ptr<ToolRequest> tool1 = std::make_unique<FakeToolRequest>(
       on_invoke_future1.GetCallback(), base::OnceClosure(),
@@ -1290,7 +1289,7 @@ class ExecutionEngineUrlGatingBrowserTest : public InProcessBrowserTest {
     // The result should not be provided synchronously.
     EXPECT_FALSE(result.IsReady());
     ASSERT_EQ(result.Get().size(), 1u);
-    EXPECT_THAT(result.Get()[0].result->code,
+    EXPECT_THAT(result.Get()[0].tool_result.deprecated_action_result()->code,
                 Conditional(expected_allowed, mojom::ActionResultCode::kOk,
                             Not(mojom::ActionResultCode::kOk)));
   }
@@ -1414,27 +1413,10 @@ class ExecutionEngineUrlGatingSafeBrowsingBrowserTest
         dangerous_url, safe_browsing::SBThreatType::SB_THREAT_TYPE_URL_MALWARE);
   }
 
-  void AddPhishingUrl(const GURL& phishing_url) {
-    fake_safe_browsing_database_manager_->AddDangerousUrl(
-        phishing_url, safe_browsing::SBThreatType::SB_THREAT_TYPE_URL_PHISHING);
-  }
-
  private:
   scoped_refptr<safe_browsing::FakeSafeBrowsingDatabaseManager>
       fake_safe_browsing_database_manager_;
   safe_browsing::TestSafeBrowsingServiceFactory safe_browsing_factory_;
-};
-
-class ExecutionEngineUrlGatingDelayedWarningBrowserTest
-    : public ExecutionEngineUrlGatingSafeBrowsingBrowserTest {
- public:
-  ExecutionEngineUrlGatingDelayedWarningBrowserTest() {
-    scoped_feature_list_.InitAndEnableFeature(safe_browsing::kDelayedWarnings);
-  }
-  ~ExecutionEngineUrlGatingDelayedWarningBrowserTest() override = default;
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 class ExecutionEngineUrlGatingNoSafetyChecksBrowserTest
@@ -1453,14 +1435,6 @@ IN_PROC_BROWSER_TEST_F(ExecutionEngineUrlGatingSafeBrowsingBrowserTest,
       embedded_https_test_server().GetURL("c.com", "/title1.html");
   AddDangerousUrl(dangerous_url);
   CheckUrl(dangerous_url, false);
-}
-
-IN_PROC_BROWSER_TEST_F(ExecutionEngineUrlGatingDelayedWarningBrowserTest,
-                       BlockPhishingSiteWithDelayedWarning) {
-  const GURL phishing_url =
-      embedded_https_test_server().GetURL("c.com", "/title1.html");
-  AddPhishingUrl(phishing_url);
-  CheckUrl(phishing_url, false);
 }
 
 IN_PROC_BROWSER_TEST_F(ExecutionEngineUrlGatingSafeBrowsingBrowserTest,

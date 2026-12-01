@@ -175,8 +175,8 @@ class PasswordManagerClient {
   bool IsFillingEnabled(const url::Origin& origin) const;
 
   // Checks if filling is enabled on the current page. Filling is disabled in
-  // the presence of SSL errors on a page. `origin` describes the origin to fill
-  // the password for.
+  // the presence of SSL errors or untrusted active content on a page. `origin`
+  // describes the origin to fill the password for.
   //
   // Opaque origins (e.g., sandboxed iframes or data URLs) are blocked from
   // filling for security reasons.
@@ -392,6 +392,10 @@ class PasswordManagerClient {
   // platform-mediated).
   virtual void StartTrustedVaultKeyRetrieval(
       trusted_vault::TrustedVaultUserActionTriggerForUMA trigger);
+
+  // Opens the UI allowing the user to enter their custom sync passphrase to
+  // decrypt synced data. The default implementation is a no-op.
+  virtual void StartSyncPassphraseDecryption();
 
   // Gets the affiliation service associated with this client.
   virtual affiliations::AffiliationService* GetAffiliationService() = 0;

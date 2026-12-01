@@ -32,7 +32,6 @@
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/devtools_manager_delegate.h"
 #include "content/public/browser/devtools_socket_factory.h"
-#include "content/public/common/buildflags.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_constants.h"
 #include "content/public/common/content_switches.h"
@@ -52,10 +51,6 @@
 #include "net/url_request/url_request_test_util.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
-
-#if BUILDFLAG(BUNDLE_CHROME_BIDI_MAPPER)
-#include "content/grit/content_resources.h"
-#endif
 
 namespace content {
 namespace {
@@ -169,6 +164,10 @@ class MockDevToolsManagerDelegate : public DevToolsManagerDelegate {
   MOCK_METHOD(scoped_refptr<DevToolsAgentHost>,
               CreateNewTarget,
               (const GURL& url, TargetType target_type, bool new_window),
+              (override));
+  MOCK_METHOD(void,
+              TargetCreatedFromHttpRequest,
+              (DevToolsAgentHost*, const net::IPEndPoint&),
               (override));
   MOCK_METHOD(DevToolsAgentHost::List,
               RemoteDebuggingTargets,
@@ -337,11 +336,22 @@ TEST_F(DevToolsHttpHandlerTest, MutatingActionsiRequireSafeVerb) {
   EXPECT_GE(delegate.request_status(), 0);
   EXPECT_EQ(405, request->response_info().headers->response_code());
 
+  scoped_refptr<DevToolsAgentHost> created_host =
+      base::MakeRefCounted<MockDevToolsAgentHost>();
   EXPECT_CALL(
       *MockDevToolsManagerDelegate::last_instance,
       CreateNewTarget(GURL("about:blank"), DevToolsManagerDelegate::kFrame,
                       /*new_window=*/false))
-      .WillOnce(Return(base::MakeRefCounted<MockDevToolsAgentHost>()));
+      .WillOnce(Return(created_host));
+  EXPECT_CALL(
+      *MockDevToolsManagerDelegate::last_instance,
+      TargetCreatedFromHttpRequest(
+          created_host.get(),
+          testing::AllOf(
+              testing::Property(
+                  &net::IPEndPoint::address,
+                  testing::Property(&net::IPAddress::IsLoopback, true)),
+              testing::Property(&net::IPEndPoint::port, testing::Ne(0)))));
 
   request = request_context->CreateRequest(
       url, net::DEFAULT_PRIORITY, &delegate, TRAFFIC_ANNOTATION_FOR_TESTS,
@@ -373,6 +383,9 @@ TEST_F(DevToolsHttpHandlerTest, TestJsonNew) {
       *MockDevToolsManagerDelegate::last_instance,
       CreateNewTarget(GURL("about:blank"), DevToolsManagerDelegate::kFrame,
                       /*new_window=*/false));
+  EXPECT_CALL(*MockDevToolsManagerDelegate::last_instance,
+              TargetCreatedFromHttpRequest(testing::_, testing::_))
+      .Times(0);
   GURL url(base::StringPrintf("http://127.0.0.1:%d/json/new", port));
   auto request_context = net::CreateTestURLRequestContextBuilder()->Build();
   auto request = request_context->CreateRequest(
@@ -398,10 +411,22 @@ TEST_F(DevToolsHttpHandlerTest, TestJsonNew) {
   delegate.RunUntilComplete();
   EXPECT_GE(delegate.request_status(), 0);
 
+  scoped_refptr<DevToolsAgentHost> tab_host =
+      base::MakeRefCounted<MockDevToolsAgentHost>();
   EXPECT_CALL(
       *MockDevToolsManagerDelegate::last_instance,
       CreateNewTarget(GURL("http://example.com"), DevToolsManagerDelegate::kTab,
-                      /*new_window=*/false));
+                      /*new_window=*/false))
+      .WillOnce(Return(tab_host));
+  EXPECT_CALL(
+      *MockDevToolsManagerDelegate::last_instance,
+      TargetCreatedFromHttpRequest(
+          tab_host.get(),
+          testing::AllOf(
+              testing::Property(
+                  &net::IPEndPoint::address,
+                  testing::Property(&net::IPAddress::IsLoopback, true)),
+              testing::Property(&net::IPEndPoint::port, testing::Ne(0)))));
   url = GURL(base::StringPrintf(
       "http://127.0.0.1:%d/json/new?%s&for_tab", port,
       base::EscapeQueryParamValue("http://example.com", true).c_str()));
@@ -556,34 +581,6 @@ TEST_F(DevToolsHttpHandlerWithServerTest, JsonVersionIncludesFilePathStyle) {
 #else
 #error Unsupported native file path style
 #endif
-}
-
-TEST_F(DevToolsHttpHandlerWithServerTest, TestBidi) {
-  int port = StartServer();
-
-  GURL url(base::StringPrintf("http://127.0.0.1:%d/bidi-mapper.js", port));
-  net::TestDelegate delegate;
-  auto request = request_context_->CreateRequest(
-      url, net::DEFAULT_PRIORITY, &delegate, TRAFFIC_ANNOTATION_FOR_TESTS,
-      net::handles::kInvalidNetworkHandle);
-  request->Start();
-  delegate.RunUntilComplete();
-  EXPECT_GE(delegate.request_status(), 0);
-
-#if BUILDFLAG(BUNDLE_CHROME_BIDI_MAPPER)
-  EXPECT_EQ(200, request->response_info().headers->response_code());
-  std::string mime_type;
-  EXPECT_TRUE(request->response_info().headers->GetMimeType(&mime_type));
-  EXPECT_EQ("text/javascript", mime_type);
-  EXPECT_FALSE(delegate.data_received().empty());
-  EXPECT_EQ(GetContentClientForTesting()->GetDataResourceString(
-                IDR_CHROME_BIDI_MAPPER_JS),
-            delegate.data_received());
-#else
-  EXPECT_EQ(404, request->response_info().headers->response_code());
-#endif
-
-  StopServer();
 }
 
 class DevToolsWebSocketHandlerTest : public DevToolsHttpHandlerWithServerTest {

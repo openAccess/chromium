@@ -21,6 +21,7 @@ import org.junit.runner.RunWith;
 import org.xmlpull.v1.XmlPullParser;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
@@ -138,6 +139,7 @@ public class SettingsIaArmHelperTest {
         assertEquals(
                 List.of(
                         MainSettings.PREF_GLIC,
+                        MainSettings.PREF_TTC,
                         MainSettings.PREF_APPEARANCE,
                         MainSettings.PREF_ADDRESS_BAR,
                         MainSettings.PREF_HOMEPAGE,
@@ -171,6 +173,21 @@ public class SettingsIaArmHelperTest {
     }
 
     @Test
+    @DisableFeatures(ChromeFeatureList.SETTINGS_IA_REORGANIZATION)
+    public void testIsNestedInPrivacy_featureDisabled() {
+        assertFalse(SettingsIaArmHelper.isNestedInPrivacy(MainSettings.PREF_CONTENT_SETTINGS));
+        assertFalse(SettingsIaArmHelper.isNestedInPrivacy(MainSettings.PREF_SAFETY_HUB));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.SETTINGS_IA_REORGANIZATION + ":arm/direction_2")
+    public void testIsNestedInPrivacy_followsArm() {
+        assertFalse(SettingsIaArmHelper.isNestedInPrivacy(MainSettings.PREF_CONTENT_SETTINGS));
+        assertTrue(SettingsIaArmHelper.isNestedInPrivacy(MainSettings.PREF_SAFETY_HUB));
+        assertFalse(SettingsIaArmHelper.isNestedInPrivacy(MainSettings.PREF_PRIVACY));
+    }
+
+    @Test
     public void testGroups_nestedRowsLeftOutInOrder() {
         // Each arm is direction 3's layout with its nested rows left out, in the same order.
         List<String> allRows = keysOf(SettingsIaArmHelper.Arm.DIRECTION_3);
@@ -194,6 +211,47 @@ public class SettingsIaArmHelperTest {
                         placedKeys.contains(key));
             }
         }
+    }
+
+    @Test
+    public void testRowsWithSummary_matchXml() throws Exception {
+        Set<String> rowsWithXmlSummary = new HashSet<>();
+        try (XmlResourceParser parser = mContext.getResources().getXml(R.xml.main_preferences)) {
+            for (int event = parser.next();
+                    event != XmlPullParser.END_DOCUMENT;
+                    event = parser.next()) {
+                if (event != XmlPullParser.START_TAG) continue;
+                String key = getKeyAttribute(parser);
+                if (key != null && hasSummaryAttribute(parser)) rowsWithXmlSummary.add(key);
+            }
+        }
+        assertEquals(
+                Set.of(
+                        MainSettings.PREF_PRIVACY,
+                        MainSettings.PREF_APPEARANCE,
+                        MainSettings.PREF_TABS,
+                        MainSettings.PREF_LANGUAGES,
+                        MainSettings.PREF_ACCESSIBILITY),
+                SettingsIaArmHelper.ROWS_WITH_SUMMARY);
+        assertEquals(SettingsIaArmHelper.ROWS_WITH_SUMMARY, rowsWithXmlSummary);
+    }
+
+    @Test
+    public void testRemoveSummariesFromSearchIndex() {
+        addEntryWithSummary(MainSettings.PREF_PRIVACY, "Privacy summary");
+        addEntryWithSummary(MainSettings.PREF_SEARCH_ENGINE, "Google");
+
+        SettingsIaArmHelper.removeSummariesFromSearchIndex(mIndexData, mProvider);
+
+        assertNull(entry(MainSettings.PREF_PRIVACY).summary);
+        assertEquals("Google", entry(MainSettings.PREF_SEARCH_ENGINE).summary);
+    }
+
+    @Test
+    public void testRemoveSummariesFromSearchIndex_skipsMissingRows() {
+        SettingsIaArmHelper.removeSummariesFromSearchIndex(mIndexData, mProvider);
+
+        assertNull(entry(MainSettings.PREF_PRIVACY));
     }
 
     @Test
@@ -280,6 +338,25 @@ public class SettingsIaArmHelperTest {
             }
         }
         return null;
+    }
+
+    private static boolean hasSummaryAttribute(XmlResourceParser parser) {
+        for (int i = 0; i < parser.getAttributeCount(); i++) {
+            if (parser.getAttributeNameResource(i) == android.R.attr.summary
+                    || "summary".equals(parser.getAttributeName(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void addEntryWithSummary(String key, String summary) {
+        String id = mProvider.getUniqueId(key);
+        mIndexData.addEntry(
+                id,
+                new SettingsIndexData.Entry.Builder(id, key, key, MAIN_SETTINGS)
+                        .setSummary(summary)
+                        .build());
     }
 
     private void addEntry(String key, String header) {

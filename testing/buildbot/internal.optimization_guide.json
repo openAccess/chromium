@@ -1621,7 +1621,7 @@
           "dimensions": {
             "cpu": "x86-64",
             "gce": "0",
-            "gpu": "10de|1002",
+            "gpu": "10de|1002|8086:4680|8086:a780|8086:a7a0",
             "os": "Ubuntu",
             "pool": "chrome.tests.intelligence"
           },
@@ -1669,7 +1669,7 @@
           "dimensions": {
             "cpu": "x86-64",
             "gce": "0",
-            "gpu": "10de|1002",
+            "gpu": "10de|1002|8086:4680|8086:a780|8086:a7a0",
             "os": "Ubuntu",
             "pool": "chrome.tests.intelligence"
           },
@@ -1809,7 +1809,6 @@
           "dimensions": {
             "cpu": "x86-64",
             "gce": "0",
-            "gpu": "10de|1002",
             "os": "Ubuntu",
             "pool": "chrome.tests.intelligence"
           },
@@ -1857,7 +1856,6 @@
           "dimensions": {
             "cpu": "x86-64",
             "gce": "0",
-            "gpu": "10de|1002",
             "os": "Ubuntu",
             "pool": "chrome.tests.intelligence"
           },
@@ -1877,6 +1875,61 @@
         },
         "test": "chrome_ai_wpt_tests",
         "test_id_prefix": "ninja://components/optimization_guide/internal/testing:chrome_ai_wpt_tests/"
+      },
+      {
+        "args": [
+          "--benchmark_binary_dir=./",
+          "--backends=cpu"
+        ],
+        "merge": {
+          "script": "//testing/merge_scripts/standard_isolated_script_merge.py"
+        },
+        "module_name": "//components/optimization_guide/internal/testing:litert_conversation_e2e_tests",
+        "module_scheme": "flat",
+        "name": "litert_conversation_e2e_tests_cpu",
+        "resultdb": {
+          "enable": true,
+          "has_native_resultdb_integration": true
+        },
+        "swarming": {
+          "dimensions": {
+            "cpu": "x86-64",
+            "gce": "0",
+            "os": "Ubuntu",
+            "pool": "chrome.tests.intelligence"
+          },
+          "service_account": "chrome-tester@chops-service-accounts.iam.gserviceaccount.com"
+        },
+        "test": "litert_conversation_e2e_tests",
+        "test_id_prefix": "ninja://components/optimization_guide/internal/testing:litert_conversation_e2e_tests/"
+      },
+      {
+        "args": [
+          "--benchmark_binary_dir=./",
+          "--backends=gpu"
+        ],
+        "experiment_percentage": 100,
+        "merge": {
+          "script": "//testing/merge_scripts/standard_isolated_script_merge.py"
+        },
+        "module_name": "//components/optimization_guide/internal/testing:litert_conversation_e2e_tests",
+        "module_scheme": "flat",
+        "name": "litert_conversation_e2e_tests_gpu",
+        "resultdb": {
+          "enable": true,
+          "has_native_resultdb_integration": true
+        },
+        "swarming": {
+          "dimensions": {
+            "cpu": "x86-64",
+            "gce": "0",
+            "os": "Ubuntu",
+            "pool": "chrome.tests.intelligence"
+          },
+          "service_account": "chrome-tester@chops-service-accounts.iam.gserviceaccount.com"
+        },
+        "test": "litert_conversation_e2e_tests",
+        "test_id_prefix": "ninja://components/optimization_guide/internal/testing:litert_conversation_e2e_tests/"
       },
       {
         "args": [
@@ -1910,7 +1963,6 @@
           "--benchmark_binary_dir=./",
           "--backends=gpu"
         ],
-        "experiment_percentage": 100,
         "merge": {
           "script": "//testing/merge_scripts/standard_isolated_script_merge.py"
         },
@@ -2792,6 +2844,58 @@
         },
         "test": "chrome_ai_wpt_tests",
         "test_id_prefix": "ninja://components/optimization_guide/internal/testing:chrome_ai_wpt_tests/"
+      },
+      {
+        "args": [
+          "--benchmark_binary_dir=./",
+          "--backends=cpu"
+        ],
+        "merge": {
+          "script": "//testing/merge_scripts/standard_isolated_script_merge.py"
+        },
+        "module_name": "//components/optimization_guide/internal/testing:litert_conversation_e2e_tests",
+        "module_scheme": "flat",
+        "name": "litert_conversation_e2e_tests_cpu",
+        "resultdb": {
+          "enable": true,
+          "has_native_resultdb_integration": true
+        },
+        "swarming": {
+          "dimensions": {
+            "cpu": "arm64",
+            "os": "Mac-26",
+            "pool": "chrome.tests"
+          },
+          "service_account": "chrome-tester@chops-service-accounts.iam.gserviceaccount.com"
+        },
+        "test": "litert_conversation_e2e_tests",
+        "test_id_prefix": "ninja://components/optimization_guide/internal/testing:litert_conversation_e2e_tests/"
+      },
+      {
+        "args": [
+          "--benchmark_binary_dir=./",
+          "--backends=gpu"
+        ],
+        "merge": {
+          "script": "//testing/merge_scripts/standard_isolated_script_merge.py"
+        },
+        "module_name": "//components/optimization_guide/internal/testing:litert_conversation_e2e_tests",
+        "module_scheme": "flat",
+        "name": "litert_conversation_e2e_tests_gpu",
+        "resultdb": {
+          "enable": true,
+          "has_native_resultdb_integration": true
+        },
+        "swarming": {
+          "dimensions": {
+            "cpu": "arm64",
+            "os": "Mac-26",
+            "pool": "chrome.tests"
+          },
+          "service_account": "chrome-tester@chops-service-accounts.iam.gserviceaccount.com"
+        },
+        "test": "litert_conversation_e2e_tests",
+        "test_id_prefix": "ninja://components/optimization_guide/internal/testing:litert_conversation_e2e_tests/"
       },
       {
         "args": [
@@ -3687,6 +3791,58 @@
         },
         "test": "chrome_ai_wpt_tests",
         "test_id_prefix": "ninja://components/optimization_guide/internal/testing:chrome_ai_wpt_tests/"
+      },
+      {
+        "args": [
+          "--benchmark_binary_dir=./",
+          "--backends=cpu"
+        ],
+        "merge": {
+          "script": "//testing/merge_scripts/standard_isolated_script_merge.py"
+        },
+        "module_name": "//components/optimization_guide/internal/testing:litert_conversation_e2e_tests",
+        "module_scheme": "flat",
+        "name": "litert_conversation_e2e_tests_cpu",
+        "resultdb": {
+          "enable": true,
+          "has_native_resultdb_integration": true
+        },
+        "swarming": {
+          "dimensions": {
+            "cpu": "x86-64",
+            "os": "Mac-15",
+            "pool": "chrome.tests"
+          },
+          "service_account": "chrome-tester@chops-service-accounts.iam.gserviceaccount.com"
+        },
+        "test": "litert_conversation_e2e_tests",
+        "test_id_prefix": "ninja://components/optimization_guide/internal/testing:litert_conversation_e2e_tests/"
+      },
+      {
+        "args": [
+          "--benchmark_binary_dir=./",
+          "--backends=gpu"
+        ],
+        "merge": {
+          "script": "//testing/merge_scripts/standard_isolated_script_merge.py"
+        },
+        "module_name": "//components/optimization_guide/internal/testing:litert_conversation_e2e_tests",
+        "module_scheme": "flat",
+        "name": "litert_conversation_e2e_tests_gpu",
+        "resultdb": {
+          "enable": true,
+          "has_native_resultdb_integration": true
+        },
+        "swarming": {
+          "dimensions": {
+            "cpu": "x86-64",
+            "os": "Mac-15",
+            "pool": "chrome.tests"
+          },
+          "service_account": "chrome-tester@chops-service-accounts.iam.gserviceaccount.com"
+        },
+        "test": "litert_conversation_e2e_tests",
+        "test_id_prefix": "ninja://components/optimization_guide/internal/testing:litert_conversation_e2e_tests/"
       },
       {
         "args": [
@@ -5823,6 +5979,60 @@
         "merge": {
           "script": "//testing/merge_scripts/standard_isolated_script_merge.py"
         },
+        "module_name": "//components/optimization_guide/internal/testing:litert_conversation_e2e_tests",
+        "module_scheme": "flat",
+        "name": "litert_conversation_e2e_tests_cpu",
+        "resultdb": {
+          "enable": true,
+          "has_native_resultdb_integration": true
+        },
+        "swarming": {
+          "dimensions": {
+            "cpu": "x86-64",
+            "gce": "0",
+            "os": "Windows",
+            "pool": "chrome.tests.intelligence"
+          },
+          "service_account": "chrome-tester@chops-service-accounts.iam.gserviceaccount.com"
+        },
+        "test": "litert_conversation_e2e_tests",
+        "test_id_prefix": "ninja://components/optimization_guide/internal/testing:litert_conversation_e2e_tests/"
+      },
+      {
+        "args": [
+          "--benchmark_binary_dir=./",
+          "--backends=gpu"
+        ],
+        "merge": {
+          "script": "//testing/merge_scripts/standard_isolated_script_merge.py"
+        },
+        "module_name": "//components/optimization_guide/internal/testing:litert_conversation_e2e_tests",
+        "module_scheme": "flat",
+        "name": "litert_conversation_e2e_tests_gpu",
+        "resultdb": {
+          "enable": true,
+          "has_native_resultdb_integration": true
+        },
+        "swarming": {
+          "dimensions": {
+            "cpu": "x86-64",
+            "gce": "0",
+            "os": "Windows",
+            "pool": "chrome.tests.intelligence"
+          },
+          "service_account": "chrome-tester@chops-service-accounts.iam.gserviceaccount.com"
+        },
+        "test": "litert_conversation_e2e_tests",
+        "test_id_prefix": "ninja://components/optimization_guide/internal/testing:litert_conversation_e2e_tests/"
+      },
+      {
+        "args": [
+          "--benchmark_binary_dir=./",
+          "--backends=cpu"
+        ],
+        "merge": {
+          "script": "//testing/merge_scripts/standard_isolated_script_merge.py"
+        },
         "module_name": "//components/optimization_guide/internal/testing:litert_e2e_tests",
         "module_scheme": "flat",
         "name": "litert_e2e_tests_cpu",
@@ -5832,8 +6042,9 @@
         },
         "swarming": {
           "dimensions": {
+            "cpu": "x86-64",
             "gce": "0",
-            "os": "Windows-10-19045",
+            "os": "Windows",
             "pool": "chrome.tests.intelligence"
           },
           "service_account": "chrome-tester@chops-service-accounts.iam.gserviceaccount.com"
@@ -5858,8 +6069,9 @@
         },
         "swarming": {
           "dimensions": {
+            "cpu": "x86-64",
             "gce": "0",
-            "os": "Windows-10-19045",
+            "os": "Windows",
             "pool": "chrome.tests.intelligence"
           },
           "service_account": "chrome-tester@chops-service-accounts.iam.gserviceaccount.com"
@@ -5884,8 +6096,9 @@
         },
         "swarming": {
           "dimensions": {
+            "cpu": "x86-64",
             "gce": "0",
-            "os": "Windows-10-19045",
+            "os": "Windows",
             "pool": "chrome.tests.intelligence"
           },
           "service_account": "chrome-tester@chops-service-accounts.iam.gserviceaccount.com"
@@ -5910,8 +6123,9 @@
         },
         "swarming": {
           "dimensions": {
+            "cpu": "x86-64",
             "gce": "0",
-            "os": "Windows-10-19045",
+            "os": "Windows",
             "pool": "chrome.tests.intelligence"
           },
           "service_account": "chrome-tester@chops-service-accounts.iam.gserviceaccount.com"
@@ -6279,6 +6493,8 @@
           "--num-retries=3",
           "--write-run-histories-to=${ISOLATED_OUTDIR}/run_histories.json",
           "--additional-driver-flag=--disable-features=WebNNCoreML,WebNNDirectML,WebNNOnnxRuntime",
+          "--additional-driver-flag=--enable-features=Vulkan",
+          "--additional-driver-flag=--use-webgpu-power-preference=default-high-performance",
           "--ignore-default-expectations",
           "--additional-expectations=../../third_party/blink/web_tests/OptimizationGuideExpectations",
           "--test-launcher-filter-file=../../third_party/blink/web_tests/TestLists/optimization_guide.filter"

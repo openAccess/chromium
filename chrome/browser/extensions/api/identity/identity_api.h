@@ -15,6 +15,7 @@
 #include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
+#include "base/scoped_observation.h"
 #include "build/build_config.h"
 #include "build/buildflag.h"
 #include "chrome/browser/extensions/api/identity/identity_clear_all_cached_auth_tokens_function.h"
@@ -25,6 +26,8 @@
 #include "chrome/browser/extensions/api/identity/identity_mint_queue.h"
 #include "chrome/browser/extensions/api/identity/identity_remove_cached_auth_token_function.h"
 #include "chrome/browser/extensions/api/identity/identity_token_cache.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_observer.h"
 #include "components/signin/public/base/signin_buildflags.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "extensions/browser/browser_context_keyed_api_factory.h"
@@ -34,11 +37,11 @@
 
 static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
+struct CoreAccountId;
+
 namespace content {
 class BrowserContext;
 }
-
-class Profile;
 
 namespace extensions {
 
@@ -47,7 +50,8 @@ class ExtensionPrefs;
 struct Event;
 
 class IdentityAPI : public BrowserContextKeyedAPI,
-                    public signin::IdentityManager::Observer {
+                    public signin::IdentityManager::Observer,
+                    public ProfileObserver {
  public:
   explicit IdentityAPI(content::BrowserContext* context);
   ~IdentityAPI() override;
@@ -136,6 +140,15 @@ class IdentityAPI : public BrowserContextKeyedAPI,
   // Access requires Chrome to be signed in.
   bool HasAccessToChromeAccounts() const;
 
+  // Returns true if `account_id` is accessible to extensions and has a valid
+  // refresh token (not in a persistent error state).
+  bool IsAccountSignedInForExtensions(const CoreAccountId& account_id) const;
+
+  // Updates the tracked sign-in state for `account_info`, evicting cached
+  // tokens when signed out and firing `chrome.identity.onSignInChanged` on
+  // state transitions.
+  void UpdateAccountSignInState(const CoreAccountInfo& account_info);
+
   // signin::IdentityManager::Observer:
   void OnPrimaryAccountChanged(
       const signin::PrimaryAccountChangeEvent& event_details) override;
@@ -152,8 +165,14 @@ class IdentityAPI : public BrowserContextKeyedAPI,
   // account.
   void OnExtendedAccountInfoRemoved(const AccountInfo& info) override;
 
-  // Fires the chrome.identity.onSignInChanged event.
+  // Fires the `chrome.identity.onSignInChanged` event. `is_signed_in` is true
+  // when `gaia_id` is signed in for extensions (see
+  // `IsAccountSignedInForExtensions()`), i.e. Chrome has a primary account and
+  // this account has a refresh token without a persistent auth error.
   void FireOnAccountSignInChanged(const GaiaId& gaia_id, bool is_signed_in);
+
+  // ProfileObserver:
+  void OnProfileWillBeDestroyed(Profile* profile) override;
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
   void OnChromeSigninDialogDestroyed();
@@ -170,14 +189,21 @@ class IdentityAPI : public BrowserContextKeyedAPI,
 
   IdentityMintRequestQueue mint_queue_;
   IdentityTokenCache token_cache_;
-  // Contains Gaia Id of accounts known to extensions.
-  base::flat_set<GaiaId> accounts_known_to_extensions_;
+  // Contains Gaia IDs of accounts currently considered signed in for
+  // extensions (see `IsAccountSignedInForExtensions()`), used to fire
+  // `chrome.identity.onSignInChanged` only on state transitions.
+  base::flat_set<GaiaId> signed_in_accounts_known_to_extensions_;
 
   base::flat_set<extensions::ExtensionId> active_web_auth_flows_;
 
   OnSignInChangedCallback on_signin_changed_callback_for_testing_;
 
   base::OnceCallbackList<void()> on_shutdown_callback_list_;
+
+  base::ScopedObservation<Profile, ProfileObserver> profile_observation_{this};
+  base::ScopedObservation<signin::IdentityManager,
+                          signin::IdentityManager::Observer>
+      identity_manager_observation_{this};
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
   bool is_chrome_signin_dialog_open_ = false;

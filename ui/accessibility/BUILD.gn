@@ -339,6 +339,7 @@ test("accessibility_unittests") {
     "platform/ax_platform_node_unittest.cc",
     "platform/ax_platform_node_unittest.h",
     "platform/ax_unique_id_unittest.cc",
+    "platform/inspect/ax_event_recorder_unittest.cc",
     "platform/inspect/ax_inspect_scenario_unittest.cc",
     "platform/inspect/ax_inspect_test_helper_unittest.cc",
     "platform/inspect/ax_inspect_utils_unittest.cc",
@@ -520,6 +521,17 @@ if (is_android) {
     srcjar_deps = [ ":java_features_srcjar" ]
   }
 
+  java_cpp_strings("java_switches_srcjar") {
+    # External code should depend on ":accessibility_switches_java" instead.
+    visibility = [ ":*" ]
+    sources = [ "//ui/accessibility/accessibility_switches.cc" ]
+    class_name = "org.chromium.ui.accessibility.AccessibilitySwitches"
+  }
+
+  android_library("accessibility_switches_java") {
+    srcjar_deps = [ ":java_switches_srcjar" ]
+  }
+
   generate_jni("ax_base_jni_headers") {
     sources = [ "android/java/src/org/chromium/ui/accessibility/AccessibilityFeaturesMap.java" ]
   }
@@ -551,6 +563,7 @@ if (is_android) {
     deps = [
       "//base:base_java",
       "//third_party/jni_zero:jni_zero_java",
+      "//ui/accessibility:accessibility_features_java",
     ]
   }
 

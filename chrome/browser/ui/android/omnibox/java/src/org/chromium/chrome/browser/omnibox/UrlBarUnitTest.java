@@ -15,7 +15,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyFloat;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -31,7 +33,10 @@ import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
 import android.graphics.Paint.FontMetrics;
 import android.graphics.Rect;
+import android.graphics.Typeface;
 import android.os.Build;
+import android.os.Bundle;
+import android.os.LocaleList;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.SpannableStringBuilder;
@@ -77,6 +82,8 @@ import org.robolectric.shadows.ShadowSystemClock;
 
 import org.chromium.base.Callback;
 import org.chromium.base.MathUtils;
+import org.chromium.base.SysUtils;
+import org.chromium.base.TimeUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.RobolectricUtil;
 import org.chromium.base.test.util.Features.DisableFeatures;
@@ -93,9 +100,11 @@ import org.chromium.components.omnibox.OmniboxUrlEmphasizer.UrlEmphasisColorSpan
 import org.chromium.components.omnibox.TextSelection;
 import org.chromium.ui.KeyboardVisibilityDelegate;
 import org.chromium.ui.base.Clipboard;
+import org.chromium.ui.base.ViewUtils;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
@@ -103,11 +112,24 @@ import java.util.List;
 @RunWith(BaseRobolectricTestRunner.class)
 @Config(qualifiers = "w100dp-h50dp")
 public class UrlBarUnitTest {
+    private static final String IME_OPT_IN_SUFFIX = ".sendImeActionKeyDown";
+    private static final String THIRD_PARTY_IME_COMMAND = "com.example.ime.IME_ACTION_KEY_DOWN";
+    private static final String GBOARD_COMMAND =
+            "com.google.android.inputmethod.latin.IME_ACTION_KEY_DOWN";
+
     // UrlBar has 4 px of padding on the left and right. Set this to url bar width + padding so
     // getVisibleMeasuredViewportWidth() returns 100. This ensures NUMBER_OF_VISIBLE_CHARACTERS
     // is accurate.
-    private static final int URL_BAR_WIDTH = 100 + 8;
+    private static final int URL_BAR_HORIZONTAL_PADDING = 8;
+    private static final int VIEWPORT_WIDTH = 100;
+    private static final int URL_BAR_WIDTH = VIEWPORT_WIDTH + URL_BAR_HORIZONTAL_PADDING;
     private static final int URL_BAR_HEIGHT = 50;
+    // Wide enough to fit UrlBar.MAX_URL_LENGTH_FOR_MEASUREMENT (150) sampled chars while still
+    // narrower than a full over-limit origin.
+    private static final int WIDE_VIEWPORT_WIDTH = 3000;
+    private static final int WIDE_URL_BAR_WIDTH = WIDE_VIEWPORT_WIDTH + URL_BAR_HORIZONTAL_PADDING;
+    // UrlBar truncates the scroll position to whole pixels.
+    private static final float SCROLL_ROUNDING_TOLERANCE_PX = 1f;
     private static final float FONT_HEIGHT_NOMINAL = 100f;
     private static final float FONT_HEIGHT_ACTUAL_TALL = 120f;
     private static final float FONT_HEIGHT_ACTUAL_SHORT = 80f;
@@ -129,12 +151,30 @@ public class UrlBarUnitTest {
             "/" + TextUtils.join("", Collections.nCopies(MIN_LENGTH_FOR_TRUNCATION, "a"));
     private static final String SHORT_DOMAIN = "www.a.com";
     private static final String SHORT_SUBDOMAIN = "www.a.com.foo";
+    // Unlike SHORT_DOMAIN, leaves room in the viewport for a few path characters.
+    private static final String TINY_DOMAIN = "a.com";
+    // A hostname that starts with a trusted-looking name and ends in the real registrable domain.
+    private static final String SPOOF_DOMAIN = "accounts.google.com.evil.test";
+    private static final String SPOOF_REGISTRABLE_DOMAIN = "evil.test";
     private static final String LONG_DOMAIN =
             "www."
                     + TextUtils.join("", Collections.nCopies(MIN_LENGTH_FOR_TRUNCATION, "a"))
                     + ".com";
 
     private static final int MAX_DISPLAYABLE_LENGTH = 4000;
+    private static final int MAX_DISPLAYABLE_LENGTH_LOW_END = 1000;
+
+    // SPOOF_DOMAIN padded so that the hostname alone exceeds MAX_DISPLAYABLE_LENGTH.
+    private static final String SUPER_LONG_SPOOF_DOMAIN =
+            "accounts.google.com."
+                    + TextUtils.join("", Collections.nCopies(MAX_DISPLAYABLE_LENGTH, "a"))
+                    + "."
+                    + SPOOF_REGISTRABLE_DOMAIN;
+
+    // Long enough that a middle length-limit ellipsis would cover the end of
+    // SUPER_LONG_SPOOF_DOMAIN. The trailing Hebrew letter makes the URL contain RTL text.
+    private static final String SUPER_LONG_RTL_PATH =
+            "/" + TextUtils.join("", Collections.nCopies(MAX_DISPLAYABLE_LENGTH, "a")) + "\u05D0";
 
     private static final String SUPER_LONG_URL =
             "www.a.com/"
@@ -146,6 +186,7 @@ public class UrlBarUnitTest {
     private static class TestUrlBar extends UrlBarApi26 {
         TextPaint mCustomPaint;
         boolean mSuperOnKeyDownResult;
+        boolean mRequestLayoutOnSetSelection;
 
         TestUrlBar(Context context, AttributeSet attrs) {
             super(context, attrs);
@@ -159,6 +200,12 @@ public class UrlBarUnitTest {
         @Override
         public boolean super_onKeyDown(int keyCode, KeyEvent event) {
             return mSuperOnKeyDownResult;
+        }
+
+        @Override
+        public void setSelection(int index) {
+            super.setSelection(index);
+            if (mRequestLayoutOnSetSelection) requestLayout();
         }
     }
 
@@ -297,6 +344,36 @@ public class UrlBarUnitTest {
         measureAndLayoutUrlBar();
     }
 
+    /** Displays {@code url} with bounds ellipsis and scrolls it to {@code originEndIndex}. */
+    private void showUnfocusedUrlScrolledToTld(String url, int originEndIndex) {
+        showUnfocusedUrlWithBoundsEllipsis(url);
+        mUrlBar.setScrollState(ScrollType.SCROLL_TO_TLD, originEndIndex, /* originChanged= */ true);
+        measureAndLayoutUrlBar();
+    }
+
+    /** Displays {@code url} via setTextWithTruncation() followed by setScrollState(). */
+    private void showUnfocusedUrlViaBinderPath(String url, int originEndIndex) {
+        showUnfocusedUrlWithBoundsEllipsis(SHORT_DOMAIN);
+        mUrlBar.setTextWithTruncation(url, ScrollType.SCROLL_TO_TLD, originEndIndex);
+        mUrlBar.setScrollState(ScrollType.SCROLL_TO_TLD, originEndIndex, /* originChanged= */ true);
+        measureAndLayoutUrlBar();
+    }
+
+    /** Returns the x position of {@code index} relative to the start of the visible viewport. */
+    private float viewportXOf(int index) {
+        return mUrlBar.getLayout().getPrimaryHorizontal(index) - mUrlBar.getScrollX();
+    }
+
+    /** Asserts disjoint middle origin length-limit and trailing bounds spans. */
+    private void assertDisjointOriginAndBoundsSpans(int hostLength, int maxLength) {
+        Editable text = mUrlBar.getText();
+        int halfMax = maxLength / 2;
+        assertEquals(halfMax, text.getSpanStart(EllipsisSpan.INSTANCE));
+        assertEquals(hostLength - halfMax, text.getSpanEnd(EllipsisSpan.INSTANCE));
+        assertEquals(hostLength, text.getSpanStart(BoundsEllipsisSpan.INSTANCE));
+        assertEquals(text.length(), text.getSpanEnd(BoundsEllipsisSpan.INSTANCE));
+    }
+
     private void verifySelectionState(
             String text,
             String inlineAutocomplete,
@@ -377,15 +454,13 @@ public class UrlBarUnitTest {
     }
 
     private void setUpCursorVisible() {
+        // Zero-sized views lose focus on layout.
+        measureAndLayoutUrlBar();
         focusUrlBar();
         mController.windowFocusChanged(true);
         mUrlBar.setSelected(true);
         mUrlBar.setCursorVisible(true);
         assertTrue(mUrlBar.isCursorVisible());
-    }
-
-    private static String sampledPrefixOfSuperLongUrl() {
-        return SUPER_LONG_URL.substring(0, UrlBar.MAX_URL_LENGTH_FOR_MEASUREMENT);
     }
 
     @Test
@@ -432,6 +507,86 @@ public class UrlBarUnitTest {
         assertEquals(
                 EditorInfoCompat.IME_FLAG_NO_PERSONALIZED_LEARNING,
                 info.imeOptions & EditorInfoCompat.IME_FLAG_NO_PERSONALIZED_LEARNING);
+    }
+
+    @Test
+    @EnableFeatures(OmniboxFeatureList.OMNIBOX_SEARCH_PREFETCH_ON_IME_ACTION_KEY_DOWN)
+    public void onCreateInputConnection_imeActionKeyDownOptIn() {
+        List<String> options = getPrivateImeOptions();
+        // The opt-in is prefixed with the host app package, not with any IME package.
+        assertTrue(options.contains(mUrlBar.getContext().getPackageName() + IME_OPT_IN_SUFFIX));
+        // Existing options are preserved.
+        assertTrue(options.contains("restrictDirectWritingArea=true"));
+    }
+
+    @Test
+    @EnableFeatures(OmniboxFeatureList.OMNIBOX_SEARCH_PREFETCH_ON_IME_ACTION_KEY_DOWN)
+    public void onCreateInputConnection_imeActionKeyDownOptIn_usesEditorInfoPackageName() {
+        var info = new EditorInfo();
+        info.packageName = "com.example.host";
+        createInputConnection(info);
+
+        assertTrue(
+                Arrays.asList(info.privateImeOptions.split(","))
+                        .contains("com.example.host" + IME_OPT_IN_SUFFIX));
+    }
+
+    @Test
+    @DisableFeatures(OmniboxFeatureList.OMNIBOX_SEARCH_PREFETCH_ON_IME_ACTION_KEY_DOWN)
+    public void onCreateInputConnection_imeActionKeyDownOptIn_featureDisabled() {
+        for (String option : getPrivateImeOptions()) {
+            assertFalse(option, option.endsWith(IME_OPT_IN_SUFFIX));
+        }
+    }
+
+    @Test
+    @EnableFeatures(OmniboxFeatureList.OMNIBOX_SEARCH_PREFETCH_ON_IME_ACTION_KEY_DOWN)
+    public void onPrivateIMECommand_imeActionKeyDown_anyImePackage() {
+        long downTimeMs = TimeUtils.uptimeMillis();
+        assertTrue(
+                mUrlBar.onPrivateIMECommand(
+                        THIRD_PARTY_IME_COMMAND, createDownTimeData(downTimeMs)));
+        assertTrue(mUrlBar.onPrivateIMECommand(GBOARD_COMMAND, createDownTimeData(downTimeMs)));
+        verify(mUrlBarDelegate, times(2)).onImeActionKeyDown(downTimeMs);
+    }
+
+    @Test
+    @EnableFeatures(OmniboxFeatureList.OMNIBOX_SEARCH_PREFETCH_ON_IME_ACTION_KEY_DOWN)
+    public void performPrivateCommand_imeActionKeyDown_reachesDelegate() {
+        InputConnection connection = createInputConnection(new EditorInfo());
+        long downTimeMs = TimeUtils.uptimeMillis();
+
+        assertTrue(
+                connection.performPrivateCommand(
+                        THIRD_PARTY_IME_COMMAND, createDownTimeData(downTimeMs)));
+        verify(mUrlBarDelegate).onImeActionKeyDown(downTimeMs);
+    }
+
+    @Test
+    @EnableFeatures(OmniboxFeatureList.OMNIBOX_SEARCH_PREFETCH_ON_IME_ACTION_KEY_DOWN)
+    public void onPrivateIMECommand_imeActionKeyDown_missingDownTime() {
+        assertTrue(mUrlBar.onPrivateIMECommand(THIRD_PARTY_IME_COMMAND, null));
+        verify(mUrlBarDelegate).onImeActionKeyDown(null);
+    }
+
+    @Test
+    @EnableFeatures(OmniboxFeatureList.OMNIBOX_SEARCH_PREFETCH_ON_IME_ACTION_KEY_DOWN)
+    public void onPrivateIMECommand_otherCommands() {
+        Bundle data = createDownTimeData(TimeUtils.uptimeMillis());
+        assertFalse(mUrlBar.onPrivateIMECommand("com.example.ime.OTHER_COMMAND", data));
+        assertFalse(mUrlBar.onPrivateIMECommand("IME_ACTION_KEY_DOWN", data));
+        assertFalse(mUrlBar.onPrivateIMECommand(".IME_ACTION_KEY_DOWN", data));
+        assertFalse(mUrlBar.onPrivateIMECommand(null, data));
+        verify(mUrlBarDelegate, never()).onImeActionKeyDown(nullable(Long.class));
+    }
+
+    @Test
+    @DisableFeatures(OmniboxFeatureList.OMNIBOX_SEARCH_PREFETCH_ON_IME_ACTION_KEY_DOWN)
+    public void onPrivateIMECommand_imeActionKeyDown_featureDisabled() {
+        assertFalse(
+                mUrlBar.onPrivateIMECommand(
+                        THIRD_PARTY_IME_COMMAND, createDownTimeData(TimeUtils.uptimeMillis())));
+        verify(mUrlBarDelegate, never()).onImeActionKeyDown(nullable(Long.class));
     }
 
     @Test
@@ -541,6 +696,30 @@ public class UrlBarUnitTest {
         assertEquals(0, spans.length);
 
         mUrlBar.setLayoutParams(previousLayoutParams);
+    }
+
+    @Test
+    public void testTruncation_RtlUrl() {
+        measureAndLayoutUrlBar();
+        String rtlUrl = SHORT_DOMAIN + SUPER_LONG_RTL_PATH;
+        mUrlBar.setTextWithTruncation(rtlUrl, ScrollType.SCROLL_TO_TLD, SHORT_DOMAIN.length());
+        Editable text = mUrlBar.getText();
+        assertEquals(rtlUrl, text.toString());
+        assertEquals(0, text.getSpans(0, text.length(), BoundsEllipsisSpan.class).length);
+    }
+
+    @Test
+    public void testTruncation_NullLayoutParams() {
+        TestUrlBar detachedUrlBar = new TestUrlBar(mActivity, null);
+        assertNull(detachedUrlBar.getLayoutParams());
+
+        String url = SHORT_DOMAIN + LONG_PATH;
+        detachedUrlBar.setTextWithTruncation(url, ScrollType.SCROLL_TO_TLD, SHORT_DOMAIN.length());
+
+        Editable text = detachedUrlBar.getText();
+        assertEquals(url, text.toString());
+        BoundsEllipsisSpan[] spans = text.getSpans(0, text.length(), BoundsEllipsisSpan.class);
+        assertEquals(0, spans.length);
     }
 
     @Test
@@ -1034,6 +1213,128 @@ public class UrlBarUnitTest {
     }
 
     @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void scrollToTLD_rtlOriginWiderThanViewport_keepsOriginEndVisible() {
+        // An origin whose final run is right-to-left and wider than the 100px viewport. Its
+        // logical end (the registrable domain) is drawn at the run's visual left edge.
+        String origin =
+                "\u0627\u0644\u0631\u0626\u064a\u0633\u064a\u0629.\u0645\u0635\u0631\u0641"
+                    + "\u0627\u0644\u0631\u0627\u062c\u062d\u064a.\u0627\u0644\u0633\u0639\u0648\u062f\u064a\u0629."
+                        + TextUtils.join("", Collections.nCopies(10, "\u0627"))
+                        + ".\u0634\u0628\u0643\u0629";
+        showUnfocusedUrlScrolledToTld(origin + "/path", origin.length());
+        int visibleWidth = VIEWPORT_WIDTH;
+        float runWidth = mUrlBar.getLayout().getPaint().measureText(origin, 0, origin.length());
+        assertTrue(
+                "Precondition: the RTL origin must overflow the viewport", runWidth > visibleWidth);
+
+        // In the LTR paragraph the RTL run is drawn right-to-left: the TLD label occupies the
+        // run's visual left end, from the caret before its first character (its right edge) down
+        // to the caret before the origin's last character. Both must be inside the viewport.
+        float tldRightEdgeX = viewportXOf(origin.lastIndexOf(".") + 1);
+        float lastCharX = viewportXOf(origin.length() - 1);
+        assertTrue("TLD right edge out of view: " + tldRightEdgeX, tldRightEdgeX >= 0);
+        assertTrue("TLD right edge out of view: " + tldRightEdgeX, tldRightEdgeX <= visibleWidth);
+        assertTrue("Origin end out of view: " + lastCharX, lastCharX >= 0);
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void scrollToTLD_rtlOriginWithDigitsWiderThanViewport_keepsOriginEndVisible() {
+        // Digits inside an RTL host (e.g. موقع24.مصر) resolve to an even bidi level (>= 2) and
+        // must not terminate the RTL run scan early, otherwise only ".مصر" is measured.
+        String origin =
+                "\u0627\u0644\u0631\u0626\u064a\u0633\u064a\u0629."
+                        + TextUtils.join("", Collections.nCopies(10, "\u0645"))
+                        + ".\u0645\u0648\u0642\u063924.\u0645\u0635\u0631";
+        showUnfocusedUrlScrolledToTld(origin + "/path", origin.length());
+        int visibleWidth = VIEWPORT_WIDTH;
+        float runWidth = mUrlBar.getLayout().getPaint().measureText(origin, 0, origin.length());
+        assertTrue(
+                "Precondition: the RTL origin must overflow the viewport", runWidth > visibleWidth);
+
+        float tldRightEdgeX = viewportXOf(origin.lastIndexOf(".") + 1);
+        float lastCharX = viewportXOf(origin.length() - 1);
+        assertTrue("TLD right edge out of view: " + tldRightEdgeX, tldRightEdgeX >= 0);
+        assertTrue("TLD right edge out of view: " + tldRightEdgeX, tldRightEdgeX <= visibleWidth);
+        assertTrue("Origin end out of view: " + lastCharX, lastCharX >= 0);
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void scrollToTLD_rtlOriginWithRtlPath_keepsOriginEndVisible() {
+        String origin =
+                "\u0627\u0644\u0631\u0626\u064a\u0633\u064a\u0629.\u0645\u0635\u0631\u0641"
+                    + "\u0627\u0644\u0631\u0627\u062c\u062d\u064a.\u0627\u0644\u0633\u0639\u0648\u062f\u064a\u0629."
+                        + TextUtils.join("", Collections.nCopies(10, "\u0627"))
+                        + ".\u0634\u0628\u0643\u0629";
+        String rtlPath = "/" + TextUtils.join("", Collections.nCopies(20, "\u0645"));
+        showUnfocusedUrlScrolledToTld(origin + rtlPath, origin.length());
+        int visibleWidth = VIEWPORT_WIDTH;
+        float tldRightEdgeX = viewportXOf(origin.lastIndexOf(".") + 1);
+        float lastCharX = viewportXOf(origin.length() - 1);
+        assertTrue("TLD right edge out of view: " + tldRightEdgeX, tldRightEdgeX >= 0);
+        assertTrue("TLD right edge out of view: " + tldRightEdgeX, tldRightEdgeX <= visibleWidth);
+        assertTrue("Origin end out of view: " + lastCharX, lastCharX >= 0);
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void scrollToTLD_rtlOriginWithPort_keepsHostEndVisible() {
+        String host =
+                "\u0627\u0644\u0631\u0626\u064a\u0633\u064a\u0629.\u0645\u0635\u0631\u0641"
+                    + "\u0627\u0644\u0631\u0627\u062c\u062d\u064a.\u0627\u0644\u0633\u0639\u0648\u062f\u064a\u0629."
+                        + TextUtils.join("", Collections.nCopies(10, "\u0627"))
+                        + ".\u0634\u0628\u0643\u0629";
+        String originWithPort = host + ":8080";
+        showUnfocusedUrlScrolledToTld(originWithPort + "/path", originWithPort.length());
+
+        float tldRightEdgeX = viewportXOf(host.lastIndexOf(".") + 1);
+        float lastHostCharX = viewportXOf(host.length() - 1);
+        assertTrue("TLD right edge out of view: " + tldRightEdgeX, tldRightEdgeX >= 0);
+        assertTrue("TLD right edge out of view: " + tldRightEdgeX, tldRightEdgeX <= VIEWPORT_WIDTH);
+        assertTrue("Host end out of view: " + lastHostCharX, lastHostCharX >= 0);
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
+    public void scrollToTLD_hostWithPort_prioritizesHostOverPort() {
+        String host = "https://attacker-facebook.com";
+        String originWithPort = host + ":55555";
+        showUnfocusedUrlScrolledToTld(originWithPort + "/spoofing", originWithPort.length());
+
+        Editable text = mUrlBar.getText();
+        assertEquals(host.length(), text.getSpanStart(BoundsEllipsisSpan.INSTANCE));
+        assertEquals(VIEWPORT_WIDTH, viewportXOf(host.length()), SCROLL_ROUNDING_TOLERANCE_PX);
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
+    public void scrollToTLD_ipv6HostWithPort_prioritizesHostOverPort() {
+        String host = "https://[2001:db8:85a3::8a2e:370:7334]";
+        String originWithPort = host + ":8080";
+        showUnfocusedUrlScrolledToTld(originWithPort + "/spoofing", originWithPort.length());
+
+        Editable text = mUrlBar.getText();
+        assertEquals(host.length(), text.getSpanStart(BoundsEllipsisSpan.INSTANCE));
+        assertEquals(VIEWPORT_WIDTH, viewportXOf(host.length()), SCROLL_ROUNDING_TOLERANCE_PX);
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
+    public void scrollToTLD_ipv6HostWithoutPort_keepsFullHostVisible() {
+        String host = "https://[2001:db8:85a3::8a2e:370:1]";
+        showUnfocusedUrlScrolledToTld(host + "/spoofing", host.length());
+
+        Editable text = mUrlBar.getText();
+        assertEquals(host.length(), text.getSpanStart(BoundsEllipsisSpan.INSTANCE));
+        assertEquals(VIEWPORT_WIDTH, viewportXOf(host.length()), SCROLL_ROUNDING_TOLERANCE_PX);
+    }
+
+    @Test
     public void scrollToBeginning_rtlText_accountsForPadding() {
         String rtlText = "ابحث في Google أو اكتب عنوان URL";
         mUrlBar.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
@@ -1114,6 +1415,25 @@ public class UrlBarUnitTest {
         // Case 3: Selection exists.
         mUrlBar.setSelection(1, 3);
         mUrlBar.scrollDisplayText(ScrollType.SCROLL_TO_BEGINNING, /* originChanged= */ false);
+        assertEquals(0, mUrlBar.getSelectionStart());
+        assertEquals(0, mUrlBar.getSelectionEnd());
+    }
+
+    @Test
+    public void scrollDisplayText_duringLayout_allowsRequestLayoutFromSetSelection() {
+        mUrlBar.setText(SHORT_DOMAIN);
+        mUrlBar.setSelection(5);
+        mUrlBar.requestLayout();
+        mUrlBar.scrollDisplayText(ScrollType.SCROLL_TO_BEGINNING, /* originChanged= */ false);
+        assertTrue(mUrlBar.hasPendingDisplayTextScrollForTesting());
+
+        mUrlBar.mRequestLayoutOnSetSelection = true;
+        mUrlBar.setLayoutParams(new LayoutParams(URL_BAR_WIDTH, URL_BAR_HEIGHT));
+        mUrlBar.measure(
+                MeasureSpec.makeMeasureSpec(URL_BAR_WIDTH, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(URL_BAR_HEIGHT, MeasureSpec.EXACTLY));
+        mUrlBar.layout(0, 0, URL_BAR_WIDTH, URL_BAR_HEIGHT);
+
         assertEquals(0, mUrlBar.getSelectionStart());
         assertEquals(0, mUrlBar.getSelectionEnd());
     }
@@ -1756,6 +2076,239 @@ public class UrlBarUnitTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
+    public void testApplyBoundsEllipsis_NeverHidesOverflowingHost() {
+        showUnfocusedUrlScrolledToTld(LONG_DOMAIN + SHORT_PATH, LONG_DOMAIN.length());
+
+        Editable text = mUrlBar.getText();
+        BoundsEllipsisSpan[] spans = text.getSpans(0, text.length(), BoundsEllipsisSpan.class);
+        assertEquals(1, spans.length);
+        assertEquals(LONG_DOMAIN.length(), text.getSpanStart(spans[0]));
+        assertEquals(
+                VIEWPORT_WIDTH, viewportXOf(LONG_DOMAIN.length()), SCROLL_ROUNDING_TOLERANCE_PX);
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
+    public void testApplyBoundsEllipsis_NeverHidesHostWhenScrollDeferredUntilLayout() {
+        showUnfocusedUrlWithBoundsEllipsis(SHORT_DOMAIN);
+
+        // Mirror UrlBarViewBinder: set the text, then the scroll state, and let layout() scroll.
+        mUrlBar.setText(LONG_DOMAIN + SHORT_PATH);
+        ViewUtils.requestLayout(mUrlBar, "UrlBarUnitTest");
+        mUrlBar.setScrollState(
+                ScrollType.SCROLL_TO_TLD, LONG_DOMAIN.length(), /* originChanged= */ true);
+        assertTrue(mUrlBar.hasPendingDisplayTextScrollForTesting());
+        measureAndLayoutUrlBar();
+
+        Editable text = mUrlBar.getText();
+        assertEquals(LONG_DOMAIN.length(), text.getSpanStart(BoundsEllipsisSpan.INSTANCE));
+        assertEquals(
+                VIEWPORT_WIDTH, viewportXOf(LONG_DOMAIN.length()), SCROLL_ROUNDING_TOLERANCE_PX);
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
+    public void testApplyBoundsEllipsis_SpoofHostShowsRegistrableDomain() {
+        showUnfocusedUrlScrolledToTld(SPOOF_DOMAIN, SPOOF_DOMAIN.length());
+
+        Editable text = mUrlBar.getText();
+        assertEquals(0, text.getSpans(0, text.length(), BoundsEllipsisSpan.class).length);
+        assertTrue(viewportXOf(SPOOF_DOMAIN.indexOf(SPOOF_REGISTRABLE_DOMAIN)) >= 0);
+        assertEquals(
+                VIEWPORT_WIDTH, viewportXOf(SPOOF_DOMAIN.length()), SCROLL_ROUNDING_TOLERANCE_PX);
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
+    public void testApplyBoundsEllipsis_LengthLimitNeverHidesEndOfSuperLongHost() {
+        showUnfocusedUrlWithBoundsEllipsis(SHORT_DOMAIN);
+        int hostLength = SUPER_LONG_SPOOF_DOMAIN.length();
+
+        // Mirror UrlBarViewBinder: the length limit is applied before the origin end is known.
+        mUrlBar.setText(SUPER_LONG_SPOOF_DOMAIN);
+        ViewUtils.requestLayout(mUrlBar, "UrlBarUnitTest");
+        mUrlBar.setScrollState(ScrollType.SCROLL_TO_TLD, hostLength, /* originChanged= */ true);
+        measureAndLayoutUrlBar();
+
+        Editable text = mUrlBar.getText();
+        assertEquals(-1, text.getSpanStart(BoundsEllipsisSpan.INSTANCE));
+        assertEquals(MAX_DISPLAYABLE_LENGTH / 2, text.getSpanStart(EllipsisSpan.INSTANCE));
+        assertEquals(
+                hostLength - MAX_DISPLAYABLE_LENGTH / 2, text.getSpanEnd(EllipsisSpan.INSTANCE));
+        assertTrue(viewportXOf(SUPER_LONG_SPOOF_DOMAIN.indexOf(SPOOF_REGISTRABLE_DOMAIN)) >= 0);
+        assertEquals(VIEWPORT_WIDTH, viewportXOf(hostLength), SCROLL_ROUNDING_TOLERANCE_PX);
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
+    public void testApplyBoundsEllipsis_SuperLongHostWithRtlPathKeepsHostEndVisible() {
+        int hostLength = SUPER_LONG_SPOOF_DOMAIN.length();
+        // RTL text skips truncation in setTextWithTruncation(), so the length limit is applied
+        // before the origin end is known.
+        showUnfocusedUrlViaBinderPath(SUPER_LONG_SPOOF_DOMAIN + SUPER_LONG_RTL_PATH, hostLength);
+
+        assertDisjointOriginAndBoundsSpans(hostLength, MAX_DISPLAYABLE_LENGTH);
+        assertTrue(viewportXOf(SUPER_LONG_SPOOF_DOMAIN.indexOf(SPOOF_REGISTRABLE_DOMAIN)) >= 0);
+        assertEquals(VIEWPORT_WIDTH, viewportXOf(hostLength), SCROLL_ROUNDING_TOLERANCE_PX);
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
+    public void testApplyBoundsEllipsis_WideViewportStillKeepsOriginAndBoundsSpan() {
+        int hostLength = SUPER_LONG_SPOOF_DOMAIN.length();
+        showUnfocusedUrlWithBoundsEllipsis(SHORT_DOMAIN);
+        mUrlBar.setTextWithTruncation(
+                SUPER_LONG_SPOOF_DOMAIN + SUPER_LONG_RTL_PATH,
+                ScrollType.SCROLL_TO_TLD,
+                hostLength);
+        mUrlBar.setScrollState(ScrollType.SCROLL_TO_TLD, hostLength, /* originChanged= */ true);
+        measureAndLayoutUrlBarForSize(WIDE_URL_BAR_WIDTH, URL_BAR_HEIGHT);
+
+        assertTrue(
+                mUrlBar.getPaint()
+                                .measureText(
+                                        SUPER_LONG_SPOOF_DOMAIN,
+                                        0,
+                                        UrlBar.MAX_URL_LENGTH_FOR_MEASUREMENT)
+                        <= WIDE_VIEWPORT_WIDTH);
+        assertDisjointOriginAndBoundsSpans(hostLength, MAX_DISPLAYABLE_LENGTH);
+        assertTrue(viewportXOf(SUPER_LONG_SPOOF_DOMAIN.indexOf(SPOOF_REGISTRABLE_DOMAIN)) >= 0);
+        assertEquals(WIDE_VIEWPORT_WIDTH, viewportXOf(hostLength), SCROLL_ROUNDING_TOLERANCE_PX);
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
+    public void testApplyBoundsEllipsis_SuperLongHostWithPathCapsOriginOnLowEndDevice() {
+        SysUtils.setIsLowEndDeviceForTesting(true);
+        int hostLength = SUPER_LONG_SPOOF_DOMAIN.length();
+        showUnfocusedUrlViaBinderPath(SUPER_LONG_SPOOF_DOMAIN + LONG_PATH, hostLength);
+
+        assertDisjointOriginAndBoundsSpans(hostLength, MAX_DISPLAYABLE_LENGTH_LOW_END);
+        assertTrue(viewportXOf(SUPER_LONG_SPOOF_DOMAIN.indexOf(SPOOF_REGISTRABLE_DOMAIN)) >= 0);
+        assertEquals(VIEWPORT_WIDTH, viewportXOf(hostLength), SCROLL_ROUNDING_TOLERANCE_PX);
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @DisableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
+    public void testLimitDisplayableLength_BottomBarDisabledCapsOverLimitOriginWithPath() {
+        int hostLength = SUPER_LONG_SPOOF_DOMAIN.length();
+        showUnfocusedUrlViaBinderPath(SUPER_LONG_SPOOF_DOMAIN + LONG_PATH, hostLength);
+
+        assertDisjointOriginAndBoundsSpans(hostLength, MAX_DISPLAYABLE_LENGTH);
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
+    public void testApplyBoundsEllipsis_FocusExpandsOriginLengthLimitToFullText() {
+        int hostLength = SUPER_LONG_SPOOF_DOMAIN.length();
+        showUnfocusedUrlViaBinderPath(SUPER_LONG_SPOOF_DOMAIN + SUPER_LONG_RTL_PATH, hostLength);
+        assertDisjointOriginAndBoundsSpans(hostLength, MAX_DISPLAYABLE_LENGTH);
+
+        mUrlBar.onFocusChanged(
+                /* focused= */ true,
+                /* direction= */ View.FOCUS_DOWN,
+                /* previouslyFocusedRect= */ null);
+
+        Editable text = mUrlBar.getText();
+        assertEquals(-1, text.getSpanStart(BoundsEllipsisSpan.INSTANCE));
+        assertEquals(MAX_DISPLAYABLE_LENGTH / 2, text.getSpanStart(EllipsisSpan.INSTANCE));
+        assertEquals(
+                text.length() - MAX_DISPLAYABLE_LENGTH / 2, text.getSpanEnd(EllipsisSpan.INSTANCE));
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
+    public void testApplyBoundsEllipsis_UnfocusRestoresDisjointOriginAndBoundsSpans() {
+        int hostLength = SUPER_LONG_SPOOF_DOMAIN.length();
+        showUnfocusedUrlViaBinderPath(SUPER_LONG_SPOOF_DOMAIN + SUPER_LONG_RTL_PATH, hostLength);
+
+        mUrlBar.onFocusChanged(
+                /* focused= */ true,
+                /* direction= */ View.FOCUS_DOWN,
+                /* previouslyFocusedRect= */ null);
+        mUrlBar.onFocusChanged(
+                /* focused= */ false,
+                /* direction= */ View.FOCUS_DOWN,
+                /* previouslyFocusedRect= */ null);
+        measureAndLayoutUrlBar();
+
+        assertDisjointOriginAndBoundsSpans(hostLength, MAX_DISPLAYABLE_LENGTH);
+    }
+
+    @Test
+    public void testLimitDisplayableLength_FocusedTypingAfterEllipsisPreservesSpan() {
+        focusUrlBar();
+        mUrlBar.setText(SUPER_LONG_URL);
+        Editable text = mUrlBar.getText();
+        int initialSpanEnd = text.getSpanEnd(EllipsisSpan.INSTANCE);
+        assertEquals(SUPER_LONG_URL.length() - MAX_DISPLAYABLE_LENGTH / 2, initialSpanEnd);
+
+        // Typing right after the ellipsis must stay visible instead of shifting span end over it.
+        text.insert(initialSpanEnd, "x");
+        assertEquals(MAX_DISPLAYABLE_LENGTH / 2, text.getSpanStart(EllipsisSpan.INSTANCE));
+        assertEquals(initialSpanEnd, text.getSpanEnd(EllipsisSpan.INSTANCE));
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
+    public void calculateVisibleHint_withOriginLengthLimitAndBoundsEllipsis() {
+        String url = SUPER_LONG_SPOOF_DOMAIN + SUPER_LONG_RTL_PATH;
+        int hostLength = SUPER_LONG_SPOOF_DOMAIN.length();
+        showUnfocusedUrlViaBinderPath(url, hostLength);
+
+        CharSequence hint = mUrlBar.calculateVisibleHint();
+        assertNotNull(hint);
+        assertEquals(url.substring(0, hostLength + 1), hint.toString());
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
+    public void calculateVisibleHint_withMiddleOriginLengthLimitOnly() {
+        showUnfocusedUrlViaBinderPath(SUPER_LONG_SPOOF_DOMAIN, SUPER_LONG_SPOOF_DOMAIN.length());
+
+        Editable text = mUrlBar.getText();
+        assertEquals(-1, text.getSpanStart(BoundsEllipsisSpan.INSTANCE));
+        assertEquals(MAX_DISPLAYABLE_LENGTH / 2, text.getSpanStart(EllipsisSpan.INSTANCE));
+        assertTrue(text.getSpanEnd(EllipsisSpan.INSTANCE) < text.length());
+
+        CharSequence hint = mUrlBar.calculateVisibleHint();
+        assertNotNull(hint);
+        assertTrue(hint.length() < MAX_DISPLAYABLE_LENGTH / 2);
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
+    public void testApplyBoundsEllipsis_ShortHostLongPathElidesPath() {
+        // The host fits, so the viewport decides where the ellipsis starts, not the host end.
+        showUnfocusedUrlScrolledToTld(TINY_DOMAIN + LONG_PATH, TINY_DOMAIN.length());
+
+        Editable text = mUrlBar.getText();
+        BoundsEllipsisSpan[] spans = text.getSpans(0, text.length(), BoundsEllipsisSpan.class);
+        assertEquals(1, spans.length);
+        int spanStart = text.getSpanStart(spans[0]);
+        assertTrue(spanStart > TINY_DOMAIN.length());
+        float visibleWidth = mUrlBar.getPaint().measureText(text, 0, spanStart);
+        int ellipsisWidth =
+                spans[0].getSize(mUrlBar.getPaint(), text, spanStart, text.length(), null);
+        assertTrue(visibleWidth + ellipsisWidth <= VIEWPORT_WIDTH);
+        assertEquals(0, mUrlBar.getScrollX());
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @DisableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
     public void testApplyBoundsEllipsis_Disabled() {
         showUnfocusedUrlWithBoundsEllipsis(LONG_DOMAIN);
@@ -2065,6 +2618,7 @@ public class UrlBarUnitTest {
 
     @Test
     public void testCursorVisibility_WindowFocusChanges() {
+        measureAndLayoutUrlBar();
         focusUrlBar();
 
         // Window gains focus
@@ -2094,6 +2648,7 @@ public class UrlBarUnitTest {
 
     @Test
     public void testCursorVisibility_SetVisible_NoWindowFocus() {
+        measureAndLayoutUrlBar();
         focusUrlBar();
         mController.windowFocusChanged(false);
 
@@ -2483,24 +3038,28 @@ public class UrlBarUnitTest {
     }
 
     @Test
-    public void testTextWidth_shapesOnlyTheSampledPrefixOfLongText() {
+    public void testTextWidth_doesNotShapeTextLongerThanMeasurementLimit() {
         mUrlBar.setText(SUPER_LONG_URL);
 
         mUrlBar.getTextWidth();
 
-        verify(mPaint, never()).measureText(SUPER_LONG_URL);
-        verify(mPaint).measureText(sampledPrefixOfSuperLongUrl());
+        verify(mPaint, never()).measureText(anyString());
     }
 
     @Test
-    public void testTextWidth_extrapolatesSampledPrefixToFullLength() {
-        mUrlBar.setText(SUPER_LONG_URL);
-        String prefix = sampledPrefixOfSuperLongUrl();
-        double sampledWidth = mUrlBar.getPaint().measureText(prefix);
+    public void testTextWidth_measuresTextAtMeasurementLimitExactly() {
+        String text = "a".repeat(UrlBar.MAX_URL_LENGTH_FOR_MEASUREMENT);
+        mUrlBar.setText(text);
 
-        int expectedWidth =
-                (int) Math.ceil(sampledWidth * SUPER_LONG_URL.length() / prefix.length());
-        assertEquals(expectedWidth, mUrlBar.getTextWidth());
+        // The stubbed paint reports 10px per character.
+        assertEquals(text.length() * 10, mUrlBar.getTextWidth());
+    }
+
+    @Test
+    public void testTextWidth_reportsCeilingForTextLongerThanMeasurementLimit() {
+        mUrlBar.setText("a".repeat(UrlBar.MAX_URL_LENGTH_FOR_MEASUREMENT + 1));
+
+        assertEquals(UrlBar.MAX_REPORTED_TEXT_WIDTH_PX, mUrlBar.getTextWidth());
     }
 
     @Test
@@ -2517,28 +3076,6 @@ public class UrlBarUnitTest {
     }
 
     @Test
-    public void testTextWidth_doesNotSampleHalfOfASurrogatePair() {
-        String prefix = "a".repeat(UrlBar.MAX_URL_LENGTH_FOR_MEASUREMENT - 1);
-        // The emoji straddles the sampling boundary, so only the preceding text may be measured.
-        mUrlBar.setText(prefix + GRINNING_FACE_EMOJI + "trailing");
-
-        mUrlBar.getTextWidth();
-
-        verify(mPaint).measureText(prefix);
-    }
-
-    @Test
-    // Android 14+ truncates TextView content to a few thousand characters, which is far too short
-    // to extrapolate past the ceiling, so pin this to a platform version that keeps the full text.
-    @Config(sdk = Build.VERSION_CODES.Q)
-    public void testTextWidth_clampsExtrapolatedWidthOfEnormousText() {
-        // The stubbed paint reports 10px per character, so this extrapolates past the ceiling.
-        mUrlBar.setText("a".repeat(UrlBar.MAX_REPORTED_TEXT_WIDTH_PX / 5));
-
-        assertEquals(UrlBar.MAX_REPORTED_TEXT_WIDTH_PX, mUrlBar.getTextWidth());
-    }
-
-    @Test
     public void testMultilineExit_resetsVerticalScroll() {
         focusUrlBar();
         mUrlBar.setAllowMultilineInput(true);
@@ -2549,5 +3086,135 @@ public class UrlBarUnitTest {
         mUrlBar.setAllowMultilineInput(false);
         assertTrue(mUrlBar.isHorizontallyScrollable());
         assertEquals(0, mUrlBar.getScrollY());
+    }
+
+    @Test
+    public void onCreateInputConnection_naturalTextIme() {
+        focusUrlBar();
+        mUrlBar.setUseNaturalTextIme(true);
+        assertFalse(mUrlBar.shouldAutocomplete());
+        var info = new EditorInfo();
+        mUrlBar.onCreateInputConnection(info);
+        assertEquals(0, info.inputType & EditorInfo.TYPE_TEXT_VARIATION_URI);
+        assertEquals(0, info.inputType & EditorInfo.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        assertEquals(
+                EditorInfo.TYPE_TEXT_FLAG_AUTO_CORRECT,
+                info.inputType & EditorInfo.TYPE_TEXT_FLAG_AUTO_CORRECT);
+        assertEquals(
+                EditorInfo.TYPE_TEXT_FLAG_CAP_SENTENCES,
+                info.inputType & EditorInfo.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        assertEquals(
+                TextUtils.getCapsMode(
+                        mUrlBar.getText(), mUrlBar.getSelectionStart(), info.inputType),
+                info.initialCapsMode);
+        assertEquals(0, info.inputType & EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE);
+
+        mUrlBar.setUseNaturalTextIme(false);
+        var urlInfo = new EditorInfo();
+        mUrlBar.onCreateInputConnection(urlInfo);
+        assertEquals(
+                EditorInfo.TYPE_TEXT_VARIATION_URI,
+                urlInfo.inputType & EditorInfo.TYPE_TEXT_VARIATION_URI);
+        assertEquals(0, urlInfo.inputType & EditorInfo.TYPE_TEXT_FLAG_AUTO_CORRECT);
+    }
+
+    private static class MeasuringPaint extends TextPaint {
+        float mWidth;
+        int mMeasureCount;
+
+        @Override
+        public float measureText(String text) {
+            assertEquals(EllipsisSpan.ELLIPSIS, text);
+            mMeasureCount++;
+            return mWidth;
+        }
+    }
+
+    @Test
+    public void testEllipsisSpan_cachesMeasuredWidthByTextSize() {
+        EllipsisSpan span = new EllipsisSpan();
+        MeasuringPaint paint = new MeasuringPaint();
+        paint.setTextSize(16f);
+        paint.mWidth = 12.3f;
+
+        assertEquals(13, span.getSize(paint, "text", 0, 1, null));
+        assertEquals(13, span.getSize(paint, "text", 0, 1, null));
+        assertEquals(1, paint.mMeasureCount);
+
+        paint.setTextSize(24f);
+        paint.mWidth = 18.1f;
+        assertEquals(19, span.getSize(paint, "text", 0, 1, null));
+        assertEquals(19, span.getSize(paint, "text", 0, 1, null));
+        assertEquals(2, paint.mMeasureCount);
+
+        paint.setTextSize(16f);
+        assertEquals(13, span.getSize(paint, "text", 0, 1, null));
+        assertEquals(2, paint.mMeasureCount);
+    }
+
+    @Test
+    public void testEllipsisSpan_invalidatesCacheOnTypefaceChange() {
+        EllipsisSpan span = new EllipsisSpan();
+        MeasuringPaint paint = new MeasuringPaint();
+        paint.setTextSize(16f);
+        paint.mWidth = 12.3f;
+        assertEquals(13, span.getSize(paint, "text", 0, 1, null));
+
+        paint.setTextSize(24f);
+        paint.mWidth = 18.1f;
+        assertEquals(19, span.getSize(paint, "text", 0, 1, null));
+        assertEquals(2, paint.mMeasureCount);
+
+        paint.setTypeface(Typeface.MONOSPACE);
+        paint.mWidth = 15.0f;
+        assertEquals(15, span.getSize(paint, "text", 0, 1, null));
+        assertEquals(3, paint.mMeasureCount);
+
+        paint.setTextSize(16f);
+        paint.mWidth = 14.0f;
+        assertEquals(14, span.getSize(paint, "text", 0, 1, null));
+        assertEquals(4, paint.mMeasureCount);
+
+        paint.setTypeface(null);
+        paint.mWidth = 12.3f;
+        assertEquals(13, span.getSize(paint, "text", 0, 1, null));
+        assertEquals(5, paint.mMeasureCount);
+    }
+
+    @Test
+    public void testEllipsisSpan_invalidatesCacheOnTextLocaleChange() {
+        EllipsisSpan span = new EllipsisSpan();
+        MeasuringPaint paint = new MeasuringPaint();
+        paint.setTextSize(16f);
+        paint.mWidth = 12.3f;
+        assertEquals(13, span.getSize(paint, "text", 0, 1, null));
+        assertEquals(1, paint.mMeasureCount);
+
+        paint.setTextLocales(LocaleList.forLanguageTags("ar"));
+        paint.mWidth = 14.5f;
+        assertEquals(15, span.getSize(paint, "text", 0, 1, null));
+        assertEquals(15, span.getSize(paint, "text", 0, 1, null));
+        assertEquals(2, paint.mMeasureCount);
+    }
+
+    private InputConnection createInputConnection(EditorInfo info) {
+        mUrlBar.onFocusChanged(
+                /* focused= */ true, /* direction= */ 0, /* previouslyFocusedRect= */ null);
+        InputConnection connection = mUrlBar.onCreateInputConnection(info);
+        assertNotNull(connection);
+        return connection;
+    }
+
+    private List<String> getPrivateImeOptions() {
+        var info = new EditorInfo();
+        createInputConnection(info);
+        if (TextUtils.isEmpty(info.privateImeOptions)) return Collections.emptyList();
+        return Arrays.asList(info.privateImeOptions.split(","));
+    }
+
+    private static Bundle createDownTimeData(long downTimeMs) {
+        var data = new Bundle();
+        data.putLong(ImeActionKeyDownSignal.EXTRA_DOWN_TIME_MS, downTimeMs);
+        return data;
     }
 }

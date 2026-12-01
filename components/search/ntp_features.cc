@@ -16,6 +16,11 @@
 
 namespace ntp_features {
 
+// If enabled, applies the Customize Chrome side panel UI refresh on Desktop
+// and Android desktop. Exposed to WebUI as the `customize-chrome-refresh`
+// attribute on <html> in customize_chrome.html.
+BASE_FEATURE(kCustomizeChromeRefresh, base::FEATURE_DISABLED_BY_DEFAULT);
+
 // If enabled, shows an extension card within the Customize Chrome Side
 // Panel for access to the Chrome Web Store extensions.
 BASE_FEATURE(kCustomizeChromeSidePanelExtensionsCard,
@@ -107,12 +112,6 @@ BASE_FEATURE(kNtpCustomizeChromeAutoOpen, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // If enabled, shows Customize Chrome button on Android.
 BASE_FEATURE(kNtpCustomizeWebUiAndroid, base::FEATURE_DISABLED_BY_DEFAULT);
-
-// When enabled, ChromeContentBrowserClient::OverrideNavigationParams no
-// longer treats NTP-sourced renderer-initiated link clicks as browser-
-// initiated.
-BASE_FEATURE(kNtpDisableBrowserInitiatedLinks,
-             base::FEATURE_ENABLED_BY_DEFAULT);
 
 #if !defined(OFFICIAL_BUILD)
 // If enabled, dummy modules will be shown.
@@ -354,6 +353,17 @@ BASE_FEATURE(kNtpShortcutsReorder, base::FEATURE_DISABLED_BY_DEFAULT);
 // render instead of on the critical loading path.
 BASE_FEATURE(kNtpLazyLoadComposebox, base::FEATURE_DISABLED_BY_DEFAULT);
 
+// If enabled, the customizable widget platform will be rendered on the NTP.
+BASE_FEATURE(kNtpWidgetPlatform, base::FEATURE_DISABLED_BY_DEFAULT);
+
+// If enabled, the Launchpad widget will be shown on the NTP.
+BASE_FEATURE(kNtpLaunchpadWidget, base::FEATURE_DISABLED_BY_DEFAULT);
+
+// If enabled, lazily pins the most recently committed desktop
+// `chrome://new-tab-page/` renderer process per profile for warm reuse,
+// releasing it under moderate or critical memory pressure.
+BASE_FEATURE(kKeepNtpRendererAlive, base::FEATURE_DISABLED_BY_DEFAULT);
+
 const char kNtpModuleIgnoredCriteriaThreshold[] =
     "NtpModuleIgnoredCriteriaThreshold";
 const char kNtpModuleIgnoredHaTSDelayTimeParam[] =
@@ -589,9 +599,6 @@ const base::FeatureParam<base::TimeDelta> kBookmarkBarMinStalenessTimeInterval(
     &ntp_features::kNtpSimplificationBookmarkBar,
     "BookmarkBarMinStalenessTimeInterval",
     base::Days(1));
-
-const base::FeatureParam<bool> kNtpThreadsRailHybridParam{
-    &ntp_features::kNtpThreadsRail, "NtpThreadsRailHybridParam", false};
 
 const base::FeatureParam<int> kNtpThreadsRailPreloadDebounceMsParam{
     &ntp_features::kNtpThreadsRail, "NtpThreadsRailPreloadDebounceMs", 100};

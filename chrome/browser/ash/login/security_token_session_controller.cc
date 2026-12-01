@@ -12,10 +12,12 @@
 #include "ash/constants/notifier_catalogs.h"
 #include "ash/public/cpp/notification_utils.h"
 #include "ash/strings/grit/ash_strings.h"
+#include "base/check.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/memory/ptr_util.h"
 #include "base/notreached.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/syslog_logging.h"
@@ -432,10 +434,6 @@ SecurityTokenSessionController::GetBehaviorFromPrefAndSessionState() const {
 }
 
 void SecurityTokenSessionController::TriggerAction() {
-  if (fullscreen_notification_ && !fullscreen_notification_->IsClosed()) {
-    fullscreen_notification_->CloseWithReason(
-        views::Widget::ClosedReason::kAcceptButtonClicked);
-  }
   Reset();
   switch (behavior_) {
     case Behavior::kIgnore:
@@ -511,14 +509,19 @@ void SecurityTokenSessionController::ExtensionStopsProvidingCertificate() {
                      weak_ptr_factory_.GetWeakPtr()));
 
   if (!notification_seconds_.is_zero()) {
-    fullscreen_notification_ = views::DialogDelegate::CreateDialogWidget(
-        std::make_unique<SecurityTokenSessionRestrictionView>(
-            notification_seconds_,
-            base::BindOnce(&SecurityTokenSessionController::TriggerAction,
-                           weak_ptr_factory_.GetWeakPtr()),
-            behavior_,
-            gaia::ExtractDomainName(primary_user_->GetDisplayEmail())),
-        nullptr, nullptr);
+    auto view = std::make_unique<SecurityTokenSessionRestrictionView>(
+        notification_seconds_,
+        base::BindOnce(&SecurityTokenSessionController::TriggerAction,
+                       weak_ptr_factory_.GetWeakPtr()),
+        behavior_, gaia::ExtractDomainName(primary_user_->GetDisplayEmail()));
+    view->SetOwnershipOfNewWidget(
+        views::Widget::InitParams::CLIENT_OWNS_WIDGET);
+    fullscreen_notification_ =
+        base::WrapUnique(views::DialogDelegate::CreateDialogWidget(
+            std::move(view), nullptr, nullptr));
+    fullscreen_notification_->MakeCloseSynchronous(base::BindOnce(
+        &SecurityTokenSessionController::OnFullscreenNotificationCloseRequested,
+        weak_ptr_factory_.GetWeakPtr()));
     fullscreen_notification_->Show();
   }
 }
@@ -556,13 +559,23 @@ void SecurityTokenSessionController::Reset() {
   action_timer_.Stop();
   session_activation_timer_.Stop();
   extensions_missing_required_certificates_.clear();
-  if (fullscreen_notification_) {
-    if (!fullscreen_notification_->IsClosed()) {
-      fullscreen_notification_->CloseWithReason(
-          views::Widget::ClosedReason::kEscKeyPressed);
-    }
-    fullscreen_notification_ = nullptr;
+  fullscreen_notification_.reset();
+}
+
+void SecurityTokenSessionController::OnFullscreenNotificationCloseRequested(
+    views::Widget::ClosedReason reason) {
+  CHECK(fullscreen_notification_);
+  if (fullscreen_notification_->IsClosed()) {
+    // The native widget was destroyed.
+    fullscreen_notification_.reset();
+    return;
   }
+  // The dialog stays open until the action is triggered or the certificates
+  // are provided again. `views::Widget` consumes the callback on each close
+  // request, so register it again to keep ignoring later requests.
+  fullscreen_notification_->MakeCloseSynchronous(base::BindOnce(
+      &SecurityTokenSessionController::OnFullscreenNotificationCloseRequested,
+      weak_ptr_factory_.GetWeakPtr()));
 }
 
 bool SecurityTokenSessionController::GetNotificationDisplayedKnownUserFlag()
