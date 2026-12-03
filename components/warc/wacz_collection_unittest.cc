@@ -984,65 +984,98 @@ std::string StreamRequest(int format, int position_ms, int buffered_to) {
 
 }  // namespace
 
-// The player asks one URL again and again, counting its requests, its body
-// saying what it has in more ways than ever match exactly. Each request is
-// answered by the next response the capture had, in order; and a player begun
-// again, counting from lower, begins again.
-TEST_F(WaczCollectionTest, AStreamIsFollowedRequestByRequest) {
+// Three responses of a stream, as YouTube's player asks for them (see
+// StreamRequest()): one URL again and again, counting its requests, its body
+// saying what it has in more ways than ever match exactly.
+class WaczCollectionStreamTest : public WaczCollectionTest {
+ protected:
   // Each playback numbered anew by its player ("cpn"), the capture's one way
   // and the replay's another.
-  const auto url = [](int count, std::string_view playback = "AbCdEf012345") {
+  static GURL StreamUrl(int count, std::string_view playback = "AbCdEf012345") {
     return GURL(base::StringPrintf(
         "https://rr1.googlevideo.test/videoplayback?cpn=%s&id=x&rn=%d&ump=1",
         std::string(playback).c_str(), count));
-  };
-  const std::array<std::string_view, 3> answers = {"chunk 0", "chunk 1",
-                                                   "chunk 2"};
-  for (int i = 0; i < 3; ++i) {
-    const std::string body = StreamRequest(251, i * 5000, i);
-    RecordHeader header;
-    header.type = RecordType::kResponse;
-    header.target_uri = url(62 + i).spec();
-    const std::string head = "HTTP/1.1 200 OK\r\n\r\n";
-    std::vector<uint8_t> block = ToBytes(head);
-    const std::vector<uint8_t> answer = ToBytes(answers[i]);
-    block.insert(block.end(), answer.begin(), answer.end());
-    const std::vector<uint8_t> member = AsMember(
-        SerializeRecord(header, block, head.size(), DigestAlgorithm::kSha1));
-    index_ += base::StrCat(
-        {RequestKey(url(62 + i), "POST", "application/x-protobuf", body), " ",
-         base::StringPrintf("2026010112000%d", i), " {\"url\": \"",
-         url(62 + i).spec(),
-         "\", \"status\": \"200\", "
-         "\"method\": \"POST\", \"requestBody\": \"",
-         RequestBodyQuery("application/x-protobuf", body), "\", \"length\": \"",
-         base::NumberToString(member.size()), "\", \"offset\": \"",
-         base::NumberToString(archive_.size()),
-         "\", \"filename\": \"test.warc.gz\"}\n"});
-    archive_.insert(archive_.end(), member.begin(), member.end());
   }
-  std::optional<WaczCollection> collection = Build();
-  ASSERT_TRUE(collection.has_value());
 
-  const auto answer = [&](int count, int position) {
+  // Captures "chunk 0" to "chunk 2", the player counting from `first_count`.
+  void AddStream(int first_count) {
+    const std::array<std::string_view, 3> answers = {"chunk 0", "chunk 1",
+                                                     "chunk 2"};
+    for (int i = 0; i < 3; ++i) {
+      const GURL url = StreamUrl(first_count + i);
+      const std::string body = StreamRequest(251, i * 5000, i);
+      RecordHeader header;
+      header.type = RecordType::kResponse;
+      header.target_uri = url.spec();
+      const std::string head = "HTTP/1.1 200 OK\r\n\r\n";
+      std::vector<uint8_t> block = ToBytes(head);
+      const std::vector<uint8_t> answer = ToBytes(answers[i]);
+      block.insert(block.end(), answer.begin(), answer.end());
+      const std::vector<uint8_t> member = AsMember(
+          SerializeRecord(header, block, head.size(), DigestAlgorithm::kSha1));
+      index_ += base::StrCat(
+          {RequestKey(url, "POST", "application/x-protobuf", body), " ",
+           base::StringPrintf("2026010112000%d", i), " {\"url\": \"",
+           url.spec(),
+           "\", \"status\": \"200\", "
+           "\"method\": \"POST\", \"requestBody\": \"",
+           RequestBodyQuery("application/x-protobuf", body),
+           "\", \"length\": \"", base::NumberToString(member.size()),
+           "\", \"offset\": \"", base::NumberToString(archive_.size()),
+           "\", \"filename\": \"test.warc.gz\"}\n"});
+      archive_.insert(archive_.end(), member.begin(), member.end());
+    }
+  }
+
+  // What `collection` answers the replay's player with for its request
+  // `count`, made at `position`.
+  static std::string Answer(WaczCollection& collection,
+                            int count,
+                            int position) {
     ReplayRequest request;
-    request.url = url(count, "zYxWvU987654");
+    request.url = StreamUrl(count, "zYxWvU987654");
     request.method = "POST";
     request.content_type = "application/x-protobuf";
     // Never what the capture sent: the player has nothing buffered in the
     // way it had, and is never quite where it was.
     request.body = StreamRequest(251, position + 37, 0);
     std::optional<ArchivedResponse> response =
-        collection->Lookup(request, "20260101120000");
+        collection.Lookup(request, "20260101120000");
     return response ? ToString(response->body) : std::string("none");
-  };
-  EXPECT_EQ("chunk 0", answer(5, 0));
-  EXPECT_EQ("chunk 1", answer(6, 4000));
-  EXPECT_EQ("chunk 2", answer(7, 9000));
+  }
+};
+
+// Each request is answered by the next response the capture had, in order;
+// and a player begun again, counting from lower, begins again.
+TEST_F(WaczCollectionStreamTest, AStreamIsFollowedRequestByRequest) {
+  AddStream(62);
+  std::optional<WaczCollection> collection = Build();
+  ASSERT_TRUE(collection.has_value());
+
+  EXPECT_EQ("chunk 0", Answer(*collection, 5, 0));
+  EXPECT_EQ("chunk 1", Answer(*collection, 6, 4000));
+  EXPECT_EQ("chunk 2", Answer(*collection, 7, 9000));
   // Past what the capture had: nothing, not the last again.
-  EXPECT_EQ("none", answer(8, 14000));
+  EXPECT_EQ("none", Answer(*collection, 8, 14000));
   // The page opened again: its player counts from the start.
-  EXPECT_EQ("chunk 0", answer(1, 0));
+  EXPECT_EQ("chunk 0", Answer(*collection, 1, 0));
+}
+
+// A capture begun at the video's start, replayed from its start: each of the
+// player's requests matches one capture outright, but for what the players
+// made up, and that capture is the stream's too. Left out, the first request
+// is answered with the second response, and the player, never given the
+// start of the video, can play none of it.
+TEST_F(WaczCollectionStreamTest, AStreamCountedAsTheCaptureCountedIsFollowed) {
+  AddStream(1);
+  std::optional<WaczCollection> collection = Build();
+  ASSERT_TRUE(collection.has_value());
+
+  EXPECT_EQ("chunk 0", Answer(*collection, 1, 0));
+  EXPECT_EQ("chunk 1", Answer(*collection, 2, 4000));
+  EXPECT_EQ("chunk 2", Answer(*collection, 3, 9000));
+  EXPECT_EQ("none", Answer(*collection, 4, 14000));
+  EXPECT_EQ("chunk 0", Answer(*collection, 1, 0));
 }
 
 }  // namespace

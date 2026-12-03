@@ -8,6 +8,7 @@
 #include <array>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <set>
 #include <tuple>
 #include <utility>
@@ -742,11 +743,12 @@ bool IsCount(std::string_view value) {
 using Query = std::vector<std::pair<std::string, std::string>>;
 
 // The name of the one parameter `asked` and `captured` differ in, setting
-// aside those in `made_up`, if both give it a count: a request counted. Empty
-// otherwise.
-std::string CountedBy(const Query& asked,
-                      const Query& captured,
-                      const std::set<std::string>& made_up) {
+// aside those in `made_up`, if both give it a count: a request counted.
+// Empty where they do not differ at all -- the capture at the request's own
+// count -- and null where they differ otherwise.
+std::optional<std::string> CountedBy(const Query& asked,
+                                     const Query& captured,
+                                     const std::set<std::string>& made_up) {
   const auto kept = [&](const Query& query) {
     Query out;
     for (const auto& field : query) {
@@ -759,7 +761,7 @@ std::string CountedBy(const Query& asked,
   const Query a = kept(asked);
   const Query b = kept(captured);
   if (a.size() != b.size()) {
-    return std::string();
+    return std::nullopt;
   }
   std::string counted;
   for (size_t i = 0; i < a.size(); ++i) {
@@ -768,7 +770,7 @@ std::string CountedBy(const Query& asked,
     }
     if (a[i].first != b[i].first || !counted.empty() || !IsCount(a[i].second) ||
         !IsCount(b[i].second)) {
-      return std::string();
+      return std::nullopt;
     }
     counted = a[i].first;
   }
@@ -810,13 +812,28 @@ const CdxjEntry* WaczCollection::NextInStream(
   }
   std::string counted;
   std::vector<const CdxjEntry*> stream;
+  // The capture the request matches outright, but for what the players made
+  // up, is the one at the request's own count. It is the stream's as much as
+  // the rest: a player begun where the capture's began counts as it counted,
+  // and its first request -- the one answered with the start of the video --
+  // matches the capture's first outright.
+  std::vector<const CdxjEntry*> same_count;
   for (size_t i = 0; i < candidates.size(); ++i) {
     const CdxjEntry* capture = candidates[i];
-    const std::string by = CountedBy(asked, captured[i], made_up);
-    if (!by.empty() && (counted.empty() || by == counted)) {
-      counted = by;
+    const std::optional<std::string> by =
+        CountedBy(asked, captured[i], made_up);
+    if (!by) {
+      continue;
+    }
+    if (by->empty()) {
+      same_count.push_back(capture);
+    } else if (counted.empty() || *by == counted) {
+      counted = *by;
       stream.push_back(capture);
     }
+  }
+  if (!counted.empty()) {
+    stream.insert(stream.end(), same_count.begin(), same_count.end());
   }
   // A count with one capture is no stream to follow.
   if (stream.size() < 2) {
