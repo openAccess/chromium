@@ -425,7 +425,9 @@ std::optional<CompressedIndex> CompressIndex(
   return index;
 }
 
-// One of the capture's archives, as it is being packaged.
+// One of the capture's archives, as it is being packaged. Also one of the
+// files beside them that are packaged as they are (ExtraFiles()), whose name
+// is then its whole path in the WACZ.
 struct Archive {
   base::FilePath path;
   std::string name;
@@ -433,11 +435,82 @@ struct Archive {
   std::string hash;
 };
 
-// Whether the archives in the WACZ at `path` read back as they were written,
-// and its index as many lines as were written into it.
+// The directories a WACZ is made of. A capture's subdirectory of the same name
+// would be packaged over them.
+constexpr std::string_view kWaczDirectories[] = {"archive", "indexes", "pages"};
+
+// The files the embedder left in the capture's subdirectories -- the Markdown
+// of each page, say, in "markdown/" -- each to be packaged under the same
+// path: "markdown/<page>.md". Only one directory down, since that is as deep
+// as WACZ tooling looks for a file the manifest lists (py-wacz matches a
+// file's last two path components). Hidden files and directories are left
+// out, and so is a directory named as one the WACZ itself is made of.
+std::vector<Archive> ExtraFiles(const base::FilePath& directory) {
+  std::vector<Archive> extras;
+  base::FileEnumerator subdirectories(directory, /*recursive=*/false,
+                                      base::FileEnumerator::DIRECTORIES);
+  for (base::FilePath subdirectory = subdirectories.Next();
+       !subdirectory.empty(); subdirectory = subdirectories.Next()) {
+    const std::string directory_name = subdirectory.BaseName().AsUTF8Unsafe();
+    if (directory_name.starts_with('.') ||
+        std::ranges::find(kWaczDirectories, directory_name) !=
+            std::end(kWaczDirectories)) {
+      continue;
+    }
+    base::FileEnumerator files(subdirectory, /*recursive=*/false,
+                               base::FileEnumerator::FILES);
+    for (base::FilePath path = files.Next(); !path.empty();
+         path = files.Next()) {
+      const std::string name = path.BaseName().AsUTF8Unsafe();
+      if (!name.starts_with('.')) {
+        extras.push_back({path, base::StrCat({directory_name, "/", name})});
+      }
+    }
+  }
+  std::ranges::sort(extras, {}, &Archive::name);
+  return extras;
+}
+
+// Whether the entry `name` of the WACZ `reader` reads is stored, `length`
+// bytes long, and reads back with the SHA-256 `hash`.
+bool ReadsBack(WaczReader& reader,
+               const std::string& name,
+               uint64_t length,
+               const std::string& hash,
+               const base::FilePath& path) {
+  const WaczReader::Entry* entry = reader.Find(name);
+  if (!entry || !entry->stored || entry->uncompressed_size != length) {
+    LOG(ERROR) << "WACZ packaging: " << name << " missing from "
+               << path.value();
+    return false;
+  }
+  crypto::hash::Hasher hasher(crypto::hash::HashKind::kSha256);
+  for (uint64_t read = 0; read < length;) {
+    const uint64_t want = std::min<uint64_t>(kCopySize, length - read);
+    std::optional<std::vector<uint8_t>> piece =
+        reader.ReadAt(*entry, read, want);
+    if (!piece || piece->size() != want) {
+      LOG(ERROR) << "WACZ packaging: cannot read back " << name;
+      return false;
+    }
+    hasher.Update(*piece);
+    read += want;
+  }
+  if (Sha256Label(hasher) != hash) {
+    LOG(ERROR) << "WACZ packaging: " << name << " reads back changed from "
+               << path.value();
+    return false;
+  }
+  return true;
+}
+
+// Whether the archives in the WACZ at `path`, and the files packaged beside
+// them, read back as they were written, and its index as many lines as were
+// written into it.
 bool Verify(const base::FilePath& path,
             const std::vector<Archive>& archives,
-            size_t index_lines) {
+            size_t index_lines,
+            const std::vector<Archive>& extras = {}) {
   std::optional<WaczReader> reader = WaczReader::Open(
       base::File(path, base::File::FLAG_OPEN | base::File::FLAG_READ));
   if (!reader) {
@@ -445,30 +518,13 @@ bool Verify(const base::FilePath& path,
     return false;
   }
   for (const Archive& archive : archives) {
-    const WaczReader::Entry* entry =
-        reader->Find(base::StrCat({"archive/", archive.name}));
-    if (!entry || !entry->stored ||
-        entry->uncompressed_size != archive.length) {
-      LOG(ERROR) << "WACZ packaging: " << archive.name << " missing from "
-                 << path.value();
+    if (!ReadsBack(*reader, base::StrCat({"archive/", archive.name}),
+                   archive.length, archive.hash, path)) {
       return false;
     }
-    crypto::hash::Hasher hasher(crypto::hash::HashKind::kSha256);
-    for (uint64_t read = 0; read < archive.length;) {
-      const uint64_t want =
-          std::min<uint64_t>(kCopySize, archive.length - read);
-      std::optional<std::vector<uint8_t>> piece =
-          reader->ReadAt(*entry, read, want);
-      if (!piece || piece->size() != want) {
-        LOG(ERROR) << "WACZ packaging: cannot read back " << archive.name;
-        return false;
-      }
-      hasher.Update(*piece);
-      read += want;
-    }
-    if (Sha256Label(hasher) != archive.hash) {
-      LOG(ERROR) << "WACZ packaging: " << archive.name
-                 << " reads back changed from " << path.value();
+  }
+  for (const Archive& extra : extras) {
+    if (!ReadsBack(*reader, extra.name, extra.length, extra.hash, path)) {
       return false;
     }
   }
@@ -488,7 +544,9 @@ bool WriteWacz(const base::FilePath& path,
                std::string_view pages,
                std::string_view software,
                std::string_view title,
-               std::vector<Archive>& written) {
+               const std::vector<Archive>& extras,
+               std::vector<Archive>& written,
+               std::vector<Archive>& extras_written) {
   std::optional<CompressedIndex> index = CompressIndex(lines);
   if (!index) {
     return false;
@@ -536,6 +594,25 @@ bool WriteWacz(const base::FilePath& path,
   }
   if (!add("pages/pages.jsonl", base::as_byte_span(pages))) {
     return false;
+  }
+  // Stored, as everything here is, and listed in the manifest like the rest.
+  for (const Archive& extra : extras) {
+    base::File source(extra.path,
+                      base::File::FLAG_OPEN | base::File::FLAG_READ);
+    const int64_t length = source.IsValid() ? source.GetLength() : -1;
+    std::optional<std::string> hash =
+        length >= 0 ? zip.AddFile(extra.name, source,
+                                  static_cast<uint64_t>(length))
+                    : std::nullopt;
+    if (!hash) {
+      LOG(ERROR) << "WACZ packaging: cannot copy " << extra.path.value();
+      return false;
+    }
+    Archive copied = extra;
+    copied.length = static_cast<uint64_t>(length);
+    copied.hash = *hash;
+    resources.push_back({extra.name, *hash, copied.length});
+    extras_written.push_back(std::move(copied));
   }
 
   const std::string package =
@@ -639,9 +716,12 @@ std::optional<base::FilePath> PackageCapture(const base::FilePath& directory,
   const base::FilePath wacz =
       directory.Append(directory.BaseName().AddExtensionASCII("wacz"));
   const base::FilePath partial = wacz.AddExtensionASCII(kPartialSuffix);
+  const std::vector<Archive> extras = ExtraFiles(directory);
   std::vector<Archive> written;
-  if (!WriteWacz(partial, archives, lines, pages, software, title, written) ||
-      !Verify(partial, written, lines.size())) {
+  std::vector<Archive> extras_written;
+  if (!WriteWacz(partial, archives, lines, pages, software, title, extras,
+                 written, extras_written) ||
+      !Verify(partial, written, lines.size(), extras_written)) {
     base::DeleteFile(partial);
     return std::nullopt;
   }
@@ -651,10 +731,23 @@ std::optional<base::FilePath> PackageCapture(const base::FilePath& directory,
     return std::nullopt;
   }
   // Every archive is now in the WACZ, byte for byte; the loose copies are
-  // duplicates.
+  // duplicates. So are the files packaged beside them, and the directories
+  // they leave empty.
   for (const Archive& archive : written) {
     if (!base::DeleteFile(archive.path)) {
       LOG(WARNING) << "WACZ packaging: cannot remove " << archive.path.value();
+    }
+  }
+  for (const Archive& extra : extras_written) {
+    if (!base::DeleteFile(extra.path)) {
+      LOG(WARNING) << "WACZ packaging: cannot remove " << extra.path.value();
+    }
+  }
+  for (const Archive& extra : extras_written) {
+    const base::FilePath subdirectory = extra.path.DirName();
+    if (base::DirectoryExists(subdirectory) &&
+        base::IsDirectoryEmpty(subdirectory)) {
+      base::DeleteFile(subdirectory);
     }
   }
   if (has_pages_file) {

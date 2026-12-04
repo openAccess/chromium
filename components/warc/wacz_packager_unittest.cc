@@ -305,6 +305,83 @@ TEST_F(WaczPackagerTest, AnArchiveCutShortIsLeftAlone) {
   EXPECT_FALSE(base::PathExists(ExpectedWacz().AddExtensionASCII(".partial")));
 }
 
+// What the embedder left in a subdirectory -- each page's Markdown -- is
+// packaged under the same path, listed in the manifest, kept through a
+// retitling, and its loose copy and the emptied directory removed. Hidden
+// files, deeper directories and a directory named for one of the WACZ's own
+// are left where they are.
+TEST_F(WaczPackagerTest, PackagesTheFilesOfItsSubdirectories) {
+  WriteArchive(base::StrCat({kCaptureName, "-00000.warc.gz"}),
+               Response("https://example.org/", "front page"));
+  WritePages(
+      "{\"format\": \"json-pages-1.0\", \"id\": \"pages\"}\n"
+      "{\"id\": \"p1\", \"url\": \"https://example.org/\", "
+      "\"ts\": \"2026-11-18T09:30:15Z\"}\n");
+  const base::FilePath markdown = capture_.AppendASCII("markdown");
+  ASSERT_TRUE(base::CreateDirectory(markdown.AppendASCII("deeper")));
+  ASSERT_TRUE(base::WriteFile(markdown.AppendASCII("p1.md"), "# Front\n"));
+  ASSERT_TRUE(base::WriteFile(markdown.AppendASCII(".hidden"), "x"));
+  ASSERT_TRUE(
+      base::WriteFile(markdown.AppendASCII("deeper").AppendASCII("d.md"), "d"));
+  const base::FilePath archive_directory = capture_.AppendASCII("archive");
+  ASSERT_TRUE(base::CreateDirectory(archive_directory));
+  ASSERT_TRUE(base::WriteFile(archive_directory.AppendASCII("x.warc.gz"), "x"));
+
+  std::optional<base::FilePath> wacz = PackageCapture(capture_, kSoftware);
+  ASSERT_TRUE(wacz);
+  EXPECT_FALSE(base::PathExists(markdown.AppendASCII("p1.md")));
+  EXPECT_TRUE(base::PathExists(markdown.AppendASCII(".hidden")));
+  EXPECT_TRUE(base::PathExists(markdown.AppendASCII("deeper")));
+  EXPECT_TRUE(base::PathExists(archive_directory.AppendASCII("x.warc.gz")));
+
+  for (bool retitled : {false, true}) {
+    if (retitled) {
+      ASSERT_TRUE(RetitleWacz(*wacz, "Renamed"));
+    }
+    std::optional<WaczReader> reader = WaczReader::Open(
+        base::File(*wacz, base::File::FLAG_OPEN | base::File::FLAG_READ));
+    ASSERT_TRUE(reader);
+    const WaczReader::Entry* entry = reader->Find("markdown/p1.md");
+    ASSERT_TRUE(entry) << retitled;
+    EXPECT_TRUE(entry->stored);
+    std::optional<std::vector<uint8_t>> bytes = reader->ReadEntry(*entry);
+    ASSERT_TRUE(bytes);
+    EXPECT_EQ("# Front\n", std::string(bytes->begin(), bytes->end()));
+    EXPECT_FALSE(reader->Find("markdown/.hidden"));
+    EXPECT_FALSE(reader->Find("markdown/deeper/d.md"));
+    EXPECT_FALSE(reader->Find("archive/x.warc.gz"));
+
+    std::optional<std::vector<uint8_t>> package_bytes =
+        reader->ReadEntry(*reader->Find("datapackage.json"));
+    ASSERT_TRUE(package_bytes);
+    std::optional<base::DictValue> package = base::JSONReader::ReadDict(
+        std::string(package_bytes->begin(), package_bytes->end()),
+        base::JSON_PARSE_RFC);
+    ASSERT_TRUE(package);
+    bool listed = false;
+    for (const base::Value& resource : *package->FindList("resources")) {
+      const base::DictValue& dict = resource.GetDict();
+      if (*dict.FindString("path") == "markdown/p1.md") {
+        listed = true;
+        EXPECT_EQ(Sha256Label(*bytes), *dict.FindString("hash"));
+        EXPECT_EQ(8, *dict.FindInt("bytes"));
+      }
+    }
+    EXPECT_TRUE(listed) << retitled;
+  }
+}
+
+// Once its files are packaged, a subdirectory left empty is removed.
+TEST_F(WaczPackagerTest, ASubdirectoryEmptiedByPackagingIsRemoved) {
+  WriteArchive(base::StrCat({kCaptureName, "-00000.warc.gz"}),
+               Response("https://example.org/", "front page"));
+  const base::FilePath markdown = capture_.AppendASCII("markdown");
+  ASSERT_TRUE(base::CreateDirectory(markdown));
+  ASSERT_TRUE(base::WriteFile(markdown.AppendASCII("p1.md"), "# Front\n"));
+  ASSERT_TRUE(PackageCapture(capture_, kSoftware));
+  EXPECT_FALSE(base::PathExists(markdown));
+}
+
 TEST_F(WaczPackagerTest, ADirectoryWithNoArchiveHasNothingToPackage) {
   WritePages("{\"format\": \"json-pages-1.0\", \"id\": \"pages\"}\n");
   EXPECT_FALSE(PackageCapture(capture_, kSoftware));

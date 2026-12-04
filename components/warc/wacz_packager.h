@@ -30,11 +30,19 @@ namespace warc {
 // "datapackage-digest.json". `software` names what made it, for the
 // manifest, and `title`, when not empty, what the person archiving called it.
 //
+// Files the embedder put in a subdirectory of the capture go in too, stored
+// under the same path and listed in the manifest: "markdown/<page>.md", say,
+// for each page's text. Only one directory down (deeper files are left
+// alone), and not a directory named "archive", "indexes" or "pages", nor
+// anything hidden.
+//
 // It is named for the directory and written inside it -- "chrdl-20261118
 // 093000/chrdl-20261118093000.wacz" -- under a temporary name until it is
 // complete. It is then read back, and the WARCs it holds are deleted only
-// once every one of them reads back byte for byte as it was; the loose page
-// list likewise, once the one in the WACZ reads back as it was. Anything short
+// once every one of them reads back byte for byte as it was, and the files
+// from subdirectories with them (and the subdirectories, once empty); the
+// loose page list likewise, once the one in the WACZ reads back as it was.
+// Anything short
 // of that, from an archive that ends partway through a record to a disk that
 // fills, leaves the capture as it was and returns nullopt.
 //
