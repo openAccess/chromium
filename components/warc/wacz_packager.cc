@@ -550,6 +550,37 @@ bool WriteWacz(const base::FilePath& path,
   return zip.Finish();
 }
 
+// Deletes the capture's loose page list, `pages_file`, once the WACZ at
+// `wacz` is known to hold it: when the list it holds reads back as `pages`,
+// what was packaged, and the loose file still says only that. A page the
+// browser listed after the list was read is in the loose file alone, so then
+// the file is kept, as it is when the WACZ can't be read back.
+void RemovePackagedPages(const base::FilePath& wacz,
+                         const base::FilePath& pages_file,
+                         std::string_view pages) {
+  std::optional<WaczReader> reader = WaczReader::Open(
+      base::File(wacz, base::File::FLAG_OPEN | base::File::FLAG_READ));
+  const WaczReader::Entry* entry =
+      reader ? reader->Find("pages/pages.jsonl") : nullptr;
+  std::optional<std::vector<uint8_t>> packaged =
+      entry ? reader->ReadEntry(*entry) : std::nullopt;
+  if (!packaged || base::as_string_view(*packaged) != pages) {
+    LOG(WARNING) << "WACZ packaging: the page list in " << wacz.value()
+                 << " does not read back as packaged; " << pages_file.value()
+                 << " is kept";
+    return;
+  }
+  std::string now;
+  if (!base::ReadFileToString(pages_file, &now) || now != pages) {
+    LOG(WARNING) << "WACZ packaging: " << pages_file.value()
+                 << " changed while it was packaged; it is kept";
+    return;
+  }
+  if (!base::DeleteFile(pages_file)) {
+    LOG(WARNING) << "WACZ packaging: cannot remove " << pages_file.value();
+  }
+}
+
 }  // namespace
 
 std::optional<base::FilePath> PackageCapture(const base::FilePath& directory,
@@ -597,9 +628,11 @@ std::optional<base::FilePath> PackageCapture(const base::FilePath& directory,
   std::ranges::sort(lines);
   lines.erase(std::unique(lines.begin(), lines.end()), lines.end());
 
+  const base::FilePath pages_file = directory.AppendASCII(kPagesFileName);
   std::string pages;
-  if (!base::ReadFileToString(directory.AppendASCII(kPagesFileName), &pages) ||
-      pages.empty()) {
+  const bool has_pages_file =
+      base::ReadFileToString(pages_file, &pages) && !pages.empty();
+  if (!has_pages_file) {
     pages = kEmptyPageList;
   }
 
@@ -623,6 +656,9 @@ std::optional<base::FilePath> PackageCapture(const base::FilePath& directory,
     if (!base::DeleteFile(archive.path)) {
       LOG(WARNING) << "WACZ packaging: cannot remove " << archive.path.value();
     }
+  }
+  if (has_pages_file) {
+    RemovePackagedPages(wacz, pages_file, pages);
   }
   return wacz;
 }

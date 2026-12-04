@@ -98,7 +98,8 @@ class WaczPackagerTest : public testing::Test {
 };
 
 // What the browser wrote, across a rotation, is served from the WACZ it is
-// packaged into -- and the loose archives are gone, since the WACZ holds them.
+// packaged into -- and the loose archives and page list are gone, since the
+// WACZ holds them.
 TEST_F(WaczPackagerTest, PackagesACaptureThatReplays) {
   std::vector<uint8_t> first = Response("https://example.org/", "front page");
   const std::vector<uint8_t> second_page =
@@ -119,6 +120,7 @@ TEST_F(WaczPackagerTest, PackagesACaptureThatReplays) {
   EXPECT_EQ(ExpectedWacz(), *wacz);
   EXPECT_FALSE(base::PathExists(a));
   EXPECT_FALSE(base::PathExists(b));
+  EXPECT_FALSE(base::PathExists(capture_.AppendASCII("pages.jsonl")));
   EXPECT_FALSE(base::PathExists(wacz->AddExtensionASCII(".partial")));
 
   std::optional<WaczCollection> collection = Open(*wacz);
@@ -291,8 +293,14 @@ TEST_F(WaczPackagerTest, AnArchiveCutShortIsLeftAlone) {
   const base::FilePath path =
       WriteArchive(base::StrCat({kCaptureName, "-00000.warc.gz"}), archive);
 
+  WritePages(
+      "{\"format\": \"json-pages-1.0\", \"id\": \"pages\"}\n"
+      "{\"id\": \"1\", \"url\": \"https://example.org/\", "
+      "\"ts\": \"2026-11-18T09:30:15Z\", \"title\": \"Front\"}\n");
+
   EXPECT_FALSE(PackageCapture(capture_, kSoftware));
   EXPECT_TRUE(base::PathExists(path));
+  EXPECT_TRUE(base::PathExists(capture_.AppendASCII("pages.jsonl")));
   EXPECT_FALSE(base::PathExists(ExpectedWacz()));
   EXPECT_FALSE(base::PathExists(ExpectedWacz().AddExtensionASCII(".partial")));
 }
