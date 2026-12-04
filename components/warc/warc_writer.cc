@@ -431,7 +431,14 @@ bool WarcWriter::AddRecordWithSpilledBody(
   queued_record.head = std::move(head);
   queued_record.spill = std::move(spill);
   queued_record.body_size = body_size;
-  queued_record.on_written = std::move(on_written);
+  // The file comes back on the caller's sequence, not the file sequence the
+  // record is written on: the caller -- the network service's recorder --
+  // binds this to itself through a weak pointer, and keeps its spill files on
+  // its own sequence.
+  if (on_written) {
+    queued_record.on_written =
+        base::BindPostTaskToCurrentDefault(std::move(on_written));
+  }
   // The bytes are still on their way to the spill file. This task is posted
   // behind every one of those writes, so by the time it runs the record really
   // is complete -- and until then it holds its place in the archive's order.

@@ -344,12 +344,14 @@ TEST_F(WarcWriterTest, SpilledBodyDoesNotCountAgainstTheQueueBudget) {
 }
 
 TEST_F(WarcWriterTest, SpillFileComesBackWhenTheRecordIsDropped) {
-  WarcWriter writer(OpenArchive(), /*max_queued_bytes=*/4,
+  // A writer with no budget sheds every record, so the spilled one is shed
+  // however quickly the file sequence drains. Filling a budget with a record
+  // first raced that drain, and lost it: the record had been written, and
+  // the budget was free again, by the time the spill was made.
+  WarcWriter writer(OpenArchive(), /*max_queued_bytes=*/0,
                     WarcWriter::Compression::kNone);
 
-  // Fill the budget so the spilled record is shed.
-  EXPECT_TRUE(writer.AddRecord(ToBytes("12345678")));
-
+  // The file comes back on this sequence, as the future requires.
   base::test::TestFuture<base::File> returned;
   EXPECT_FALSE(writer.AddRecordWithSpilledBody(ToBytes("HEAD:"),
                                                MakeSpill(writer, "dropped"), 7,

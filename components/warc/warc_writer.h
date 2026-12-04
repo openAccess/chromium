@@ -99,9 +99,10 @@ class WarcWriter {
   // here, so `head` must not already carry one.
   //
   // Only the head counts against the queue's byte budget, since the body never
-  // enters memory. The spill's file is handed to `on_written` once the record
-  // has been written -- or dropped -- so the caller can reuse it; reusing it
-  // any earlier would corrupt a record still being streamed out of it.
+  // enters memory. The spill's file is handed to `on_written`, on the calling
+  // sequence, once the record has been written -- or dropped -- so the caller
+  // can reuse it; reusing it any earlier would corrupt a record still being
+  // streamed out of it.
   bool AddRecordWithSpilledBody(
       std::vector<uint8_t> head,
       std::unique_ptr<WarcBodySpill> spill,
