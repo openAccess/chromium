@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <array>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -757,17 +759,34 @@ std::optional<base::FilePath> PackageCapture(const base::FilePath& directory,
 }
 
 bool RetitleWacz(const base::FilePath& wacz, std::string_view title) {
+  return RewriteWacz(wacz, std::string(title), {});
+}
+
+bool RewriteWacz(const base::FilePath& wacz,
+                 std::optional<std::string> title,
+                 const std::map<std::string, std::string>& entries) {
+  // The archives and their index stay as they are: what is replaced or added
+  // is what describes them.
+  for (const auto& [name, data] : entries) {
+    if (name.empty() || name == "datapackage.json" ||
+        name == "datapackage-digest.json" || name.starts_with("archive/") ||
+        name.starts_with("indexes/")) {
+      LOG(ERROR) << "WACZ rewriting: " << name << " cannot be given";
+      return false;
+    }
+  }
   std::optional<WaczReader> reader = WaczReader::Open(
       base::File(wacz, base::File::FLAG_OPEN | base::File::FLAG_READ));
   const WaczReader::Entry* manifest_entry =
       reader ? reader->Find("datapackage.json") : nullptr;
   if (!manifest_entry) {
-    LOG(ERROR) << "WACZ retitling: cannot read " << wacz.value();
+    LOG(ERROR) << "WACZ rewriting: cannot read " << wacz.value();
     return false;
   }
   // What the manifest said besides the title, kept: what made the archive,
-  // and when. The sizes and digests it gave are worked out again from what
-  // is copied, which is what they describe.
+  // and when -- and the title too, unless a new one is given. The sizes and
+  // digests it gave are worked out again from what is copied, which is what
+  // they describe.
   std::optional<std::vector<uint8_t>> manifest_bytes =
       reader->ReadEntry(*manifest_entry);
   std::optional<base::DictValue> manifest =
@@ -776,15 +795,19 @@ bool RetitleWacz(const base::FilePath& wacz, std::string_view title) {
                                        base::JSON_PARSE_RFC)
           : std::nullopt;
   if (!manifest) {
-    LOG(ERROR) << "WACZ retitling: no manifest to keep in " << wacz.value();
+    LOG(ERROR) << "WACZ rewriting: no manifest to keep in " << wacz.value();
     return false;
   }
   const std::string* software = manifest->FindString("software");
   const std::string* created = manifest->FindString("created");
+  if (!title) {
+    const std::string* kept = manifest->FindString("title");
+    title = kept ? *kept : std::string();
+  }
   std::optional<WaczCollection> collection = WaczCollection::Open(
       base::File(wacz, base::File::FLAG_OPEN | base::File::FLAG_READ));
   if (!collection) {
-    LOG(ERROR) << "WACZ retitling: cannot read the index of " << wacz.value();
+    LOG(ERROR) << "WACZ rewriting: cannot read the index of " << wacz.value();
     return false;
   }
 
@@ -792,7 +815,7 @@ bool RetitleWacz(const base::FilePath& wacz, std::string_view title) {
   base::File file(partial, base::File::FLAG_CREATE_ALWAYS |
                                base::File::FLAG_WRITE | base::File::FLAG_READ);
   if (!file.IsValid()) {
-    LOG(ERROR) << "WACZ retitling: cannot create " << partial.value();
+    LOG(ERROR) << "WACZ rewriting: cannot create " << partial.value();
     return false;
   }
   const auto fail = [&] {
@@ -803,11 +826,38 @@ bool RetitleWacz(const base::FilePath& wacz, std::string_view title) {
                                base::Time::Now());
   std::vector<Resource> resources;
   std::vector<Archive> archives;
+  // What was given, as written, to be read back with the archives.
+  std::vector<Archive> given;
+  std::set<std::string> written;
   std::string pages;
-  // Everything but the manifest and its digest, in the order it was in.
+  const auto add_given = [&](const std::string& name,
+                             const std::string& data) -> bool {
+    std::optional<std::string> hash = zip->Add(name, base::as_byte_span(data));
+    if (!hash) {
+      LOG(ERROR) << "WACZ rewriting: cannot write " << name << " into "
+                 << partial.value();
+      return false;
+    }
+    if (name == "pages/pages.jsonl") {
+      pages = data;
+    }
+    written.insert(name);
+    given.push_back({base::FilePath(), name, data.size(), *hash});
+    resources.push_back({name, std::move(*hash), data.size()});
+    return true;
+  };
+  // Everything but the manifest and its digest, in the order it was in, with
+  // what was given in place of what it replaces.
   for (const WaczReader::Entry* entry : reader->FindAllWithPrefix("")) {
     if (entry->name == "datapackage.json" ||
         entry->name == "datapackage-digest.json") {
+      continue;
+    }
+    if (auto replacement = entries.find(entry->name);
+        replacement != entries.end()) {
+      if (!add_given(replacement->first, replacement->second)) {
+        return fail();
+      }
       continue;
     }
     std::optional<std::string> hash;
@@ -827,7 +877,7 @@ bool RetitleWacz(const base::FilePath& wacz, std::string_view title) {
       hash = zip->Add(entry->name, *whole);
     }
     if (!hash) {
-      LOG(ERROR) << "WACZ retitling: cannot copy " << entry->name << " of "
+      LOG(ERROR) << "WACZ rewriting: cannot copy " << entry->name << " of "
                  << wacz.value();
       return fail();
     }
@@ -846,9 +896,15 @@ bool RetitleWacz(const base::FilePath& wacz, std::string_view title) {
     resources.push_back(
         {entry->name, std::move(*hash), entry->uncompressed_size});
   }
+  // And what was given that is new, after the rest.
+  for (const auto& [name, data] : entries) {
+    if (!written.contains(name) && !add_given(name, data)) {
+      return fail();
+    }
+  }
 
   const std::string package = DataPackage(
-      resources, software ? *software : std::string_view(), title,
+      resources, software ? *software : std::string_view(), *title,
       created ? *created : Rfc3339(base::Time::Now()), FirstPage(pages));
   const std::string digest =
       base::StrCat({"{\n  \"path\": \"datapackage.json\",\n  \"hash\": ",
@@ -864,11 +920,11 @@ bool RetitleWacz(const base::FilePath& wacz, std::string_view title) {
   const size_t index_lines = collection->index().size();
   collection.reset();
   reader.reset();
-  if (!Verify(partial, archives, index_lines)) {
+  if (!Verify(partial, archives, index_lines, given)) {
     return fail();
   }
   if (!base::ReplaceFile(partial, wacz, nullptr)) {
-    LOG(ERROR) << "WACZ retitling: cannot replace " << wacz.value();
+    LOG(ERROR) << "WACZ rewriting: cannot replace " << wacz.value();
     return fail();
   }
   return true;

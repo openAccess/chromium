@@ -5,7 +5,9 @@
 #ifndef COMPONENTS_WARC_WACZ_PACKAGER_H_
 #define COMPONENTS_WARC_WACZ_PACKAGER_H_
 
+#include <map>
 #include <optional>
+#include <string>
 #include <string_view>
 
 #include "base/files/file_path.h"
@@ -60,6 +62,21 @@ std::optional<base::FilePath> PackageCapture(const base::FilePath& directory,
 //
 // Blocks for as long as copying the WACZ takes.
 bool RetitleWacz(const base::FilePath& wacz, std::string_view title);
+
+// Rewrites the WACZ at `wacz` with `entries` -- each a path in the WACZ and
+// what it holds -- in place of the entries of those paths, or added where it
+// has none: a page list with each page's text, say, and each page's Markdown.
+// The title becomes `title` if one is given, and stays as it was otherwise;
+// everything else is kept, the archives and their index byte for byte. The
+// archives, their index and the manifest cannot be given. As RetitleWacz(),
+// it is written afresh beside itself, read back -- what was given with the
+// rest -- and only then put in place of the original. Returns false, leaving
+// it as it was, if any of that fails.
+//
+// Blocks for as long as copying the WACZ takes.
+bool RewriteWacz(const base::FilePath& wacz,
+                 std::optional<std::string> title,
+                 const std::map<std::string, std::string>& entries);
 
 }  // namespace warc
 

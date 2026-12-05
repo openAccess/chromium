@@ -371,6 +371,67 @@ TEST_F(WaczPackagerTest, PackagesTheFilesOfItsSubdirectories) {
   }
 }
 
+// Rewritten with a new page list and a file added: the page list and the file
+// are as given and listed in the manifest, the title and the archives are as
+// they were, and the archive still replays. The archives and the manifest
+// cannot be given.
+TEST_F(WaczPackagerTest, ARewrittenArchiveHoldsWhatWasGivenAndKeepsTheRest) {
+  const std::vector<uint8_t> archive =
+      Response("https://example.org/", "front page");
+  WriteArchive(base::StrCat({kCaptureName, "-00000.warc.gz"}), archive);
+  WritePages(
+      "{\"format\": \"json-pages-1.0\", \"id\": \"pages\"}\n"
+      "{\"id\": \"p1\", \"url\": \"https://example.org/\", "
+      "\"ts\": \"2026-11-18T09:30:15Z\"}\n");
+  std::optional<base::FilePath> wacz =
+      PackageCapture(capture_, kSoftware, "Front pages");
+  ASSERT_TRUE(wacz);
+
+  const std::string pages =
+      "{\"format\": \"json-pages-1.0\", \"id\": \"pages\"}\n"
+      "{\"id\": \"p1\", \"url\": \"https://example.org/\", "
+      "\"ts\": \"2026-11-18T09:30:15Z\", \"text\": \"front page\"}\n";
+  ASSERT_TRUE(RewriteWacz(*wacz, std::nullopt,
+                          {{"pages/pages.jsonl", pages},
+                           {"markdown/p1.md", "# Front\n"}}));
+  EXPECT_FALSE(RewriteWacz(*wacz, std::nullopt,
+                           {{"archive/other.warc.gz", "x"}}));
+  EXPECT_FALSE(RewriteWacz(*wacz, std::nullopt, {{"datapackage.json", "{}"}}));
+
+  std::optional<WaczReader> reader = WaczReader::Open(
+      base::File(*wacz, base::File::FLAG_OPEN | base::File::FLAG_READ));
+  ASSERT_TRUE(reader);
+  const auto read = [&](const std::string& name) {
+    const WaczReader::Entry* entry = reader->Find(name);
+    std::optional<std::vector<uint8_t>> bytes =
+        entry ? reader->ReadEntry(*entry) : std::nullopt;
+    return bytes ? std::string(bytes->begin(), bytes->end()) : std::string();
+  };
+  EXPECT_EQ(pages, read("pages/pages.jsonl"));
+  EXPECT_EQ("# Front\n", read("markdown/p1.md"));
+  EXPECT_EQ(std::string(archive.begin(), archive.end()),
+            read(base::StrCat({"archive/", kCaptureName, "-00000.warc.gz"})));
+  std::optional<base::DictValue> package = base::JSONReader::ReadDict(
+      read("datapackage.json"), base::JSON_PARSE_RFC);
+  ASSERT_TRUE(package);
+  EXPECT_EQ("Front pages", *package->FindString("title"));
+  EXPECT_EQ(kSoftware, *package->FindString("software"));
+  std::vector<std::string> paths;
+  for (const base::Value& resource : *package->FindList("resources")) {
+    paths.push_back(*resource.GetDict().FindString("path"));
+  }
+  EXPECT_EQ((std::vector<std::string>{
+                "indexes/index.cdx.gz", "indexes/index.idx",
+                base::StrCat({"archive/", kCaptureName, "-00000.warc.gz"}),
+                "pages/pages.jsonl", "markdown/p1.md"}),
+            paths);
+
+  std::optional<WaczCollection> collection = Open(*wacz);
+  ASSERT_TRUE(collection);
+  EXPECT_TRUE(
+      collection->Lookup(GURL("https://example.org/"), "20261118093015"));
+}
+
 // Once its files are packaged, a subdirectory left empty is removed.
 TEST_F(WaczPackagerTest, ASubdirectoryEmptiedByPackagingIsRemoved) {
   WriteArchive(base::StrCat({kCaptureName, "-00000.warc.gz"}),
