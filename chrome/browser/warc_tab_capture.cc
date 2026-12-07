@@ -713,14 +713,19 @@ void WarcTabCapture::FetchDocument(const GURL& address) {
       network::SimpleURLLoader::Create(std::move(request), kAnnotation);
   network::SimpleURLLoader* raw = loader.get();
   document_loaders_.push_back(std::move(loader));
-  raw->DownloadToString(web_contents()
-                            ->GetPrimaryMainFrame()
-                            ->GetStoragePartition()
-                            ->GetURLLoaderFactoryForBrowserProcess()
-                            .get(),
-                        base::BindOnce(&WarcTabCapture::OnDocumentFetched,
-                                       base::Unretained(this), raw),
-                        /*max_body_size=*/16 * 1024 * 1024);
+  // The body is archived as it passes through the network service; the copy
+  // kept here is let go unread. DownloadToString() takes no more than
+  // kMaxBoundedStringDownloadSize (a DCHECK in a build with them on), and a
+  // page's HTML document is rarely near it: one larger is not fetched again.
+  raw->DownloadToString(
+      web_contents()
+          ->GetPrimaryMainFrame()
+          ->GetStoragePartition()
+          ->GetURLLoaderFactoryForBrowserProcess()
+          .get(),
+      base::BindOnce(&WarcTabCapture::OnDocumentFetched,
+                     base::Unretained(this), raw),
+      network::SimpleURLLoader::kMaxBoundedStringDownloadSize);
 }
 
 void WarcTabCapture::OnDocumentFetched(network::SimpleURLLoader* loader,
