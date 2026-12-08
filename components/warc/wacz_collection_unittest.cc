@@ -1078,5 +1078,154 @@ TEST_F(WaczCollectionStreamTest, AStreamCountedAsTheCaptureCountedIsFollowed) {
   EXPECT_EQ("chunk 0", Answer(*collection, 1, 0));
 }
 
+// A number as YouTube's UMP stream writes one, for parts of under 16 KiB.
+std::string UmpNumber(uint64_t value) {
+  std::string out;
+  if (value < 0x80) {
+    out.push_back(static_cast<char>(value));
+  } else {
+    out.push_back(static_cast<char>(0x80 | (value & 0x3f)));
+    out.push_back(static_cast<char>(value >> 6));
+  }
+  return out;
+}
+
+std::string UmpPart(uint64_t type, const std::string& payload) {
+  return UmpNumber(type) + UmpNumber(payload.size()) + payload;
+}
+
+constexpr int kAudioFormat = 251;
+constexpr int kVideoFormat = 397;
+
+// A response of YouTube's stream holding `seconds` -- ten of them, from
+// there -- of audio and of video; with the formats' initialization segments
+// for the first ten. Or, for a negative `seconds`, none: a response telling
+// the player to ask again later.
+std::string SabrResponse(int seconds) {
+  std::string out = UmpPart(35, Field(1, 120000) + Field(4, 2000));
+  if (seconds < 0) {
+    return out;
+  }
+  const auto segment = [&](int format, bool init, int sequence, int start_ms,
+                           int duration_ms) {
+    const std::string header =
+        Field(3, format) + Field(8, init ? 1 : 0) + Field(9, sequence) +
+        Field(11, start_ms) + Field(12, duration_ms);
+    out += UmpPart(20, header) +
+           UmpPart(21, base::StringPrintf("format %d from %d", format,
+                                          start_ms)) +
+           UmpPart(22, "");
+  };
+  if (seconds == 0) {
+    segment(kAudioFormat, true, 0, 0, 0);
+    segment(kVideoFormat, true, 0, 0, 0);
+  }
+  segment(kAudioFormat, false, seconds / 10 + 1, seconds * 1000, 10000);
+  segment(kVideoFormat, false, seconds / 5 + 1, seconds * 1000, 5000);
+  segment(kVideoFormat, false, seconds / 5 + 2, seconds * 1000 + 5000, 5000);
+  return out;
+}
+
+// A request of YouTube's stream: a player at `time_ms` holding seconds
+// [`from_s`, `to_s`) of audio and of video, both multiples of 10. Holding
+// nothing, and playing no format, it is a player beginning.
+std::string SabrRequest(int time_ms, int from_s, int to_s) {
+  std::string out = Field(1, Field(18, 657) + Field(28, time_ms));
+  if (to_s > from_s) {
+    for (int format : {kAudioFormat, kVideoFormat}) {
+      out += Field(2, Field(1, format));
+    }
+    out += Field(3, Field(1, Field(1, kAudioFormat)) + Field(2, from_s * 1000) +
+                        Field(3, (to_s - from_s) * 1000) +
+                        Field(4, from_s / 10 + 1) + Field(5, to_s / 10));
+    out += Field(3, Field(1, Field(1, kVideoFormat)) + Field(2, from_s * 1000) +
+                        Field(3, (to_s - from_s) * 1000) +
+                        Field(4, from_s / 5 + 1) + Field(5, to_s / 5));
+  }
+  return out + Field(5, std::string("config"));
+}
+
+// Two minutes of a video, captured as YouTube streams it (see SabrResponse()):
+// requested by the capture's player playing it from its start, ten seconds at
+// a time, then told to ask again later.
+class WaczCollectionSabrTest : public WaczCollectionTest {
+ protected:
+  static GURL StreamUrl(int count, std::string_view playback = "AbCdEf012345") {
+    return GURL(base::StringPrintf(
+        "https://rr1.googlevideo.test/videoplayback?cpn=%s&id=x&rn=%d&sabr=1",
+        std::string(playback).c_str(), count));
+  }
+
+  void SetUp() override {
+    WaczCollectionTest::SetUp();
+    for (int i = 0; i <= 12; ++i) {
+      const int seconds = i < 12 ? i * 10 : -1;
+      Add(i + 1, SabrRequest(i * 9000, 0, i * 10), SabrResponse(seconds));
+    }
+  }
+
+  void Add(int count, const std::string& request, const std::string& body) {
+    const GURL url = StreamUrl(count);
+    RecordHeader header;
+    header.type = RecordType::kResponse;
+    header.target_uri = url.spec();
+    const std::string head =
+        "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.yt-ump\r\n\r\n";
+    std::vector<uint8_t> block = ToBytes(head);
+    const std::vector<uint8_t> answer = ToBytes(body);
+    block.insert(block.end(), answer.begin(), answer.end());
+    const std::vector<uint8_t> member = AsMember(
+        SerializeRecord(header, block, head.size(), DigestAlgorithm::kSha1));
+    index_ += base::StrCat(
+        {RequestKey(url, "POST", "application/x-protobuf", request), " ",
+         base::StringPrintf("202601011200%02d", count), " {\"url\": \"",
+         url.spec(),
+         "\", \"status\": \"200\", \"mime\": \"application/vnd.yt-ump\", "
+         "\"method\": \"POST\", \"requestBody\": \"",
+         RequestBodyQuery("application/x-protobuf", request),
+         "\", \"length\": \"", base::NumberToString(member.size()),
+         "\", \"offset\": \"", base::NumberToString(archive_.size()),
+         "\", \"filename\": \"test.warc.gz\"}\n"});
+    archive_.insert(archive_.end(), member.begin(), member.end());
+  }
+
+  // What `collection` answers the replay's player with, asking for the
+  // `count`th time with `request`.
+  static std::optional<std::string> Answer(WaczCollection& collection,
+                                           int count,
+                                           const std::string& request) {
+    ReplayRequest replay;
+    replay.url = StreamUrl(count, "zYxWvU987654");
+    replay.method = "POST";
+    replay.content_type = "application/x-protobuf";
+    replay.body = request;
+    std::optional<ArchivedResponse> response =
+        collection.Lookup(replay, "20260101120000");
+    if (!response) {
+      return std::nullopt;
+    }
+    return ToString(response->body);
+  }
+};
+
+// The player skips to 1:03 holding the first 10 seconds. The capture's next
+// response held 0:10 to 0:20; it is given 1:00 to 1:10. Then it skips back
+// to 0:13, and is given 0:10 to 0:20; then to 3:20, which the capture never
+// had, and is given nothing.
+TEST_F(WaczCollectionSabrTest, APlayerThatSkipsIsGivenWhereItSkippedTo) {
+  std::optional<WaczCollection> collection = Build();
+  ASSERT_TRUE(collection.has_value());
+
+  EXPECT_EQ(SabrResponse(0), Answer(*collection, 1, SabrRequest(0, 0, 0)));
+  EXPECT_EQ(SabrResponse(60),
+            Answer(*collection, 2, SabrRequest(63000, 0, 10)));
+  EXPECT_EQ(SabrResponse(10),
+            Answer(*collection, 3, SabrRequest(13000, 0, 10)));
+  EXPECT_FALSE(Answer(*collection, 4, SabrRequest(200000, 0, 10)).has_value());
+  // Holding the capture's two minutes, it is told to ask again later.
+  EXPECT_EQ(SabrResponse(-1),
+            Answer(*collection, 5, SabrRequest(30000, 0, 120)));
+}
+
 }  // namespace
 }  // namespace warc

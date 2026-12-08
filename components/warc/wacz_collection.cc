@@ -847,6 +847,28 @@ const CdxjEntry* WaczCollection::NextInStream(
            std::tie(b->timestamp, b->filename, b->offset);
   });
 
+  // A stream saying where its player is and what it holds is answered by
+  // that, where its responses say what they hold (see ChooseSabrResponse()).
+  if (request.body) {
+    if (std::optional<SabrPlayer> player = ReadSabrPlayer(*request.body)) {
+      std::vector<const CdxjEntry*> readable;
+      std::vector<std::vector<SabrSegment>> held;
+      for (const CdxjEntry* capture : stream) {
+        if (const std::optional<std::vector<SabrSegment>>& segments =
+                SabrSegmentsOf(*capture)) {
+          readable.push_back(capture);
+          held.push_back(*segments);
+        }
+      }
+      if (std::ranges::any_of(held, [](const std::vector<SabrSegment>& s) {
+            return !s.empty();
+          })) {
+        const std::optional<size_t> chosen = ChooseSabrResponse(*player, held);
+        return chosen ? readable[*chosen] : nullptr;
+      }
+    }
+  }
+
   // Named for the path and the address without its count.
   std::string identity = std::string(key.substr(0, key.find('?')));
   int64_t count = -1;
@@ -879,6 +901,21 @@ const std::vector<std::string>& WaczCollection::CapturedFields(
                                 : capture.request_body_full);
     AddQueryFields(GURL(capture.url), it->second);
     SortUnique(it->second);
+  }
+  return it->second;
+}
+
+const std::optional<std::vector<SabrSegment>>& WaczCollection::SabrSegmentsOf(
+    const CdxjEntry& capture) {
+  auto [it, inserted] = sabr_segments_.try_emplace(&capture);
+  if (inserted) {
+    std::optional<ArchivedResponse> response = Read(capture);
+    std::string mime_type;
+    if (response && response->headers->GetMimeType(&mime_type) &&
+        base::EqualsCaseInsensitiveASCII(mime_type,
+                                         "application/vnd.yt-ump")) {
+      it->second = ReadSabrSegments(response->body);
+    }
   }
   return it->second;
 }

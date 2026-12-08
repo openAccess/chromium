@@ -16,6 +16,7 @@
 #include "base/files/file.h"
 #include "base/memory/scoped_refptr.h"
 #include "components/warc/cdxj.h"
+#include "components/warc/sabr.h"
 #include "components/warc/wacz_reader.h"
 #include "net/http/http_response_headers.h"
 #include "url/gurl.h"
@@ -286,6 +287,12 @@ class WaczCollection {
   // The fields of `capture`'s body and address, read once.
   const std::vector<std::string>& CapturedFields(const CdxjEntry& capture);
 
+  // The segments `capture`'s response holds, where it is a response of
+  // YouTube's stream (see ReadSabrSegments()); nullopt where it is not. Read
+  // once.
+  const std::optional<std::vector<SabrSegment>>& SabrSegmentsOf(
+      const CdxjEntry& capture);
+
   // Of `candidates`, those of the stream `request` is part of -- the same
   // address but for a count, one request after another -- the next of them
   // in the order the capture made them; null when it has had them all.
@@ -297,6 +304,11 @@ class WaczCollection {
   // capture had is the response the capture had next, and a player given the
   // same responses asks in the same order. YouTube streams its video so,
   // counting each request ("rn").
+  //
+  // Unless the stream says where its player is: YouTube's does, and is
+  // answered by where (see ChooseSabrResponse()), since a player that skips
+  // ahead or back asks for what no next response in the capture's order
+  // holds. Null then where the player waits on what the capture never had.
   const CdxjEntry* NextInStream(const ReplayRequest& request,
                                 std::string_view key,
                                 const std::vector<const CdxjEntry*>& candidates,
@@ -338,6 +350,10 @@ class WaczCollection {
 
   // CapturedFields(), by entry.
   std::map<const CdxjEntry*, std::vector<std::string>> captured_fields_;
+
+  // SabrSegmentsOf(), by entry.
+  std::map<const CdxjEntry*, std::optional<std::vector<SabrSegment>>>
+      sabr_segments_;
 
   // Where each stream is (see NextInStream()): the count the last request
   // gave, and the next of its captures to answer with.

@@ -40,6 +40,8 @@ static_library("replay") {
   sources = [
     "request_key.cc",
     "request_key.h",
+    "sabr.cc",
+    "sabr.h",
     "wacz_collection.cc",
     "wacz_collection.h",
     "wacz_url_loader_factory.cc",
@@ -104,6 +106,7 @@ source_set("unit_tests") {
     "gzip_member_reader_unittest.cc",
     "gzip_member_writer_unittest.cc",
     "request_key_unittest.cc",
+    "sabr_unittest.cc",
     "surt_unittest.cc",
     "wacz_collection_unittest.cc",
     "wacz_packager_unittest.cc",
