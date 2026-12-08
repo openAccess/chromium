@@ -32,6 +32,7 @@
 #include "third_party/blink/renderer/core/execution_context/agent.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/fileapi/blob.h"
+#include "third_party/blink/renderer/core/frame/farbling.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/geometry/dom_matrix.h"
@@ -599,7 +600,9 @@ ScriptPromise<Blob> OffscreenCanvas::convertToBlob(
     return EmptyPromise();
   }
 
-  scoped_refptr<StaticBitmapImage> image_bitmap = context_->GetImage();
+  // Read back as a page reads it: varied for the site (farbling.h).
+  scoped_refptr<StaticBitmapImage> image_bitmap =
+      FarbledImage(ExecutionContext::From(script_state), context_->GetImage());
   if (image_bitmap) {
     auto* resolver = MakeGarbageCollected<ScriptPromiseResolver<Blob>>(
         script_state, exception_state.GetContext());

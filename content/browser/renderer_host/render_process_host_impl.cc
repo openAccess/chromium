@@ -3914,6 +3914,10 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
   // Propagate the following switches to the renderer command line (along
   // with any associated values) if present in the browser command line.
   static const char* const kSwitchNames[] = {
+      // The key a page's readings of the machine are varied by, made new at
+      // each start (blink's farbling.h). Spelled out: content doesn't depend
+      // on blink's core.
+      "farbling-key",
       switches::kDisableInProcessStackTraces,
       sandbox::policy::switches::kDisableLandlockSandbox,
       sandbox::policy::switches::kDisableSeccompFilterSandbox,

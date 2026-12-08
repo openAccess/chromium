@@ -38,6 +38,7 @@
 #include "third_party/blink/renderer/bindings/modules/v8/v8_union_audiocontextrendersizecategory_unsignedlong.h"
 #include "third_party/blink/renderer/core/dom/dom_exception.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+#include "third_party/blink/renderer/core/frame/farbling.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/modules/webaudio/audio_listener.h"
 #include "third_party/blink/renderer/modules/webaudio/deferred_task_handler.h"
@@ -604,6 +605,13 @@ void OfflineAudioContext::OnChunkRendered() {
   Member<AudioBuffer> rendered_buffer = pending_render_targets_.front();
 
   CHECK(rendered_buffer);
+  // Given the page as it reads it: varied for the site, once
+  // (core/frame/farbling.h).
+  for (unsigned channel = 0; channel < rendered_buffer->numberOfChannels();
+       ++channel) {
+    FarbleSamples(GetExecutionContext(),
+                  rendered_buffer->getChannelData(channel)->AsSpan());
+  }
   // Keep the target queued across `Resolve()` so synchronous thenable getters
   // can enqueue more chunks without starting a duplicate render.
   resolver->Resolve(rendered_buffer.Get());

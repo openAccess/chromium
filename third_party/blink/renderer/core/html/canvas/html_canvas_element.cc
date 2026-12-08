@@ -71,6 +71,7 @@
 #include "third_party/blink/renderer/core/dom/element_traversal.h"
 #include "third_party/blink/renderer/core/event_type_names.h"
 #include "third_party/blink/renderer/core/fileapi/file.h"
+#include "third_party/blink/renderer/core/frame/farbling.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_frame_client.h"
@@ -1473,7 +1474,9 @@ String HTMLCanvasElement::ToDataURLInternal(
   ImageEncodingMimeType encoding_mime_type =
       ImageEncoderUtils::ToEncodingMimeType(mime_type);
 
-  scoped_refptr<StaticBitmapImage> image_bitmap = Snapshot(source_buffer);
+  // Read back as a page reads it: varied for the site (farbling.h).
+  scoped_refptr<StaticBitmapImage> image_bitmap =
+      FarbledImage(GetExecutionContext(), Snapshot(source_buffer));
   if (image_bitmap) {
     std::unique_ptr<ImageDataBuffer> data_buffer =
         ImageDataBuffer::Create(image_bitmap);
@@ -1576,7 +1579,9 @@ void HTMLCanvasElement::toBlob(V8BlobCallback* callback,
       ImageEncoderUtils::ToEncodingMimeType(mime_type);
 
   CanvasAsyncBlobCreator* async_creator = nullptr;
-  scoped_refptr<StaticBitmapImage> image_bitmap = Snapshot(kBackBuffer);
+  // Read back as a page reads it: varied for the site (farbling.h).
+  scoped_refptr<StaticBitmapImage> image_bitmap =
+      FarbledImage(GetExecutionContext(), Snapshot(kBackBuffer));
   if (image_bitmap) {
     auto* options = ImageEncodeOptions::Create();
     options->setType(ImageEncoderUtils::MimeTypeName(encoding_mime_type));

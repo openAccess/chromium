@@ -35,6 +35,9 @@ specific_include_rules = {
   "history_util\\.cc": [
     "+url/url_util.h"
   ],
+  "farbling\\.cc" : [
+    "+base/command_line.h"
+  ],
   "local_dom_window\\.cc" : [
     "+base/command_line.h"
   ],

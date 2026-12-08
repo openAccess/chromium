@@ -33,6 +33,7 @@
 #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/event_target_names.h"
+#include "third_party/blink/renderer/core/frame/farbling.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/settings.h"
@@ -173,6 +174,13 @@ bool Screen::isExtended() const {
 gfx::Rect Screen::GetRect(bool available) const {
   if (!DomWindow())
     return gfx::Rect();
+  // Varied (farbling.h): a common screen's size that fits the window, all of
+  // it available, rather than the display's.
+  if (const std::optional<gfx::Size> size = FarbledScreenSize(
+          DomWindow(),
+          gfx::Size(DomWindow()->outerWidth(), DomWindow()->outerHeight()))) {
+    return gfx::Rect(*size);
+  }
   LocalFrame* frame = DomWindow()->GetFrame();
   const display::ScreenInfo& screen_info = GetScreenInfo();
   gfx::Rect rect = available ? screen_info.available_rect : screen_info.rect;

@@ -123,6 +123,8 @@ blink_core_sources_frame = [
   "navigation_rate_limiter.h",
   "navigator.cc",
   "navigator.h",
+  "farbling.cc",
+  "farbling.h",
   "navigator_concurrent_hardware.cc",
   "navigator_concurrent_hardware.h",
   "navigator_cpu_performance.cc",

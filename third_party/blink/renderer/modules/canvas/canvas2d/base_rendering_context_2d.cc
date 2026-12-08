@@ -17,6 +17,7 @@
 #include "base/byte_size.h"
 #include "base/check.h"
 #include "base/check_op.h"
+#include "base/compiler_specific.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
@@ -78,6 +79,7 @@
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/dom/events/event.h"
 #include "third_party/blink/renderer/core/dom/node.h"
+#include "third_party/blink/renderer/core/frame/farbling.h"
 #include "third_party/blink/renderer/core/frame/web_feature.h"
 #include "third_party/blink/renderer/core/html/canvas/canvas_font_cache.h"
 #include "third_party/blink/renderer/core/html/canvas/canvas_performance_monitor.h"
@@ -1685,6 +1687,16 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
       SkIRect bounds =
           snapshot->PaintImageForCurrentFrame().GetSkImageInfo().bounds();
       DCHECK(!bounds.intersect(SkIRect::MakeXYWH(sx, sy, sw, sh)));
+    }
+    // Read back as a page reads it: varied for the site (farbling.h).
+    const SkPixmap pixmap = image_data->GetSkPixmap();
+    if (pixmap.colorType() == kRGBA_8888_SkColorType ||
+        pixmap.colorType() == kBGRA_8888_SkColorType) {
+      FarblePixels(GetTopExecutionContext(),
+                   UNSAFE_BUFFERS(
+                       base::span(static_cast<uint8_t*>(pixmap.writable_addr()),
+                                  pixmap.computeByteSize())),
+                   pixmap.alphaType() == kPremul_SkAlphaType);
     }
   }
 

@@ -76,6 +76,7 @@
 #include "third_party/blink/renderer/bindings/modules/v8/v8_webgl_copy_element_image_config.h"
 #include "third_party/blink/renderer/bindings/modules/v8/webgl_any.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+#include "third_party/blink/renderer/core/frame/farbling.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_frame_client.h"
@@ -170,7 +171,6 @@
 #include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/gpu/ganesh/GrTypes.h"
 #include "ui/gfx/geometry/size.h"
-
 
 // Populates parameters from texImage2D except for border, width, height, and
 // depth (which are not present for all texImage2D functions).
@@ -5502,6 +5502,16 @@ void WebGLRenderingContextBase::ReadPixelsHelper(GLint x,
       return;
     }
     ContextGL()->ReadPixels(x, y, width, height, format, type, data);
+  }
+  // Read back as a page reads it: varied for the site (core/frame/farbling.h).
+  if (format == GL_RGBA && type == GL_UNSIGNED_BYTE && width > 0 &&
+      height > 0) {
+    const size_t bytes = std::min<size_t>(
+        static_cast<size_t>(width) * static_cast<size_t>(height) * 4,
+        buffer_size.ValueOrDie());
+    FarblePixels(Host()->GetTopExecutionContext(),
+                 UNSAFE_BUFFERS(base::span(data, bytes)),
+                 /*premultiplied=*/true);
   }
 }
 

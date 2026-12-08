@@ -26,6 +26,7 @@
 #include "third_party/blink/renderer/modules/webaudio/analyser_node.h"
 
 #include "third_party/blink/renderer/bindings/modules/v8/v8_analyser_options.h"
+#include "third_party/blink/renderer/core/frame/farbling.h"
 #include "third_party/blink/renderer/modules/webaudio/analyser_handler.h"
 #include "third_party/blink/renderer/modules/webaudio/audio_graph_tracer.h"
 #include "third_party/blink/renderer/modules/webaudio/base_audio_context.h"
@@ -126,6 +127,8 @@ double AnalyserNode::smoothingTimeConstant() const {
 void AnalyserNode::getFloatFrequencyData(NotShared<DOMFloat32Array> array) {
   GetAnalyserHandler().GetFloatFrequencyData(array.Get(),
                                              context()->currentTime());
+  // Read back as a page reads it: varied for the site (farbling.h).
+  FarbleSamples(GetExecutionContext(), array->AsSpan());
 }
 
 void AnalyserNode::getByteFrequencyData(NotShared<DOMUint8Array> array) {
@@ -135,6 +138,8 @@ void AnalyserNode::getByteFrequencyData(NotShared<DOMUint8Array> array) {
 
 void AnalyserNode::getFloatTimeDomainData(NotShared<DOMFloat32Array> array) {
   GetAnalyserHandler().GetFloatTimeDomainData(array.Get());
+  // Read back as a page reads it: varied for the site (farbling.h).
+  FarbleSamples(GetExecutionContext(), array->AsSpan());
 }
 
 void AnalyserNode::getByteTimeDomainData(NotShared<DOMUint8Array> array) {

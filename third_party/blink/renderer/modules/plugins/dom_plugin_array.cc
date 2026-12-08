@@ -20,8 +20,12 @@
 
 #include "third_party/blink/renderer/modules/plugins/dom_plugin_array.h"
 
+#include <string_view>
+#include <utility>
+
 #include "build/build_config.h"
 #include "third_party/blink/public/common/features.h"
+#include "third_party/blink/renderer/core/frame/farbling.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/navigator.h"
@@ -31,6 +35,7 @@
 #include "third_party/blink/renderer/modules/plugins/navigator_plugins.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
+#include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 
 namespace blink {
@@ -61,6 +66,27 @@ DOMPluginArray::DOMPluginArray(LocalDOMWindow* window) : window_(window) {
     Vector<String> plugins{"PDF Viewer", "Chrome PDF Viewer",
                            "Chromium PDF Viewer", "Microsoft Edge PDF Viewer",
                            "WebKit built-in PDF"};
+    // Varied for the site, as Brave varies it (core/frame/farbling.h): two
+    // more, of made-up names, and all in an order of the site's own.
+    if (const std::optional<uint64_t> seed = FarblingSeed(window)) {
+      constexpr std::string_view kLetters =
+          "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+      for (uint64_t made_up = 0; made_up < 2; ++made_up) {
+        uint64_t draw = FarblingValue(*seed, 10 + made_up);
+        StringBuilder name;
+        const uint64_t length = 7 + draw % 2;
+        for (uint64_t i = 0; i < length; ++i) {
+          draw = FarblingValue(draw, i);
+          name.Append(kLetters[draw % kLetters.size()]);
+        }
+        plugins.push_back(name.ToString());
+      }
+      for (wtf_size_t i = plugins.size() - 1; i > 0; --i) {
+        const wtf_size_t j =
+            static_cast<wtf_size_t>(FarblingValue(*seed, 20 + i) % (i + 1));
+        std::swap(plugins[i], plugins[j]);
+      }
+    }
     for (auto name : plugins) {
       dom_plugins_.push_back(MakeFakePlugin(name, window));
     }
