@@ -4,7 +4,9 @@
 
 #include "components/warc/sabr.h"
 
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/containers/span.h"
@@ -95,7 +97,9 @@ std::string Response(const std::vector<SabrSegment>& segments) {
 SabrSegment Init(int64_t itag) {
   return {.itag = itag, .init = true};
 }
-SabrSegment Segment(int64_t itag, int64_t sequence, int64_t start_ms,
+SabrSegment Segment(int64_t itag,
+                    int64_t sequence,
+                    int64_t start_ms,
                     int64_t duration_ms) {
   return {.itag = itag,
           .sequence = sequence,
@@ -104,8 +108,7 @@ SabrSegment Segment(int64_t itag, int64_t sequence, int64_t start_ms,
 }
 
 std::string FormatId(int64_t itag) {
-  return Field(1, itag) + Field(2, 1796537872966423u) +
-         Field(3, std::string());
+  return Field(1, itag) + Field(2, 1796537872966423u) + Field(3, std::string());
 }
 
 // A request as YouTube's player writes one.
@@ -118,13 +121,23 @@ std::string Request(int64_t time_ms,
     out += Field(2, FormatId(itag));
   }
   for (const SabrBufferedRange& range : buffered) {
-    out += Field(3, Field(1, FormatId(range.itag)) +
-                        Field(2, range.start_ms) +
+    out += Field(3, Field(1, FormatId(range.itag)) + Field(2, range.start_ms) +
                         Field(3, range.duration_ms) + Field(4, range.first) +
                         Field(5, range.last));
   }
   return out + Field(5, std::string("\x0a\x04config")) +
          Field(19, Field(1, std::string("context")));
+}
+
+constexpr uint64_t kFormatMetadata = 42;
+
+// A format's metadata, as it comes with its first segments: where it ends.
+std::string FormatMetadata(int64_t itag, int64_t end_ms, int64_t last) {
+  return Part(kFormatMetadata, Field(1, std::string("abcdefghijk")) +
+                                   Field(2, FormatId(itag)) + Field(3, end_ms) +
+                                   Field(4, last) +
+                                   Field(5, std::string("video/mp4")) +
+                                   Field(9, end_ms) + Field(10, 1000));
 }
 
 void ExpectSegment(const SabrSegment& expected, const SabrSegment& actual) {
@@ -140,51 +153,60 @@ TEST(SabrTest, ReadsTheSegmentsAResponseHolds) {
       Init(kAudio), Init(kVideo), Segment(kAudio, 1, 0, 10001),
       Segment(kVideo, 1, 0, 3104), Segment(kVideo, 2, 3103, 5773)};
   const std::string body = Response(segments);
-  std::optional<std::vector<SabrSegment>> read =
-      ReadSabrSegments(base::as_byte_span(body));
+  std::optional<SabrResponse> read = ReadSabrResponse(base::as_byte_span(body));
   ASSERT_TRUE(read.has_value());
-  ASSERT_EQ(segments.size(), read->size());
+  ASSERT_EQ(segments.size(), read->segments.size());
   for (size_t i = 0; i < segments.size(); ++i) {
-    ExpectSegment(segments[i], (*read)[i]);
+    ExpectSegment(segments[i], read->segments[i]);
   }
 }
 
 // A header that names its format only by its FormatId.
 TEST(SabrTest, ReadsAFormatNamedOnlyByItsFormatId) {
-  const std::string body = Part(
-      kMediaHeader, Field(9, 4) + Field(11, 30001) + Field(12, 10000) +
-                        Field(13, FormatId(kAudio)));
-  std::optional<std::vector<SabrSegment>> read =
-      ReadSabrSegments(base::as_byte_span(body));
+  const std::string body =
+      Part(kMediaHeader, Field(9, 4) + Field(11, 30001) + Field(12, 10000) +
+                             Field(13, FormatId(kAudio)));
+  std::optional<SabrResponse> read = ReadSabrResponse(base::as_byte_span(body));
   ASSERT_TRUE(read.has_value());
-  ASSERT_EQ(1u, read->size());
-  ExpectSegment(Segment(kAudio, 4, 30001, 10000), read->front());
+  ASSERT_EQ(1u, read->segments.size());
+  ExpectSegment(Segment(kAudio, 4, 30001, 10000), read->segments.front());
+}
+
+// Each format's metadata says where it ends; metadata that doesn't read is
+// passed over.
+TEST(SabrTest, ReadsWhereEachFormatEnds) {
+  const std::string body =
+      FormatMetadata(kAudio, 454141, 46) + FormatMetadata(kVideo, 454121, 85) +
+      Part(kFormatMetadata, "\xff\xff") +
+      Response({Init(kAudio), Segment(kAudio, 1, 0, 10001)});
+  std::optional<SabrResponse> read = ReadSabrResponse(base::as_byte_span(body));
+  ASSERT_TRUE(read.has_value());
+  EXPECT_EQ((std::map<int64_t, int64_t>{{kAudio, 454141}, {kVideo, 454121}}),
+            read->format_ends_ms);
+  EXPECT_EQ(2u, read->segments.size());
 }
 
 // What a server says when the player has enough: when to ask again, and
 // nothing else.
 TEST(SabrTest, AResponseHoldingNoSegmentsHoldsNone) {
   const std::string body = Response({});
-  std::optional<std::vector<SabrSegment>> read =
-      ReadSabrSegments(base::as_byte_span(body));
+  std::optional<SabrResponse> read = ReadSabrResponse(base::as_byte_span(body));
   ASSERT_TRUE(read.has_value());
-  EXPECT_TRUE(read->empty());
+  EXPECT_TRUE(read->segments.empty());
 }
 
 // Types and sizes in every length UMP writes them in.
 TEST(SabrTest, ReadsNumbersOfEveryLength) {
-  const std::string header =
-      MediaHeader(0, Segment(kVideo, 7, 60000, 5000));
-  const std::string body =
-      Part(5, std::string(100, 'a')) + Part(300, std::string(200, 'b')) +
-      Part(20000, std::string(20000, 'c')) +
-      Part(3000000, std::string(2200000, 'd')) + Part(300000000, "e") +
-      Part(kMediaHeader, header);
-  std::optional<std::vector<SabrSegment>> read =
-      ReadSabrSegments(base::as_byte_span(body));
+  const std::string header = MediaHeader(0, Segment(kVideo, 7, 60000, 5000));
+  const std::string body = Part(5, std::string(100, 'a')) +
+                           Part(300, std::string(200, 'b')) +
+                           Part(20000, std::string(20000, 'c')) +
+                           Part(3000000, std::string(2200000, 'd')) +
+                           Part(300000000, "e") + Part(kMediaHeader, header);
+  std::optional<SabrResponse> read = ReadSabrResponse(base::as_byte_span(body));
   ASSERT_TRUE(read.has_value());
-  ASSERT_EQ(1u, read->size());
-  ExpectSegment(Segment(kVideo, 7, 60000, 5000), read->front());
+  ASSERT_EQ(1u, read->segments.size());
+  ExpectSegment(Segment(kVideo, 7, 60000, 5000), read->segments.front());
 }
 
 TEST(SabrTest, WhatIsNotAUmpStreamHoldsNothing) {
@@ -194,17 +216,16 @@ TEST(SabrTest, WhatIsNotAUmpStreamHoldsNothing) {
         Part(kNextRequestPolicy, "policy").substr(0, 5),
         // A header that does not read.
         Part(kMediaHeader, "\xff\xff")}) {
-    EXPECT_FALSE(ReadSabrSegments(base::as_byte_span(body)).has_value())
+    EXPECT_FALSE(ReadSabrResponse(base::as_byte_span(body)).has_value())
         << body;
   }
 }
 
 TEST(SabrTest, ReadsWhereThePlayerIsAndWhatItHolds) {
-  const std::string body =
-      Request(175806, {kAudio, kVideo},
-              {{kAudio, 0, 300001, 1, 30},
-               {kVideo, 0, 8875, 1, 2},
-               {kVideo, 3103, 292492, 2, 55}});
+  const std::string body = Request(175806, {kAudio, kVideo},
+                                   {{kAudio, 0, 300001, 1, 30},
+                                    {kVideo, 0, 8875, 1, 2},
+                                    {kVideo, 3103, 292492, 2, 55}});
   std::optional<SabrPlayer> player = ReadSabrPlayer(body);
   ASSERT_TRUE(player.has_value());
   EXPECT_EQ(175806, player->time_ms);
@@ -240,12 +261,11 @@ TEST(SabrTest, ReadsAFormatGivenAsANumber) {
 
 TEST(SabrTest, WhatIsNotARequestDescribesNoPlayer) {
   const std::string request = Request(5000, {kAudio}, {});
-  for (const std::string& body :
-       {std::string(), std::string("hello"),
-        // No player state.
-        Field(5, std::string("config")),
-        // Cut short.
-        request.substr(0, request.size() - 3)}) {
+  for (const std::string& body : {std::string(), std::string("hello"),
+                                  // No player state.
+                                  Field(5, std::string("config")),
+                                  // Cut short.
+                                  request.substr(0, request.size() - 3)}) {
     EXPECT_FALSE(ReadSabrPlayer(body).has_value()) << body;
   }
 }
@@ -259,18 +279,23 @@ TEST(SabrTest, WhatIsNotARequestDescribesNoPlayer) {
 class SabrChoiceTest : public testing::Test {
  protected:
   void SetUp() override {
-    responses_.push_back({Init(kAudio), Init(kVideo),
-                          Segment(kAudio, 1, 0, 10000),
-                          Segment(kVideo, 1, 0, 5000),
-                          Segment(kVideo, 2, 5000, 5000)});
-    responses_.push_back({});
+    responses_.push_back(
+        Holds({Init(kAudio), Init(kVideo), Segment(kAudio, 1, 0, 10000),
+               Segment(kVideo, 1, 0, 5000), Segment(kVideo, 2, 5000, 5000)}));
+    responses_.push_back(SabrResponse());
     for (int k = 1; k < 15; ++k) {
-      responses_.push_back({Segment(kAudio, k + 1, k * 10000, 10000),
-                            Segment(kVideo, 2 * k + 1, k * 10000, 5000),
-                            Segment(kVideo, 2 * k + 2, k * 10000 + 5000,
-                                    5000)});
-      responses_.push_back({});
+      responses_.push_back(
+          Holds({Segment(kAudio, k + 1, k * 10000, 10000),
+                 Segment(kVideo, 2 * k + 1, k * 10000, 5000),
+                 Segment(kVideo, 2 * k + 2, k * 10000 + 5000, 5000)}));
+      responses_.push_back(SabrResponse());
     }
+  }
+
+  static SabrResponse Holds(std::vector<SabrSegment> segments) {
+    SabrResponse response;
+    response.segments = std::move(segments);
+    return response;
   }
 
   // A player at `time_ms`, holding the audio and video of seconds
@@ -280,11 +305,10 @@ class SabrChoiceTest : public testing::Test {
     player.time_ms = time_ms;
     player.formats = {kAudio, kVideo};
     if (to_s > from_s) {
-      player.buffered = {
-          {kAudio, from_s * 1000, (to_s - from_s) * 1000, from_s / 10 + 1,
-           to_s / 10},
-          {kVideo, from_s * 1000, (to_s - from_s) * 1000, from_s / 5 + 1,
-           to_s / 5}};
+      player.buffered = {{kAudio, from_s * 1000, (to_s - from_s) * 1000,
+                          from_s / 10 + 1, to_s / 10},
+                         {kVideo, from_s * 1000, (to_s - from_s) * 1000,
+                          from_s / 5 + 1, to_s / 5}};
     }
     return player;
   }
@@ -293,7 +317,7 @@ class SabrChoiceTest : public testing::Test {
     return ChooseSabrResponse(player, responses_);
   }
 
-  std::vector<std::vector<SabrSegment>> responses_;
+  std::vector<SabrResponse> responses_;
 };
 
 TEST_F(SabrChoiceTest, APlayerBeginningIsGivenTheBeginning) {
@@ -337,11 +361,28 @@ TEST_F(SabrChoiceTest, APlayerHoldingEnoughIsToldToAskLater) {
   EXPECT_EQ(29u, Choose(Holding(145000, 0, 150)));
 }
 
-// The capture holds 2:30. A player that skips to 3:20 waits on what no
-// response holds.
+// The capture holds 2:30 of a 10-minute video. A player that skips to 3:20
+// waits on what no response holds.
 TEST_F(SabrChoiceTest, APlayerWaitingOnWhatWasNeverCapturedIsGivenNothing) {
+  responses_[0].format_ends_ms = {{kAudio, 600000}, {kVideo, 600000}};
   EXPECT_FALSE(Choose(Holding(200000, 0, 150)).has_value());
   EXPECT_FALSE(Choose(Holding(200000, 0, 20)).has_value());
+}
+
+// The video ends at 2:30, its formats apart: the video 20 ms before the
+// audio. A player at the audio's end holds nothing of the video there, and
+// no capture covers it; but the video has ended, and the player waits on
+// nothing. It is told to ask later.
+TEST_F(SabrChoiceTest, APlayerAtTheEndOfTheVideoIsDone) {
+  responses_[28].segments[2].duration_ms = 4980;
+  SabrPlayer player;
+  player.time_ms = 150000;
+  player.formats = {kAudio, kVideo};
+  player.buffered = {{kAudio, 0, 150000, 1, 15}, {kVideo, 0, 149980, 1, 30}};
+  // Not knowing where the video ends, it can't tell.
+  EXPECT_FALSE(Choose(player).has_value());
+  responses_[0].format_ends_ms = {{kAudio, 150000}, {kVideo, 149980}};
+  EXPECT_EQ(29u, Choose(player));
 }
 
 // A player reports a run of video twice, the runs overlapping; it holds the
@@ -360,7 +401,7 @@ TEST_F(SabrChoiceTest, RunsReportedOverlappingAreHeldTogether) {
 // A format the player does not play -- the capture's player switched to
 // another for a while -- is no format to give it.
 TEST_F(SabrChoiceTest, OnlyTheFormatsThePlayerPlaysCount) {
-  responses_.push_back({Segment(398, 1, 100000, 5000)});
+  responses_.push_back(Holds({Segment(398, 1, 100000, 5000)}));
   SabrPlayer player = Holding(103000, 0, 20);
   EXPECT_EQ(20u, Choose(player));
 }

@@ -19,6 +19,9 @@ namespace {
 // The UMP part holding a segment's header. Its segment's bytes follow in
 // parts of their own, which replay hands over as captured and need not read.
 constexpr uint64_t kMediaHeaderPart = 20;
+// The UMP part describing a format, with its first segments: among the rest,
+// where it ends.
+constexpr uint64_t kFormatMetadataPart = 42;
 
 // A protobuf message's fields, one at a time. Only what the wire format
 // itself says: a field's number, and its value as a number or as bytes.
@@ -134,8 +137,7 @@ std::optional<int64_t> FormatOf(const ProtoFields& field) {
 
 // A number in UMP's own encoding: the first byte's leading ones say how many
 // bytes follow, and the rest of it holds the lowest bits.
-std::optional<uint64_t> UmpNumber(base::span<const uint8_t> bytes,
-                                  size_t& at) {
+std::optional<uint64_t> UmpNumber(base::span<const uint8_t> bytes, size_t& at) {
   if (at >= bytes.size()) {
     return std::nullopt;
   }
@@ -219,6 +221,26 @@ std::optional<SabrSegment> ReadMediaHeader(base::span<const uint8_t> part) {
   return segment;
 }
 
+// Where the format a format metadata part describes ends, by its itag and
+// the time; nullopt where it does not say.
+std::optional<std::pair<int64_t, int64_t>> ReadFormatEnd(
+    base::span<const uint8_t> part) {
+  std::optional<int64_t> itag;
+  std::optional<int64_t> end_ms;
+  ProtoFields fields(part);
+  while (fields.Next()) {
+    if (fields.number() == 2 && fields.is_bytes()) {
+      itag = FormatOf(fields);
+    } else if (fields.number() == 3 && fields.is_number()) {
+      end_ms = fields.number_value();
+    }
+  }
+  if (!fields.ok() || !itag || !end_ms) {
+    return std::nullopt;
+  }
+  return std::make_pair(*itag, *end_ms);
+}
+
 // A segment the capture holds, and the first response holding it.
 struct Held {
   int64_t start_ms = 0;
@@ -228,6 +250,13 @@ struct Held {
 
 }  // namespace
 
+SabrResponse::SabrResponse() = default;
+SabrResponse::SabrResponse(const SabrResponse&) = default;
+SabrResponse& SabrResponse::operator=(const SabrResponse&) = default;
+SabrResponse::SabrResponse(SabrResponse&&) = default;
+SabrResponse& SabrResponse::operator=(SabrResponse&&) = default;
+SabrResponse::~SabrResponse() = default;
+
 SabrPlayer::SabrPlayer() = default;
 SabrPlayer::SabrPlayer(const SabrPlayer&) = default;
 SabrPlayer& SabrPlayer::operator=(const SabrPlayer&) = default;
@@ -235,12 +264,11 @@ SabrPlayer::SabrPlayer(SabrPlayer&&) = default;
 SabrPlayer& SabrPlayer::operator=(SabrPlayer&&) = default;
 SabrPlayer::~SabrPlayer() = default;
 
-std::optional<std::vector<SabrSegment>> ReadSabrSegments(
-    base::span<const uint8_t> body) {
+std::optional<SabrResponse> ReadSabrResponse(base::span<const uint8_t> body) {
   if (body.empty()) {
     return std::nullopt;
   }
-  std::vector<SabrSegment> segments;
+  SabrResponse response;
   size_t at = 0;
   while (at < body.size()) {
     const std::optional<uint64_t> type = UmpNumber(body, at);
@@ -257,10 +285,17 @@ std::optional<std::vector<SabrSegment>> ReadSabrSegments(
       if (!segment) {
         return std::nullopt;
       }
-      segments.push_back(*segment);
+      response.segments.push_back(*segment);
+    } else if (*type == kFormatMetadataPart) {
+      // Read for where the format ends, and passed over where it does not
+      // say: a response is no less a response for that.
+      if (std::optional<std::pair<int64_t, int64_t>> end =
+              ReadFormatEnd(part)) {
+        response.format_ends_ms.insert(*end);
+      }
     }
   }
-  return segments;
+  return response;
 }
 
 std::optional<SabrPlayer> ReadSabrPlayer(std::string_view body) {
@@ -328,24 +363,27 @@ std::optional<SabrPlayer> ReadSabrPlayer(std::string_view body) {
 
 std::optional<size_t> ChooseSabrResponse(
     const SabrPlayer& player,
-    const std::vector<std::vector<SabrSegment>>& responses) {
+    const std::vector<SabrResponse>& responses) {
   // A player beginning is given what one begins with.
   if (player.formats.empty() && player.buffered.empty()) {
     for (size_t i = 0; i < responses.size(); ++i) {
-      if (std::ranges::any_of(responses[i], &SabrSegment::init)) {
+      if (std::ranges::any_of(responses[i].segments, &SabrSegment::init)) {
         return i;
       }
     }
   }
 
-  // Each segment the capture holds, by format and number.
+  // Each segment the capture holds, by format and number; and where each
+  // format ends, where the capture says.
   std::map<int64_t, std::map<int64_t, Held>> captured;
+  std::map<int64_t, int64_t> ends;
   for (size_t i = 0; i < responses.size(); ++i) {
-    for (const SabrSegment& segment : responses[i]) {
+    ends.insert(responses[i].format_ends_ms.begin(),
+                responses[i].format_ends_ms.end());
+    for (const SabrSegment& segment : responses[i].segments) {
       if (!segment.init) {
         captured[segment.itag].try_emplace(
-            segment.sequence,
-            Held{segment.start_ms, segment.duration_ms, i});
+            segment.sequence, Held{segment.start_ms, segment.duration_ms, i});
       }
     }
   }
@@ -384,13 +422,15 @@ std::optional<size_t> ChooseSabrResponse(
              now < entry.second.start_ms + entry.second.duration_ms;
     });
     if (here == segments.end()) {
-      // Nothing captured covers where it is. Fine if it holds that part
-      // anyway, to its very end; otherwise it is waiting on what was never
-      // captured.
-      stranded |= std::ranges::none_of(holds, [&](const auto& range) {
-        return range.start_ms <= now &&
-               now <= range.start_ms + range.duration_ms;
-      });
+      // Nothing captured covers where it is. Fine if the format has ended
+      // there, or it holds that part anyway, to its very end; otherwise it
+      // is waiting on what was never captured.
+      const auto end = ends.find(itag);
+      stranded |= !(end != ends.end() && now >= end->second) &&
+                  std::ranges::none_of(holds, [&](const auto& range) {
+                    return range.start_ms <= now &&
+                           now <= range.start_ms + range.duration_ms;
+                  });
       continue;
     }
     // From the segment where it is, past what it holds. Each range holds
@@ -426,7 +466,7 @@ std::optional<size_t> ChooseSabrResponse(
     return std::nullopt;
   }
   for (size_t i = responses.size(); i-- > 0;) {
-    if (responses[i].empty()) {
+    if (responses[i].segments.empty()) {
       return i;
     }
   }

@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <map>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -46,11 +47,26 @@ struct SabrSegment {
   int64_t duration_ms = 0;
 };
 
-// The segments `body` -- a response -- holds, in the order it holds them:
-// empty for a response holding none, such as one telling the player to ask
-// again later. Nullopt where `body` is not a UMP stream.
-std::optional<std::vector<SabrSegment>> ReadSabrSegments(
-    base::span<const uint8_t> body);
+// What one response of a stream holds.
+struct SabrResponse {
+  SabrResponse();
+  SabrResponse(const SabrResponse&);
+  SabrResponse& operator=(const SabrResponse&);
+  SabrResponse(SabrResponse&&);
+  SabrResponse& operator=(SabrResponse&&);
+  ~SabrResponse();
+
+  // Its segments, in the order it holds them: none in a response telling the
+  // player to ask again later.
+  std::vector<SabrSegment> segments;
+  // Where each format ends, by itag, where the response says: a format's
+  // metadata comes with its first segments.
+  std::map<int64_t, int64_t> format_ends_ms;
+};
+
+// What `body` -- a response -- holds, or nullopt where it is not a UMP
+// stream.
+std::optional<SabrResponse> ReadSabrResponse(base::span<const uint8_t> body);
 
 // Segments `first` to `last` of one format, held by a player, covering
 // `start_ms` for `duration_ms`.
@@ -100,9 +116,12 @@ inline constexpr int64_t kSabrReadAheadMs = 120'000;
 // Nullopt where the player waits on part of the video the capture never had:
 // nothing in the archive can give it that, and it is better told so than
 // given a response holding something else, which it would ask for again.
+// A player at or past where a format ends waits on nothing more of it: the
+// formats of a video end apart, a few milliseconds from one another, and a
+// player at the end of the last holds nothing of the others there.
 std::optional<size_t> ChooseSabrResponse(
     const SabrPlayer& player,
-    const std::vector<std::vector<SabrSegment>>& responses);
+    const std::vector<SabrResponse>& responses);
 
 }  // namespace warc
 

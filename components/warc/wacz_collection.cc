@@ -852,16 +852,16 @@ const CdxjEntry* WaczCollection::NextInStream(
   if (request.body) {
     if (std::optional<SabrPlayer> player = ReadSabrPlayer(*request.body)) {
       std::vector<const CdxjEntry*> readable;
-      std::vector<std::vector<SabrSegment>> held;
+      std::vector<SabrResponse> held;
       for (const CdxjEntry* capture : stream) {
-        if (const std::optional<std::vector<SabrSegment>>& segments =
-                SabrSegmentsOf(*capture)) {
+        if (const std::optional<SabrResponse>& response =
+                SabrResponseOf(*capture)) {
           readable.push_back(capture);
-          held.push_back(*segments);
+          held.push_back(*response);
         }
       }
-      if (std::ranges::any_of(held, [](const std::vector<SabrSegment>& s) {
-            return !s.empty();
+      if (std::ranges::any_of(held, [](const SabrResponse& response) {
+            return !response.segments.empty();
           })) {
         const std::optional<size_t> chosen = ChooseSabrResponse(*player, held);
         return chosen ? readable[*chosen] : nullptr;
@@ -905,16 +905,15 @@ const std::vector<std::string>& WaczCollection::CapturedFields(
   return it->second;
 }
 
-const std::optional<std::vector<SabrSegment>>& WaczCollection::SabrSegmentsOf(
+const std::optional<SabrResponse>& WaczCollection::SabrResponseOf(
     const CdxjEntry& capture) {
-  auto [it, inserted] = sabr_segments_.try_emplace(&capture);
+  auto [it, inserted] = sabr_responses_.try_emplace(&capture);
   if (inserted) {
     std::optional<ArchivedResponse> response = Read(capture);
     std::string mime_type;
     if (response && response->headers->GetMimeType(&mime_type) &&
-        base::EqualsCaseInsensitiveASCII(mime_type,
-                                         "application/vnd.yt-ump")) {
-      it->second = ReadSabrSegments(response->body);
+        base::EqualsCaseInsensitiveASCII(mime_type, "application/vnd.yt-ump")) {
+      it->second = ReadSabrResponse(response->body);
     }
   }
   return it->second;

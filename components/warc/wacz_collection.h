@@ -287,11 +287,9 @@ class WaczCollection {
   // The fields of `capture`'s body and address, read once.
   const std::vector<std::string>& CapturedFields(const CdxjEntry& capture);
 
-  // The segments `capture`'s response holds, where it is a response of
-  // YouTube's stream (see ReadSabrSegments()); nullopt where it is not. Read
-  // once.
-  const std::optional<std::vector<SabrSegment>>& SabrSegmentsOf(
-      const CdxjEntry& capture);
+  // What `capture`'s response holds, where it is a response of YouTube's
+  // stream (see ReadSabrResponse()); nullopt where it is not. Read once.
+  const std::optional<SabrResponse>& SabrResponseOf(const CdxjEntry& capture);
 
   // Of `candidates`, those of the stream `request` is part of -- the same
   // address but for a count, one request after another -- the next of them
@@ -351,9 +349,8 @@ class WaczCollection {
   // CapturedFields(), by entry.
   std::map<const CdxjEntry*, std::vector<std::string>> captured_fields_;
 
-  // SabrSegmentsOf(), by entry.
-  std::map<const CdxjEntry*, std::optional<std::vector<SabrSegment>>>
-      sabr_segments_;
+  // SabrResponseOf(), by entry.
+  std::map<const CdxjEntry*, std::optional<SabrResponse>> sabr_responses_;
 
   // Where each stream is (see NextInStream()): the count the last request
   // gave, and the next of its captures to answer with.

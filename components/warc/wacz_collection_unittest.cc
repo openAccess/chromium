@@ -1101,22 +1101,26 @@ constexpr int kVideoFormat = 397;
 // there -- of audio and of video; with the formats' initialization segments
 // for the first ten. Or, for a negative `seconds`, none: a response telling
 // the player to ask again later.
-std::string SabrResponse(int seconds) {
+std::string SabrResponseBody(int seconds) {
   std::string out = UmpPart(35, Field(1, 120000) + Field(4, 2000));
   if (seconds < 0) {
     return out;
   }
   const auto segment = [&](int format, bool init, int sequence, int start_ms,
                            int duration_ms) {
-    const std::string header =
-        Field(3, format) + Field(8, init ? 1 : 0) + Field(9, sequence) +
-        Field(11, start_ms) + Field(12, duration_ms);
-    out += UmpPart(20, header) +
-           UmpPart(21, base::StringPrintf("format %d from %d", format,
-                                          start_ms)) +
-           UmpPart(22, "");
+    const std::string header = Field(3, format) + Field(8, init ? 1 : 0) +
+                               Field(9, sequence) + Field(11, start_ms) +
+                               Field(12, duration_ms);
+    out +=
+        UmpPart(20, header) +
+        UmpPart(21, base::StringPrintf("format %d from %d", format, start_ms)) +
+        UmpPart(22, "");
   };
   if (seconds == 0) {
+    // Each format's metadata: the video is five minutes long.
+    for (int format : {kAudioFormat, kVideoFormat}) {
+      out += UmpPart(42, Field(2, Field(1, format)) + Field(3, 300000));
+    }
     segment(kAudioFormat, true, 0, 0, 0);
     segment(kVideoFormat, true, 0, 0, 0);
   }
@@ -1129,7 +1133,7 @@ std::string SabrResponse(int seconds) {
 // A request of YouTube's stream: a player at `time_ms` holding seconds
 // [`from_s`, `to_s`) of audio and of video, both multiples of 10. Holding
 // nothing, and playing no format, it is a player beginning.
-std::string SabrRequest(int time_ms, int from_s, int to_s) {
+std::string SabrRequestBody(int time_ms, int from_s, int to_s) {
   std::string out = Field(1, Field(18, 657) + Field(28, time_ms));
   if (to_s > from_s) {
     for (int format : {kAudioFormat, kVideoFormat}) {
@@ -1145,7 +1149,8 @@ std::string SabrRequest(int time_ms, int from_s, int to_s) {
   return out + Field(5, std::string("config"));
 }
 
-// Two minutes of a video, captured as YouTube streams it (see SabrResponse()):
+// The first two minutes of a five-minute video, captured as YouTube streams
+// it (see SabrResponseBody()):
 // requested by the capture's player playing it from its start, ten seconds at
 // a time, then told to ask again later.
 class WaczCollectionSabrTest : public WaczCollectionTest {
@@ -1160,7 +1165,8 @@ class WaczCollectionSabrTest : public WaczCollectionTest {
     WaczCollectionTest::SetUp();
     for (int i = 0; i <= 12; ++i) {
       const int seconds = i < 12 ? i * 10 : -1;
-      Add(i + 1, SabrRequest(i * 9000, 0, i * 10), SabrResponse(seconds));
+      Add(i + 1, SabrRequestBody(i * 9000, 0, i * 10),
+          SabrResponseBody(seconds));
     }
   }
 
@@ -1216,15 +1222,20 @@ TEST_F(WaczCollectionSabrTest, APlayerThatSkipsIsGivenWhereItSkippedTo) {
   std::optional<WaczCollection> collection = Build();
   ASSERT_TRUE(collection.has_value());
 
-  EXPECT_EQ(SabrResponse(0), Answer(*collection, 1, SabrRequest(0, 0, 0)));
-  EXPECT_EQ(SabrResponse(60),
-            Answer(*collection, 2, SabrRequest(63000, 0, 10)));
-  EXPECT_EQ(SabrResponse(10),
-            Answer(*collection, 3, SabrRequest(13000, 0, 10)));
-  EXPECT_FALSE(Answer(*collection, 4, SabrRequest(200000, 0, 10)).has_value());
+  EXPECT_EQ(SabrResponseBody(0),
+            Answer(*collection, 1, SabrRequestBody(0, 0, 0)));
+  EXPECT_EQ(SabrResponseBody(60),
+            Answer(*collection, 2, SabrRequestBody(63000, 0, 10)));
+  EXPECT_EQ(SabrResponseBody(10),
+            Answer(*collection, 3, SabrRequestBody(13000, 0, 10)));
+  EXPECT_FALSE(
+      Answer(*collection, 4, SabrRequestBody(200000, 0, 10)).has_value());
   // Holding the capture's two minutes, it is told to ask again later.
-  EXPECT_EQ(SabrResponse(-1),
-            Answer(*collection, 5, SabrRequest(30000, 0, 120)));
+  EXPECT_EQ(SabrResponseBody(-1),
+            Answer(*collection, 5, SabrRequestBody(30000, 0, 120)));
+  // And so it is past the video's end, which the capture says is at 5:00.
+  EXPECT_EQ(SabrResponseBody(-1),
+            Answer(*collection, 6, SabrRequestBody(301000, 0, 120)));
 }
 
 }  // namespace
