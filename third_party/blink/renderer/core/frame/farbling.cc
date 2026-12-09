@@ -60,8 +60,10 @@ const std::optional<uint64_t>& Key() {
 }
 
 // The site a context's readings are varied for: its top-level document's,
-// for a window; its own, for a worker. Written the same way for both, as
-// scheme://registrable-domain.
+// for a window; its own, for a worker. Written the same way for both, as a
+// schemeful site is: scheme://registrable-domain, or scheme://host where
+// there is no registrable domain (an IP address, "localhost"), and never
+// with the port.
 String SiteOf(const ExecutionContext& context) {
   if (const auto* window = DynamicTo<LocalDOMWindow>(context)) {
     return window->GetStorageKey().GetTopLevelSite().Serialize();
@@ -70,11 +72,12 @@ String SiteOf(const ExecutionContext& context) {
   if (!origin) {
     return String();
   }
-  const String domain = origin->RegistrableDomain();
-  if (domain.empty()) {
+  if (origin->IsOpaque()) {
     return origin->ToString();
   }
-  return origin->Protocol() + "://" + domain;
+  const String domain = origin->RegistrableDomain();
+  return origin->Protocol() + "://" +
+         (domain.empty() ? origin->Host() : domain);
 }
 
 }  // namespace
