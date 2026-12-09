@@ -4,6 +4,7 @@
 
 #include "components/warc/warc_writer.h"
 
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <string>
@@ -14,10 +15,13 @@
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
+#include "base/threading/thread.h"
 #include "components/warc/warc_test_util.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -460,10 +464,13 @@ TEST_F(WarcWriterTest, RotationToInvalidFileStopsRecording) {
 TEST_F(WarcWriterTest, RotationRevivesAnArchiveClosedByAWriteFailure) {
   // A read-only handle stands in for a disk that stops accepting writes: the
   // first record fails and closes the archive.
+  // Made first and then opened: base::File won't create a file it can't
+  // write, and says so in a build with DCHECKs.
   const base::FilePath unwritable = PathNamed("unwritable.warc");
-  WarcWriter writer(base::File(unwritable, base::File::FLAG_CREATE_ALWAYS |
-                                               base::File::FLAG_READ),
-                    /*max_queued_bytes=*/1024, WarcWriter::Compression::kNone);
+  ASSERT_TRUE(base::WriteFile(unwritable, ""));
+  WarcWriter writer(
+      base::File(unwritable, base::File::FLAG_OPEN | base::File::FLAG_READ),
+      /*max_queued_bytes=*/1024, WarcWriter::Compression::kNone);
   const base::FilePath second = PathNamed("second.warc");
 
   EXPECT_TRUE(writer.AddRecord(ToBytes("lost with the old file")));
@@ -502,6 +509,59 @@ TEST_F(WarcWriterTest, GzipRotationStartsAFreshMemberSequence) {
       InflateGzipMembers(ReadAt(second));
   ASSERT_TRUE(new_members.has_value());
   EXPECT_EQ(std::vector<std::string>({"third"}), *new_members);
+}
+
+// Where the last Probe was destroyed: nowhere yet, on the sequence it was made
+// on, or elsewhere.
+enum class DestroyedOn { kNowhere, kItsSequence, kElsewhere };
+std::atomic<DestroyedOn> g_probe_destroyed_on{DestroyedOn::kNowhere};
+
+struct Probe {
+  ~Probe() {
+    g_probe_destroyed_on = sequence->RunsTasksInCurrentSequence()
+                               ? DestroyedOn::kItsSequence
+                               : DestroyedOn::kElsewhere;
+  }
+  scoped_refptr<base::SequencedTaskRunner> sequence =
+      base::SequencedTaskRunner::GetCurrentDefault();
+};
+
+// Flush()'s reply can own what belongs to the caller's sequence, as the network
+// service's StopWarcCapture() hands its recorder to it. A flush that finishes
+// after that sequence has shut down must leak the reply, not destroy it on the
+// file sequence: the app quitting while it archives did that, and the
+// recorder's destructor stopped the network service on a sequence check.
+TEST(WarcWriterShutdownTest, AFlushReplyIsNeverDestroyedOffItsSequence) {
+  // The file sequence waits until told, so the caller's sequence is surely gone
+  // by the time the flush is done.
+  base::test::TaskEnvironment task_environment(
+      base::test::TaskEnvironment::ThreadPoolExecutionMode::QUEUED);
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath path = temp_dir.GetPath().AppendASCII("test.warc");
+  g_probe_destroyed_on = DestroyedOn::kNowhere;
+
+  base::Thread caller("caller");
+  ASSERT_TRUE(caller.Start());
+  caller.task_runner()->PostTask(
+      FROM_HERE, base::BindLambdaForTesting([&] {
+        auto writer = std::make_unique<WarcWriter>(
+            base::File(path,
+                       base::File::FLAG_CREATE_ALWAYS | base::File::FLAG_WRITE),
+            /*max_queued_bytes=*/1024, WarcWriter::Compression::kNone);
+        EXPECT_TRUE(writer->AddRecord(ToBytes("record")));
+        writer->Flush(base::BindOnce([](std::unique_ptr<Probe>) {},
+                                     std::make_unique<Probe>()));
+      }));
+  // Runs the task above, then shuts the caller's sequence down.
+  caller.Stop();
+
+  task_environment.RunUntilIdle();
+
+  std::string contents;
+  ASSERT_TRUE(base::ReadFileToString(path, &contents));
+  EXPECT_EQ("record", contents);
+  EXPECT_NE(DestroyedOn::kElsewhere, g_probe_destroyed_on.load());
 }
 
 }  // namespace

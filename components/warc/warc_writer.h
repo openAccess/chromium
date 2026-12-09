@@ -132,6 +132,9 @@ class WarcWriter {
   // complete" observable: the rotation drains first, so by the time `callback`
   // runs the outgoing file has been written, flushed and closed, and whatever
   // indexes or packages that segment may begin reading it.
+  //
+  // `callback` is only ever destroyed on the caller's sequence: if that
+  // sequence has shut down by the time the flush is done, it is leaked.
   void Flush(base::OnceClosure callback);
 
  private:

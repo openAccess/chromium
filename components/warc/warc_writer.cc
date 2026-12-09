@@ -335,11 +335,10 @@ class WarcWriter::FileWriter {
     return true;
   }
 
-  void FlushToDisk(base::OnceClosure callback) {
+  void FlushToDisk() {
     if (file_.IsValid()) {
       file_.Flush();
     }
-    std::move(callback).Run();
   }
 
  private:
@@ -507,11 +506,17 @@ void WarcWriter::Flush(base::OnceClosure callback) {
   file_task_runner_->PostTask(
       FROM_HERE, base::BindOnce(&FileWriter::Flush,
                                 base::Unretained(file_writer_.get()), queue_));
-  file_task_runner_->PostTask(
+  // A reply, not a callback bound to post itself back: the caller's reply can
+  // own what belongs to the caller's sequence -- StopWarcCapture()'s owns the
+  // network service's recorder. If that sequence is shutting down and the reply
+  // can't be posted back to it, PostTaskAndReply() leaks the reply, where a
+  // bound callback would be destroyed here, on the file sequence, and what it
+  // owns with it.
+  file_task_runner_->PostTaskAndReply(
       FROM_HERE,
       base::BindOnce(&FileWriter::FlushToDisk,
-                     base::Unretained(file_writer_.get()),
-                     base::BindPostTaskToCurrentDefault(std::move(callback))));
+                     base::Unretained(file_writer_.get())),
+      std::move(callback));
 }
 
 }  // namespace warc
