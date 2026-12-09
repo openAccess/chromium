@@ -4903,6 +4903,15 @@
       status: "stable"
     },
     {
+      // navigator.connection and the NetworkInformation interface, on as in
+      // Chromium. A browser that leaves network information out of what
+      // pages can read, as Brave does, turns it off with
+      // --disable-blink-features=NetworkInformationApi.
+      name: "NetworkInformationApi",
+      status: "stable",
+      base_feature: "none",
+    },
+    {
       // See crbug.com/521921832
       // Any potential behavioral changes excepting bugfixes from the V2 implementation (including
       // changes to when the histogram is reported, like early-outs in Animation::PreCommit) are behind

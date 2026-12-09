@@ -7,7 +7,7 @@
 [
     ImplementedAs=NetworkInformation
 ] interface mixin NavigatorNetworkInformation {
-    [SameObject, MeasureAs=NetInfo] readonly attribute NetworkInformation connection;
+    [SameObject, MeasureAs=NetInfo, RuntimeEnabled=NetworkInformationApi] readonly attribute NetworkInformation connection;
 };
 
 Navigator includes NavigatorNetworkInformation;
