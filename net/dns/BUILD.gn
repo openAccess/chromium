@@ -55,6 +55,8 @@ source_set("dns") {
     "dns_platform_attempt_factory.h",
     "dns_query.cc",
     "dns_query.h",
+    "dns_recording_observer.cc",
+    "dns_recording_observer.h",
     "dns_reloader.cc",
     "dns_reloader.h",
     "dns_response.cc",

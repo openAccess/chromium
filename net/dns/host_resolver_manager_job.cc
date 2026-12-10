@@ -32,6 +32,7 @@
 #include "net/base/prioritized_dispatcher.h"
 #include "net/base/url_util.h"
 #include "net/dns/dns_client.h"
+#include "net/dns/dns_recording_observer.h"
 #include "net/dns/dns_task_results_manager.h"
 #include "net/dns/dns_transaction.h"
 #include "net/dns/host_cache.h"
@@ -947,6 +948,21 @@ void HostResolverManager::Job::OnSystemTaskComplete(
     // insecure DnsTask.
     resolver_->OnFallbackResolve(dns_task_error_);
     fallback_to_system_task_after_dns_task_ = true;
+  }
+
+  // An archive records the lookups its pages needed: here, what the system's
+  // resolver answered, which is only the addresses (DnsRecordingObserver).
+  if (key_.resolve_context && key_.resolve_context->dns_recording_observer()) {
+    DnsRecordingObserver::SystemAnswer answer;
+    answer.hostname = std::string(key_.host.GetHostnameWithoutBrackets());
+    answer.addresses = addr_list.endpoints();
+    if (!addr_list.dns_aliases().empty()) {
+      answer.canonical_name = addr_list.dns_aliases().front();
+    }
+    answer.net_error = net_error;
+    answer.time = base::Time::Now();
+    key_.resolve_context->dns_recording_observer()->OnSystemAnswer(
+        std::move(answer));
   }
 
   if (ContainsIcannNameCollisionIp(addr_list.endpoints())) {

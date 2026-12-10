@@ -30,6 +30,7 @@
 #include "base/threading/platform_thread.h"
 #include "build/build_config.h"
 #include "components/os_crypt/async/browser/test_utils.h"
+#include "components/warc/warc_record_parser.h"
 #include "components/webrtc/features.h"
 #include "net/base/features.h"
 #include "net/base/ip_address.h"
@@ -44,6 +45,7 @@
 #include "net/dns/dns_client.h"
 #include "net/dns/dns_config.h"
 #include "net/dns/dns_config_service.h"
+#include "net/dns/dns_recording_observer.h"
 #include "net/dns/dns_test_util.h"
 #include "net/dns/dns_util.h"
 #include "net/dns/host_resolver.h"
@@ -54,6 +56,7 @@
 #include "net/http/http_auth_handler_factory.h"
 #include "net/http/http_auth_scheme.h"
 #include "net/http/http_network_session.h"
+#include "net/http/http_raw_request_headers.h"
 #include "net/http/http_transaction_factory.h"
 #include "net/http/transport_security_state.h"
 #include "net/log/file_net_log_observer.h"
@@ -83,6 +86,7 @@
 #include "services/network/test/test_url_loader_client.h"
 #include "services/network/test/test_url_loader_network_observer.h"
 #include "services/network/test/test_utils.h"
+#include "services/network/warc_dns_recorder.h"
 #include "services/service_manager/public/cpp/binder_registry.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -1786,14 +1790,15 @@ void StartWarcCaptureAndWait(
     mojom::NetworkService* service,
     const base::UnguessableToken& id,
     const base::FilePath& path,
-    mojo::PendingRemote<mojom::WarcCaptureObserver> observer = {}) {
+    mojo::PendingRemote<mojom::WarcCaptureObserver> observer = {},
+    bool dns_over_https = false) {
   base::test::TestFuture<void> started;
   service->StartWarcCapture(id, OpenWarcForWriting(path),
                             path.BaseName().AsUTF8Unsafe(),
                             /*compress_records=*/false,
                             /*spill_files=*/{},
-                            /*redact_credentials=*/true, std::move(observer),
-                            started.GetCallback());
+                            /*redact_credentials=*/true, dns_over_https,
+                            std::move(observer), started.GetCallback());
   ASSERT_TRUE(started.Wait());
 }
 
@@ -1841,6 +1846,159 @@ std::string ReadArchive(const base::FilePath& path) {
   std::string contents;
   EXPECT_TRUE(base::ReadFileToString(path, &contents));
   return contents;
+}
+
+// The records of an archive, in order.
+std::vector<warc::ParsedRecord> ParseArchive(const std::string& archive) {
+  std::vector<warc::ParsedRecord> records;
+  base::span<const uint8_t> rest = base::as_byte_span(archive);
+  while (!rest.empty()) {
+    std::optional<warc::ParsedRecord> record = warc::ParseRecord(rest);
+    if (!record) {
+      ADD_FAILURE() << "unparseable record at " << archive.size() - rest.size();
+      break;
+    }
+    rest = rest.subspan(record->size);
+    records.push_back(std::move(*record));
+  }
+  return records;
+}
+
+// A capture records the DNS lookups made for it (WarcDnsRecorder): an answer
+// from the system's resolver as a metadata record "dns:<name>", and an
+// exchange with a DNS-over-HTTPS server as request and response, with its
+// answer again as a dns: record in Heritrix's form pointing at that response.
+TEST_F(NetworkServiceTestWithService, WarcCaptureRecordsItsDnsLookups) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath path = temp_dir.GetPath().AppendASCII("dns.warc");
+  const auto id = base::UnguessableToken::Create();
+  StartWarcCaptureAndWait(service(), id, path, {}, /*dns_over_https=*/true);
+
+  WarcDnsRecorder recorder(service_->GetWeakPtr(), id);
+  EXPECT_EQ(net::SecureDnsMode::kAutomatic,
+            recorder.GetSecureDnsModeOverride());
+
+  net::DnsRecordingObserver::SystemAnswer system;
+  system.hostname = "doh.test";
+  system.addresses = {net::IPEndPoint(net::IPAddress(192, 0, 2, 53), 0)};
+  system.canonical_name = "doh.test";
+  system.time = base::Time::Now();
+  recorder.OnSystemAnswer(std::move(system));
+
+  // "example.test A", answered 192.0.2.1 for 300 seconds.
+  const std::vector<uint8_t> query = {
+      0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x07, 'e',  'x',  'a',  'm',  'p',  'l',  'e',
+      0x04, 't',  'e',  's',  't',  0x00, 0x00, 0x01, 0x00, 0x01,
+  };
+  std::vector<uint8_t> answer = query;
+  answer[2] = 0x81;
+  answer[3] = 0x80;
+  answer[7] = 0x01;
+  const std::vector<uint8_t> record = {
+      0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+      0x01, 0x2c, 0x00, 0x04, 192,  0,    2,    1,
+  };
+  answer.insert(answer.end(), record.begin(), record.end());
+
+  net::DnsRecordingObserver::DohExchange exchange;
+  exchange.url = GURL("https://doh.test/dns-query");
+  exchange.method = "POST";
+  net::HttpRawRequestHeaders request_headers;
+  request_headers.set_request_line("POST /dns-query HTTP/1.1\r\n");
+  request_headers.Add("Host", "doh.test");
+  request_headers.Add("Content-Type", "application/dns-message");
+  exchange.request_headers = std::move(request_headers);
+  exchange.request_body = query;
+  exchange.response_headers = net::HttpResponseHeaders::TryToCreate(
+      "HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\n\r\n");
+  exchange.response_body = answer;
+  exchange.remote_endpoint =
+      net::IPEndPoint(net::IPAddress(192, 0, 2, 53), 443);
+  exchange.protocol = "h2";
+  exchange.time = base::Time::Now();
+  exchange.hostname = "example.test";
+  exchange.qtype = 1;
+  recorder.OnDohExchange(std::move(exchange));
+
+  StopWarcCaptureAndWait(service(), id);
+  const std::string archive = ReadArchive(path);
+  const std::vector<warc::ParsedRecord> records = ParseArchive(archive);
+
+  const auto find = [&](std::string_view type, std::string_view uri) {
+    return std::ranges::find_if(records, [&](const warc::ParsedRecord& r) {
+      return r.Field("WARC-Type") == type && r.Field("WARC-Target-URI") == uri;
+    });
+  };
+
+  auto lookup = find("metadata", "dns:doh.test");
+  ASSERT_NE(lookup, records.end());
+  EXPECT_EQ("application/warc-fields", lookup->Field("Content-Type"));
+  EXPECT_EQ(
+      "resolver: system\r\naddress: 192.0.2.53\r\ncanonical-name: "
+      "doh.test\r\n",
+      base::as_string_view(lookup->block));
+
+  auto request = find("request", "https://doh.test/dns-query");
+  ASSERT_NE(request, records.end());
+  EXPECT_TRUE(base::as_string_view(request->block)
+                  .ends_with(base::as_string_view(query)));
+
+  auto response = find("response", "https://doh.test/dns-query");
+  ASSERT_NE(response, records.end());
+  EXPECT_EQ("192.0.2.53", response->Field("WARC-IP-Address"));
+  EXPECT_TRUE(base::as_string_view(response->block)
+                  .ends_with(base::as_string_view(answer)));
+
+  auto text = find("response", "dns:example.test");
+  ASSERT_NE(text, records.end());
+  EXPECT_EQ("text/dns", text->Field("Content-Type"));
+  EXPECT_EQ(response->Field("WARC-Record-ID"),
+            text->Field("WARC-Concurrent-To"));
+  EXPECT_EQ("192.0.2.53", text->Field("WARC-IP-Address"));
+  EXPECT_TRUE(base::as_string_view(text->block)
+                  .ends_with("\nexample.test.\t\t300\tIN\tA\t192.0.2.1\n"))
+      << base::as_string_view(text->block);
+  // Written after the response it points at.
+  EXPECT_GT(text, response);
+
+  // Once the capture has stopped, nothing more is recorded, and it no longer
+  // gives its context a mode of its own.
+  EXPECT_EQ(std::nullopt, recorder.GetSecureDnsModeOverride());
+}
+
+// A capture started without DNS over HTTPS leaves its context's lookups to
+// the network-wide mode, and still records them.
+TEST_F(NetworkServiceTestWithService, WarcCaptureWithoutDohKeepsTheModeOff) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath path = temp_dir.GetPath().AppendASCII("plain.warc");
+  const auto id = base::UnguessableToken::Create();
+  StartWarcCaptureAndWait(service(), id, path);
+
+  WarcDnsRecorder recorder(service_->GetWeakPtr(), id);
+  EXPECT_EQ(std::nullopt, recorder.GetSecureDnsModeOverride());
+
+  net::DnsRecordingObserver::DnsAnswer answer;
+  answer.hostname = "example.test";
+  answer.qtype = 1;
+  answer.message = {0x00, 0x00, 0x81, 0x80, 0x00, 0x00,
+                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+  answer.time = base::Time::Now();
+  recorder.OnDnsAnswer(std::move(answer));
+
+  StopWarcCaptureAndWait(service(), id);
+  // Kept: the records point into it.
+  const std::string archive = ReadArchive(path);
+  const std::vector<warc::ParsedRecord> records = ParseArchive(archive);
+  auto lookup = std::ranges::find_if(records, [](const warc::ParsedRecord& r) {
+    return r.Field("WARC-Type") == "metadata" &&
+           r.Field("WARC-Target-URI") == "dns:example.test";
+  });
+  ASSERT_NE(lookup, records.end());
+  EXPECT_EQ("application/dns-message", lookup->Field("Content-Type"));
+  EXPECT_EQ(12u, lookup->block.size());
 }
 
 // A request marked with a capture's id is written to that capture and to no

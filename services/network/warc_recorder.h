@@ -199,6 +199,16 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WarcExchangeRecorder {
   // or "unspecified".
   void SetTruncated(const std::string& reason);
 
+  // A record to write after the response record, pointing at it with
+  // WARC-Concurrent-To: something made from this exchange, such as the
+  // `dns:` record of the DNS answer a DNS-over-HTTPS response carried. It
+  // takes the exchange's date, WARC-IP-Address and warcinfo unless `header`
+  // gives its own, and is written only if the response is. `payload_offset`
+  // is where in `block` its payload begins, as for warc::SerializeRecord().
+  void AddConcurrentRecord(warc::RecordHeader header,
+                           std::string block,
+                           size_t payload_offset);
+
   // Writes the request and response records. Safe to call once; later calls do
   // nothing.
   void Finish();
@@ -282,6 +292,12 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WarcExchangeRecorder {
   base::RepeatingCallback<void(base::File)> return_spill_file_;
 
   bool finished_ = false;
+  struct ConcurrentRecord {
+    warc::RecordHeader header;
+    std::string block;
+    size_t payload_offset = 0;
+  };
+  std::vector<ConcurrentRecord> concurrent_records_;
 };
 
 class COMPONENT_EXPORT(NETWORK_SERVICE) WarcRecorder {
@@ -413,6 +429,15 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WarcRecorder {
   // one file and the archive needs it whole only once; asking the capture
   // rather than whoever fetches means two captures each get their own copy.
   bool ClaimRangeCompletion(const GURL& url);
+
+  // Writes one record of its own, outside any exchange: a `metadata` record
+  // of a DNS lookup, say. It belongs to the warcinfo of `browsing_context`,
+  // as an exchange's records do, unless `header` names one. Nothing is
+  // written while paused. Returns whether the writer took it.
+  bool WriteRecord(warc::RecordHeader header,
+                   base::span<const uint8_t> block,
+                   size_t payload_offset,
+                   const std::string& browsing_context);
 
   // Tells `exchange_recorded` about every exchange recorded from now on --
   // each recorder this hands out reports through it.

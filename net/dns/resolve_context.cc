@@ -188,15 +188,16 @@ bool ResolveContext::GetDohServerAvailability(size_t doh_server_index,
     return false;
 
   CHECK_LT(doh_server_index, doh_server_stats_.size());
-  return ServerStatsToDohAvailability(doh_server_stats_[doh_server_index]);
+  return IsDohServerAvailable(doh_server_stats_[doh_server_index]);
 }
 
 size_t ResolveContext::NumAvailableDohServers(const DnsSession* session) const {
   if (!IsCurrentSession(session))
     return 0;
 
-  return std::ranges::count_if(doh_server_stats_,
-                               &ServerStatsToDohAvailability);
+  return std::ranges::count_if(doh_server_stats_, [this](const auto& stats) {
+    return IsDohServerAvailable(stats);
+  });
 }
 
 void ResolveContext::RecordServerFailure(
@@ -797,6 +798,25 @@ bool ResolveContext::ServerStatsToDohAvailability(
     const ResolveContext::ServerStats& stats) {
   return stats.last_failure_count < kAutomaticModeFailureLimit &&
          stats.current_connection_success;
+}
+
+bool ResolveContext::IsDohServerAvailable(
+    const ResolveContext::ServerStats& stats) const {
+  if (GetSecureDnsModeOverride().has_value()) {
+    return stats.last_failure_count < kAutomaticModeFailureLimit;
+  }
+  return ServerStatsToDohAvailability(stats);
+}
+
+void ResolveContext::SetDnsRecordingObserver(
+    std::unique_ptr<DnsRecordingObserver> observer) {
+  dns_recording_observer_ = std::move(observer);
+}
+
+std::optional<SecureDnsMode> ResolveContext::GetSecureDnsModeOverride() const {
+  return dns_recording_observer_
+             ? dns_recording_observer_->GetSecureDnsModeOverride()
+             : std::nullopt;
 }
 
 EchMode ResolveContext::GetEchMode(std::string_view host) const {

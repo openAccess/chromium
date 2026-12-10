@@ -754,6 +754,18 @@ void HostResolverManager::SetDnsConfigOverrides(DnsConfigOverrides overrides) {
   }
 }
 
+bool HostResolverManager::SetDnsRecordingObserver(
+    const URLRequestContext* url_request_context,
+    std::unique_ptr<DnsRecordingObserver> observer) {
+  for (ResolveContext& context : registered_contexts_) {
+    if (context.url_request_context() == url_request_context) {
+      context.SetDnsRecordingObserver(std::move(observer));
+      return true;
+    }
+  }
+  return false;
+}
+
 void HostResolverManager::RegisterResolveContext(ResolveContext* context) {
   registered_contexts_.AddObserver(context);
   context->InvalidateCachesAndPerSessionData(
@@ -856,8 +868,8 @@ void HostResolverManager::InitializeJobKeyAndIPAddress(
   const bool is_ip = out_ip_address.AssignFromIPLiteral(
       out_job_key.host.GetHostnameWithoutBrackets());
 
-  out_job_key.secure_dns_mode =
-      GetEffectiveSecureDnsMode(parameters.secure_dns_policy);
+  out_job_key.secure_dns_mode = GetEffectiveSecureDnsMode(
+      parameters.secure_dns_policy, out_job_key.resolve_context.get());
   out_job_key.flags = HostResolver::ParametersToHostResolverFlags(parameters) |
                       additional_resolver_flags_;
 
@@ -1355,7 +1367,8 @@ std::unique_ptr<HostResolverManager::Job> HostResolverManager::RemoveJob(
 }
 
 SecureDnsMode HostResolverManager::GetEffectiveSecureDnsMode(
-    SecureDnsPolicy secure_dns_policy) {
+    SecureDnsPolicy secure_dns_policy,
+    const ResolveContext* resolve_context) {
   // Use switch() instead of if() to ensure that all policies are handled.
   switch (secure_dns_policy) {
     case SecureDnsPolicy::kDisable:
@@ -1363,6 +1376,16 @@ SecureDnsMode HostResolverManager::GetEffectiveSecureDnsMode(
       return SecureDnsMode::kOff;
     case SecureDnsPolicy::kAllow:
       break;
+  }
+
+  // A context may have a mode of its own (an archive's, which looks names up
+  // over DNS over HTTPS while nothing else does).
+  if (resolve_context) {
+    std::optional<SecureDnsMode> mode =
+        resolve_context->GetSecureDnsModeOverride();
+    if (mode.has_value()) {
+      return *mode;
+    }
   }
 
   if (dns_client_) {

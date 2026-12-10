@@ -32,6 +32,7 @@
 #include "net/dns/public/dns_protocol.h"
 #include "net/dns/public/resolution_details.h"
 #include "net/dns/resolve_context.h"
+#include "net/http/http_response_headers.h"
 #include "net/log/net_log_capture_mode.h"
 #include "net/log/net_log_values.h"
 #include "net/log/net_log_with_source.h"
@@ -176,12 +177,30 @@ DnsHTTPAttempt::DnsHTTPAttempt(base::WeakPtr<ResolveContext> resolve_context,
                          LOAD_BYPASS_PROXY);
   request_->set_disallow_credentials();
   request_->set_isolation_info(GetDohIsolationInfo());
+
+  // An archive records the lookups its pages needed, this exchange with it,
+  // exactly as it went to the wire.
+  if (resolve_context_ && resolve_context_->dns_recording_observer()) {
+    recording_ = true;
+    request_->SetRequestHeadersCallback(base::BindRepeating(
+        [](DnsHTTPAttempt* attempt, HttpRawRequestHeaders headers) {
+          attempt->raw_request_headers_ = std::move(headers);
+        },
+        base::Unretained(this)));
+    request_->SetResponseHeadersCallback(base::BindRepeating(
+        [](DnsHTTPAttempt* attempt,
+           scoped_refptr<const HttpResponseHeaders> headers) {
+          attempt->raw_response_headers_ = std::move(headers);
+        },
+        base::Unretained(this)));
+  }
 }
 
 DnsHTTPAttempt::~DnsHTTPAttempt() = default;
 
 int DnsHTTPAttempt::Start(CompletionOnceCallback callback) {
   start_time_ = base::TimeTicks::Now();
+  request_time_ = base::Time::Now();
   callback_ = std::move(callback);
   // Start the request asynchronously to avoid reentrancy in
   // the network stack.
@@ -331,8 +350,39 @@ void DnsHTTPAttempt::StartAsync() {
   request_->Start();
 }
 
+void DnsHTTPAttempt::ReportToRecordingObserver(int net_error) {
+  if (!resolve_context_ || !resolve_context_->dns_recording_observer()) {
+    return;
+  }
+  DnsRecordingObserver::DohExchange exchange;
+  exchange.url = request_->url();
+  exchange.method = request_->method();
+  exchange.request_headers = std::move(raw_request_headers_);
+  if (exchange.method == "POST") {
+    const auto query = query_->io_buffer()->span();
+    exchange.request_body.assign(query.begin(), query.end());
+  }
+  exchange.response_headers = raw_response_headers_;
+  if (buffer_) {
+    const auto body = buffer_->span_before_offset();
+    exchange.response_body.assign(body.begin(), body.end());
+  }
+  exchange.remote_endpoint = request_->GetResponseRemoteEndpoint();
+  exchange.protocol = request_->response_info().alpn_negotiated_protocol;
+  exchange.time = request_time_;
+  exchange.hostname =
+      dns_names_util::NetworkToDottedName(query_->qname()).value_or("");
+  exchange.qtype = query_->qtype();
+  exchange.net_error = net_error;
+  resolve_context_->dns_recording_observer()->OnDohExchange(
+      std::move(exchange));
+}
+
 void DnsHTTPAttempt::ResponseCompleted(int net_error) {
   DCHECK(request_);
+  if (recording_) {
+    ReportToRecordingObserver(net_error);
+  }
   int rv = CompleteResponse(net_error);
 
   if (rv == OK &&

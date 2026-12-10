@@ -484,6 +484,13 @@ void WarcExchangeRecorder::SetTruncated(const std::string& reason) {
   }
 }
 
+void WarcExchangeRecorder::AddConcurrentRecord(warc::RecordHeader header,
+                                               std::string block,
+                                               size_t payload_offset) {
+  concurrent_records_.push_back(
+      {std::move(header), std::move(block), payload_offset});
+}
+
 void WarcExchangeRecorder::Finish() {
   if (finished_) {
     return;
@@ -567,9 +574,32 @@ bool WarcExchangeRecorder::WriteRecords() {
     header.truncated = truncated_reason_;
     header.warcinfo_id = warcinfo_id;
     header.concurrent_to = request_id;
+    // Named here, so that the records made from this exchange can point at it.
+    header.record_id = warc::GenerateRecordId();
+    const std::string response_id = header.record_id;
+    const auto write_concurrent_records = [&] {
+      for (ConcurrentRecord& record : concurrent_records_) {
+        record.header.concurrent_to = response_id;
+        if (record.header.date.is_null()) {
+          record.header.date = date_;
+        }
+        if (record.header.ip_address.empty()) {
+          record.header.ip_address = ip_address_;
+        }
+        if (record.header.warcinfo_id.empty()) {
+          record.header.warcinfo_id = warcinfo_id;
+        }
+        if (!writer_->AddRecord(warc::SerializeRecord(
+                record.header, base::as_byte_span(record.block),
+                record.payload_offset, warc::DigestAlgorithm::kSha1))) {
+          dropped_ = true;
+        }
+      }
+    };
 
     if (spill_) {
       EmitSpilledResponseRecord(header);
+      write_concurrent_records();
       return true;
     }
 
@@ -590,6 +620,7 @@ bool WarcExchangeRecorder::WriteRecords() {
             header, block, payload_offset, warc::DigestAlgorithm::kSha1))) {
       dropped_ = true;
     }
+    write_concurrent_records();
   }
   return true;
 }
@@ -826,6 +857,21 @@ base::RepeatingCallback<std::string()> WarcRecorder::WarcinfoResolver(
         return self ? self->WarcinfoIdForContext(context) : std::string();
       },
       weak_factory_.GetWeakPtr(), browsing_context);
+}
+
+bool WarcRecorder::WriteRecord(warc::RecordHeader header,
+                               base::span<const uint8_t> block,
+                               size_t payload_offset,
+                               const std::string& browsing_context) {
+  if (paused_ || !writer_) {
+    return false;
+  }
+  MaybeRotate();
+  if (header.warcinfo_id.empty()) {
+    header.warcinfo_id = WarcinfoIdForContext(browsing_context);
+  }
+  return writer_->AddRecord(warc::SerializeRecord(
+      header, block, payload_offset, warc::DigestAlgorithm::kSha1));
 }
 
 const std::string& WarcRecorder::WarcinfoIdForContext(

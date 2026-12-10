@@ -34,6 +34,20 @@ static_library("warc") {
   ]
 }
 
+# The DNS lookups an archive records, in Heritrix's forms. Apart from the
+# format library because reading a DNS message takes //net.
+static_library("dns") {
+  sources = [
+    "dns_text.cc",
+    "dns_text.h",
+  ]
+
+  deps = [
+    "//base",
+    "//net",
+  ]
+}
+
 # Serving an archive rather than writing one. Kept apart from the format
 # library so that capturing does not drag in what only replay needs.
 static_library("replay") {
@@ -103,6 +117,7 @@ source_set("unit_tests") {
   testonly = true
   sources = [
     "cdxj_unittest.cc",
+    "dns_text_unittest.cc",
     "gzip_member_reader_unittest.cc",
     "gzip_member_writer_unittest.cc",
     "request_key_unittest.cc",
@@ -119,6 +134,7 @@ source_set("unit_tests") {
   ]
 
   deps = [
+    ":dns",
     ":package",
     ":replay",
     ":test_support",

@@ -1466,15 +1466,16 @@ void NetworkService::SetWarcRotationPolicy(
           base::Unretained(this)));
 }
 
-void NetworkService::StartWarcCapture(const base::UnguessableToken& capture_id,
-                                      base::File file,
-                                      const std::string& filename,
-                                      bool compress_records,
-                                      std::vector<base::File> spill_files,
-                                      bool redact_credentials,
-                                      mojo::PendingRemote<
-                                          mojom::WarcCaptureObserver> observer,
-                                      StartWarcCaptureCallback callback) {
+void NetworkService::StartWarcCapture(
+    const base::UnguessableToken& capture_id,
+    base::File file,
+    const std::string& filename,
+    bool compress_records,
+    std::vector<base::File> spill_files,
+    bool redact_credentials,
+    bool dns_over_https,
+    mojo::PendingRemote<mojom::WarcCaptureObserver> observer,
+    StartWarcCaptureCallback callback) {
   if (!file.IsValid()) {
     LOG(ERROR) << "WARC capture not started: file is not open for writing.";
     std::move(callback).Run();
@@ -1513,6 +1514,9 @@ void NetworkService::StartWarcCapture(const base::UnguessableToken& capture_id,
   }
   recorder->WriteWarcinfo(filename);
   warc_captures_.emplace(capture_id, std::move(recorder));
+  if (dns_over_https) {
+    warc_dns_over_https_captures_.insert(capture_id);
+  }
 
   // Replying only now is what lets the browser start the navigation the
   // capture is for and know it will be recorded: the request arrives on
@@ -1532,6 +1536,7 @@ void NetworkService::StopWarcCapture(const base::UnguessableToken& capture_id,
   // longer recorded into a capture that is on its way out.
   std::unique_ptr<WarcRecorder> recorder = std::move(it->second);
   warc_captures_.erase(it);
+  warc_dns_over_https_captures_.erase(capture_id);
 
   // Rotating to no file closes the archive and reports when it is on disk. The
   // recorder rides along in the reply and goes with it: the reply is posted
@@ -1554,6 +1559,11 @@ void NetworkService::SetWarcCapturePaused(
   if (it != warc_captures_.end()) {
     it->second->SetPaused(paused);
   }
+}
+
+bool NetworkService::WarcCaptureUsesDnsOverHttps(
+    const base::UnguessableToken& capture_id) const {
+  return warc_dns_over_https_captures_.contains(capture_id);
 }
 
 WarcRecorder* NetworkService::GetWarcRecorder(

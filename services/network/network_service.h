@@ -187,14 +187,16 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
   void SetWarcRotationPolicy(
       mojo::PendingRemote<mojom::WarcOutputProvider> provider,
       uint64_t max_file_bytes) override;
-  void StartWarcCapture(const base::UnguessableToken& capture_id,
-                        base::File file,
-                        const std::string& filename,
-                        bool compress_records,
-                        std::vector<base::File> spill_files,
-                        bool redact_credentials,
-                        mojo::PendingRemote<mojom::WarcCaptureObserver> observer,
-                        StartWarcCaptureCallback callback) override;
+  void StartWarcCapture(
+      const base::UnguessableToken& capture_id,
+      base::File file,
+      const std::string& filename,
+      bool compress_records,
+      std::vector<base::File> spill_files,
+      bool redact_credentials,
+      bool dns_over_https,
+      mojo::PendingRemote<mojom::WarcCaptureObserver> observer,
+      StartWarcCaptureCallback callback) override;
   void StopWarcCapture(const base::UnguessableToken& capture_id,
                        StopWarcCaptureCallback callback) override;
   void SetWarcCapturePaused(const base::UnguessableToken& capture_id,
@@ -453,6 +455,11 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
   WarcRecorder* GetWarcRecorder(
       const std::optional<base::UnguessableToken>& capture_id);
 
+  // Whether the capture named by `capture_id` is running and looks names up
+  // over DNS over HTTPS (StartWarcCapture's `dns_over_https`).
+  bool WarcCaptureUsesDnsOverHttps(
+      const base::UnguessableToken& capture_id) const;
+
   base::WeakPtr<NetworkService> GetWeakPtr() {
     return weak_factory_.GetWeakPtr();
   }
@@ -661,6 +668,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
   // still carrying the id fall back to `warc_recorder_` from then on.
   std::map<base::UnguessableToken, std::unique_ptr<WarcRecorder>>
       warc_captures_;
+  // Those of them that look names up over DNS over HTTPS.
+  std::set<base::UnguessableToken> warc_dns_over_https_captures_;
 
 #if BUILDFLAG(IS_MAC)
   bool use_mock_url_session_url_loader_for_testing_{false};

@@ -26,6 +26,7 @@
 #include "net/dns/dns_attempt.h"
 #include "net/dns/dns_config.h"
 #include "net/dns/dns_http_attempt.h"
+#include "net/dns/dns_recording_observer.h"
 #include "net/dns/dns_transaction.h"
 #include "net/dns/public/secure_dns_mode.h"
 
@@ -219,6 +220,18 @@ class NET_EXPORT_PRIVATE ResolveContext : public base::CheckedObserver {
   // configured.
   EchMode GetEchMode(std::string_view host) const;
 
+  // Told of every lookup this context makes, for an archive to record them,
+  // and asked for the secure DNS mode its lookups use. See
+  // DnsRecordingObserver.
+  void SetDnsRecordingObserver(std::unique_ptr<DnsRecordingObserver> observer);
+  DnsRecordingObserver* dns_recording_observer() {
+    return dns_recording_observer_.get();
+  }
+
+  // The secure DNS mode this context's lookups use instead of the
+  // network-wide one, if it has one of its own.
+  std::optional<SecureDnsMode> GetSecureDnsModeOverride() const;
+
   HostCache* host_cache() { return host_cache_.get(); }
   HostResolverCache* host_resolver_cache() {
     return host_resolver_cache_.get();
@@ -342,6 +355,13 @@ class NET_EXPORT_PRIVATE ResolveContext : public base::CheckedObserver {
   void NotifyDohStatusObserversOfUnavailable(bool network_change);
 
   static bool ServerStatsToDohAvailability(const ServerStats& stats);
+
+  // Whether a DoH server with `stats` is available to this context: as
+  // ServerStatsToDohAvailability() says, or, for a context with a secure DNS
+  // mode of its own, until it has failed as often as that allows.
+  bool IsDohServerAvailable(const ServerStats& stats) const;
+
+  std::unique_ptr<DnsRecordingObserver> dns_recording_observer_;
 
   // Emit histograms indicating the current state of all configured DoH
   // providers (for use in determining whether DoH auto-upgrade was successful).

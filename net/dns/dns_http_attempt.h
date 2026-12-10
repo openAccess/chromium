@@ -25,6 +25,7 @@
 #include "net/dns/dns_session.h"
 #include "net/dns/public/dns_protocol.h"
 #include "net/http/http_connection_info.h"
+#include "net/http/http_raw_request_headers.h"
 #include "net/log/net_log_capture_mode.h"
 #include "net/log/net_log_with_source.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
@@ -90,6 +91,10 @@ class NET_EXPORT_PRIVATE DnsHTTPAttempt : public DnsAttempt,
 
   int CompleteResponse(int net_error);
 
+  // Hands the exchange to the context's DnsRecordingObserver, for an archive
+  // to record, when it has one.
+  void ReportToRecordingObserver(int net_error);
+
   // `resolve_context_` and `session_` are only non-null for non-probe
   // requests. For probes, they are null.
   // ResolveContext is owned by the ContextHostResolver, which can be destroyed
@@ -108,6 +113,13 @@ class NET_EXPORT_PRIVATE DnsHTTPAttempt : public DnsAttempt,
   std::unique_ptr<URLRequest> request_;
   base::TimeTicks start_time_;
   NetLogWithSource net_log_;
+
+  // What went to the wire and came back, kept only while the context has a
+  // DnsRecordingObserver to hand them to.
+  bool recording_ = false;
+  base::Time request_time_;
+  std::optional<HttpRawRequestHeaders> raw_request_headers_;
+  scoped_refptr<const HttpResponseHeaders> raw_response_headers_;
 
   std::optional<DohResolutionDetails> doh_details_;
 

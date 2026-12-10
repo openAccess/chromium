@@ -397,11 +397,20 @@ interface NetworkService {
   //
   // |observer|, when given, is told about each exchange the capture writes,
   // until the capture stops.
+  //
+  // The capture also records the DNS lookups made for it, by the network
+  // context whose NetworkContextParams carry |capture_id| (the tab's
+  // partition's): a `metadata` record "dns:<name>" for each lookup. With
+  // |dns_over_https|, that context looks names up over DNS over HTTPS, in
+  // automatic mode, from the server ConfigureStubHostResolver() names (whose
+  // own mode can stay off, so nothing else does), and each exchange with it
+  // is recorded, with a `dns:` record of its answer in Heritrix's form.
   StartWarcCapture(mojo_base.mojom.UnguessableToken capture_id,
                    mojo_base.mojom.File file, string filename,
                    bool compress_records,
                    array<mojo_base.mojom.File> spill_files,
                    bool redact_credentials,
+                   bool dns_over_https,
                    pending_remote<WarcCaptureObserver>? observer) => ();
 
   // Ends the capture StartWarcCapture began under |capture_id|. Requests that

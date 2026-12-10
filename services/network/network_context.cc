@@ -193,6 +193,7 @@
 #include "services/network/trust_tokens/trust_token_store.h"
 #include "services/network/url_loader.h"
 #include "services/network/url_request_context_builder_mojo.h"
+#include "services/network/warc_dns_recorder.h"
 #include "services/network/web_transport.h"
 #include "url/gurl.h"
 #include "url/origin.h"
@@ -889,6 +890,16 @@ NetworkContext::NetworkContext(
       session_cleanup_cookie_store,
       std::move(on_url_request_context_builder_configured));
   url_request_context_ = url_request_context_owner_.url_request_context.get();
+
+  // A tab archived on its own: its partition's lookups are recorded into its
+  // capture, and may go over DNS over HTTPS where nothing else's do.
+  if (params_->warc_capture_id && !IsNetworkAccessDenied() &&
+      network_service_->host_resolver_manager()) {
+    network_service_->host_resolver_manager()->SetDnsRecordingObserver(
+        url_request_context_,
+        std::make_unique<WarcDnsRecorder>(network_service_->GetWeakPtr(),
+                                          *params_->warc_capture_id));
+  }
 
   cookie_manager_ = std::make_unique<CookieManager>(
       url_request_context_, std::move(session_cleanup_cookie_store),

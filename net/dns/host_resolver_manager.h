@@ -55,6 +55,7 @@ class TickClock;
 namespace net {
 
 class DnsClient;
+class DnsRecordingObserver;
 class DnsProbeRunner;
 class HostResolverInternalResult;
 class IPAddress;
@@ -218,6 +219,14 @@ class NET_EXPORT HostResolverManager
   // and aborting actions.
   void RegisterResolveContext(ResolveContext* context);
   void DeregisterResolveContext(const ResolveContext* context);
+
+  // Gives the context whose URLRequestContext is `url_request_context` a
+  // DnsRecordingObserver, told of every lookup it makes and choosing the
+  // secure DNS mode they use; null takes it away. For an archive, which
+  // records the lookups its pages needed. Returns false if no registered
+  // context has that URLRequestContext.
+  bool SetDnsRecordingObserver(const URLRequestContext* url_request_context,
+                               std::unique_ptr<DnsRecordingObserver> observer);
 
   void set_host_resolver_system_params_for_test(
       const HostResolverSystemTask::Params& host_resolver_system_params) {
@@ -451,7 +460,9 @@ class NET_EXPORT HostResolverManager
 
   // Returns the secure dns mode to use for a job, taking into account the
   // global DnsConfig mode and any per-request policy.
-  SecureDnsMode GetEffectiveSecureDnsMode(SecureDnsPolicy secure_dns_policy);
+  SecureDnsMode GetEffectiveSecureDnsMode(
+      SecureDnsPolicy secure_dns_policy,
+      const ResolveContext* resolve_context);
 
   // Returns true when a catch-all DNS block has been set for tests, unless
   // `SetDisableSystemResolverForTesting` has been called to explicitly disable

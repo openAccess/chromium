@@ -25,6 +25,7 @@
 #include "net/dns/address_sorter.h"
 #include "net/dns/dns_client.h"
 #include "net/dns/dns_names_util.h"
+#include "net/dns/dns_recording_observer.h"
 #include "net/dns/dns_response.h"
 #include "net/dns/dns_transaction.h"
 #include "net/dns/dns_util.h"
@@ -561,6 +562,28 @@ void HostResolverDnsTask::OnDnsTransactionComplete(
     if (details.has_value() && !doh_details_.has_value()) {
       doh_details_ = std::move(details);
     }
+  }
+
+  // An archive records the lookups its pages needed: here, an answer as a DNS
+  // server sent it. One that came over DNS over HTTPS is recorded with the
+  // exchange that carried it instead (DnsHTTPAttempt).
+  if (!secure() && response && response->IsValid() &&
+      resolve_context_->dns_recording_observer()) {
+    DnsRecordingObserver::DnsAnswer answer;
+    answer.hostname = std::string(host_.GetHostnameWithoutBrackets());
+    answer.qtype = DnsQueryTypeToQtype(transaction_info->type);
+    // The message, to the end of its last record. The buffer it was read
+    // into is larger than the message (512 bytes and more for UDP), and what
+    // follows the message there isn't the message's: never write it out.
+    DnsRecordParser parser = response->Parser();
+    DnsResourceRecord record;
+    while (parser.ReadRecord(&record)) {
+    }
+    const auto message =
+        response->io_buffer()->span().first(parser.GetOffset());
+    answer.message.assign(message.begin(), message.end());
+    answer.time = base::Time::Now();
+    resolve_context_->dns_recording_observer()->OnDnsAnswer(std::move(answer));
   }
 
   const base::TimeTicks now = tick_clock_->NowTicks();
