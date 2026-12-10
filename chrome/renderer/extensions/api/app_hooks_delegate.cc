@@ -117,7 +117,14 @@ APIBindingHooks::RequestResult AppHooksDelegate::HandleRequest(
         gin::StringToSymbol(isolate, GetRunningState(script_context));
   } else if (method_name == "app.installState") {
     DCHECK_EQ(1u, parse_result.arguments->size());
-    DCHECK((*parse_result.arguments)[0]->IsFunction());
+    // The callback is optional, so a page may leave it out, and then it is
+    // null. There is nothing to answer: return undefined, as before. (Released
+    // builds used to go on and call null when the answer came, which only
+    // logged "object null is not a function" to the console; with DCHECKs on,
+    // a DCHECK here, or V8's when calling it, ended the renderer.)
+    if (!(*parse_result.arguments)[0]->IsFunction()) {
+      return result;
+    }
     APIRequestHandler::RequestDetails request_details =
         request_handler_->AddPendingRequest(
             context, binding::AsyncResponseType::kCallback,
