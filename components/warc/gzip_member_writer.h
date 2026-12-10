@@ -23,6 +23,13 @@ namespace warc {
 // deflated in pieces. Everything written between construction and Finish()
 // becomes exactly one member.
 //
+// A member whose first megabyte deflates by less than a tenth -- video,
+// images, a body already compressed on the wire -- is stored from there on
+// rather than deflated: deflating such bytes saves nothing and runs some forty
+// times slower than storing them, slow enough for a page of large videos to
+// outrun the file sequence. It is still one gzip member, which any reader
+// inflates.
+//
 // This class must be used on a single sequence, and deflating is CPU-bound, so
 // that should not be a sequence where blocking matters.
 class GzipMemberWriter {
@@ -48,12 +55,18 @@ class GzipMemberWriter {
  private:
   bool Deflate(base::span<const uint8_t> data, int flush);
 
+  // Switches the rest of the member to stored blocks. Returns false once
+  // anything has failed.
+  bool StoreTheRest();
+
   SinkCallback sink_;
   z_stream stream_;
   std::vector<uint8_t> buffer_;
   bool stream_valid_ = false;
   bool ok_ = true;
   bool finished_ = false;
+  // Whether the first megabyte has been deflated and judged.
+  bool sampled_ = false;
 };
 
 }  // namespace warc
