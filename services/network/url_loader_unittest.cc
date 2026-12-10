@@ -913,6 +913,8 @@ class URLLoaderTest : public testing::Test {
   void TearDown() override {
     context().Detach();
     unowned_test_network_delegate_ = nullptr;
+    // Its requests are made in the context, so it goes first.
+    warc_range_completer_.reset();
     url_request_context_.reset();
     net::QuicSimpleTestServer::Shutdown();
   }

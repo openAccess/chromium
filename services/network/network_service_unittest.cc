@@ -1790,7 +1790,8 @@ void StartWarcCaptureAndWait(
   base::test::TestFuture<void> started;
   service->StartWarcCapture(id, OpenWarcForWriting(path),
                             path.BaseName().AsUTF8Unsafe(),
-                            /*compress_records=*/false, base::File(),
+                            /*compress_records=*/false,
+                            /*spill_files=*/{},
                             /*redact_credentials=*/true, std::move(observer),
                             started.GetCallback());
   ASSERT_TRUE(started.Wait());
@@ -1856,7 +1857,8 @@ TEST_F(NetworkServiceTestWithService, WarcCaptureRecordsOnlyItsOwnRequests) {
 
   network_service_->StartWarcRecording(
       OpenWarcForWriting(session_path), "session.warc",
-      /*compress_records=*/false, base::File(), /*redact_credentials=*/true);
+      /*compress_records=*/false, /*spill_files=*/{},
+      /*redact_credentials=*/true);
   StartWarcCaptureAndWait(service(), tab_a, tab_a_path);
   StartWarcCaptureAndWait(service(), tab_b, tab_b_path);
   CreateNetworkContext();
@@ -2008,7 +2010,8 @@ TEST_F(NetworkServiceTestWithService, StoppedWarcCaptureFallsBackToSession) {
 
   network_service_->StartWarcRecording(
       OpenWarcForWriting(session_path), "session.warc",
-      /*compress_records=*/false, base::File(), /*redact_credentials=*/true);
+      /*compress_records=*/false, /*spill_files=*/{},
+      /*redact_credentials=*/true);
   StartWarcCaptureAndWait(service(), tab, tab_path);
   CreateNetworkContext();
 

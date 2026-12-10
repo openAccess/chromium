@@ -972,21 +972,30 @@ network::mojom::NetworkService* GetNetworkService() {
             // mode the name is ours and already says ".gz".
             const bool compress_records =
                 base_path.MatchesFinalExtension(FILE_PATH_LITERAL(".gz"));
-            // Scratch space for resources too large to assemble in memory.
-            // The network service is sandboxed and cannot open one itself, so
-            // it is opened here beside the archive and deleted on close --
-            // nothing in it outlives the capture.
-            base::File spill = NetworkServiceInstancePrivate::BlockingOpenFile(
-                first_path.AddExtensionASCII(".spill"),
-                base::File::FLAG_CREATE_ALWAYS | base::File::FLAG_READ |
-                    base::File::FLAG_WRITE | base::File::FLAG_DELETE_ON_CLOSE);
-            if (!spill.IsValid()) {
-              LOG(WARNING) << "Failed opening WARC spill file beside "
-                           << first_path.value();
+            // Scratch space for resources too large to assemble in memory,
+            // one resource to a file at a time. The network service is
+            // sandboxed and cannot open them itself, so they are opened here
+            // beside the archive and deleted on close -- nothing in them
+            // outlives the capture.
+            std::vector<base::File> spills;
+            for (int i = 1; i <= network::mojom::kWarcSpillFiles; ++i) {
+              base::File spill = NetworkServiceInstancePrivate::BlockingOpenFile(
+                  first_path.AddExtensionASCII(
+                      i == 1 ? std::string(".spill")
+                             : base::StringPrintf(".spill-%d", i)),
+                  base::File::FLAG_CREATE_ALWAYS | base::File::FLAG_READ |
+                      base::File::FLAG_WRITE |
+                      base::File::FLAG_DELETE_ON_CLOSE);
+              if (!spill.IsValid()) {
+                LOG(WARNING) << "Failed opening WARC spill file beside "
+                             << first_path.value();
+                continue;
+              }
+              spills.push_back(std::move(spill));
             }
             g_observed_network_service->remote()->StartWarcRecording(
                 std::move(file), first_path.BaseName().AsUTF8Unsafe(),
-                compress_records, std::move(spill),
+                compress_records, std::move(spills),
                 !command_line->HasSwitch(
                     network::switches::kWarcIncludeCredentials));
 

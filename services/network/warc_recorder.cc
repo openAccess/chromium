@@ -412,8 +412,11 @@ void WarcExchangeRecorder::EnableBodySpilling(
 
 bool WarcExchangeRecorder::BeginSpill() {
   // A decoded body has its header block rewritten at emit time, which would
-  // not match a block digest taken as the bytes streamed past.
-  if (!body_is_wire_format_ || !spill_factory_) {
+  // not match a block digest taken as the bytes streamed past. A body the
+  // network stack had nothing to decode -- a video, a PDF, a download -- is
+  // stored as it arrived, so it spills as a wire-form body does.
+  if (!spill_factory_ || !has_response_headers_ ||
+      (!body_is_wire_format_ && DeclaresTransferEncoding(response_head_))) {
     return false;
   }
   std::unique_ptr<warc::WarcBodySpill> spill = spill_factory_.Run();
@@ -505,10 +508,13 @@ void WarcExchangeRecorder::EmitRecords() {
   summary.mime_type = has_response_headers_ ? mime_type_ : std::string();
   summary.body_bytes = spill_ ? spill_->size() : body_.size();
   summary.truncated = !truncated_reason_.empty();
+  summary.truncated_reason = truncated_reason_;
   summary.time = date_;
   summary.browsing_context = browsing_context_;
 
-  if (WriteRecords() && on_recorded_) {
+  const bool wrote = WriteRecords();
+  summary.dropped = dropped_;
+  if (wrote && on_recorded_) {
     on_recorded_.Run(summary);
   }
 }
@@ -544,8 +550,11 @@ bool WarcExchangeRecorder::WriteRecords() {
     std::vector<uint8_t> block(request_block_.begin(), request_block_.end());
     // The body, where the request had one, is the record's payload.
     block.insert(block.end(), request_body_.begin(), request_body_.end());
-    writer_->AddRecord(warc::SerializeRecord(
-        header, block, request_block_.size(), warc::DigestAlgorithm::kSha1));
+    if (!writer_->AddRecord(warc::SerializeRecord(
+            header, block, request_block_.size(),
+            warc::DigestAlgorithm::kSha1))) {
+      dropped_ = true;
+    }
   }
 
   if (has_response_headers_) {
@@ -577,8 +586,10 @@ bool WarcExchangeRecorder::WriteRecords() {
     const size_t payload_offset = block.size();
     block.insert(block.end(), body_.begin(), body_.end());
 
-    writer_->AddRecord(warc::SerializeRecord(header, block, payload_offset,
-                                             warc::DigestAlgorithm::kSha1));
+    if (!writer_->AddRecord(warc::SerializeRecord(
+            header, block, payload_offset, warc::DigestAlgorithm::kSha1))) {
+      dropped_ = true;
+    }
   }
   return true;
 }
@@ -602,9 +613,10 @@ void WarcExchangeRecorder::EmitSpilledResponseRecord(
 
   // No waiting is needed: the spill wrote on the archive's own file sequence,
   // so every append is already ordered ahead of this record.
-  if (writer_) {
-    writer_->AddRecordWithSpilledBody(std::move(head), std::move(spill_),
-                                      body_size, return_spill_file_);
+  if (writer_ &&
+      !writer_->AddRecordWithSpilledBody(std::move(head), std::move(spill_),
+                                         body_size, return_spill_file_)) {
+    dropped_ = true;
   }
 }
 
@@ -672,6 +684,7 @@ std::unique_ptr<WarcExchangeRecorder> WarcRecorder::CreateExchangeRecorder(
       writer_weak_factory_.GetWeakPtr(), limits_.max_body_bytes,
       WarcinfoResolver(browsing_context), redact_credentials_);
   recorder->SetOnRecorded(exchange_recorded_, browsing_context);
+  EnableSpilling(*recorder);
   return recorder;
 }
 
@@ -682,7 +695,12 @@ std::unique_ptr<WarcExchangeRecorder> WarcRecorder::CreateCompletionRecorder(
       writer_weak_factory_.GetWeakPtr(), limits_.max_body_bytes,
       WarcinfoResolver(browsing_context), redact_credentials_);
   recorder->SetOnRecorded(exchange_recorded_, browsing_context);
-  recorder->EnableBodySpilling(
+  EnableSpilling(*recorder);
+  return recorder;
+}
+
+void WarcRecorder::EnableSpilling(WarcExchangeRecorder& recorder) {
+  recorder.EnableBodySpilling(
       // A WeakPtr cannot bind to a method that returns a value, and an
       // exchange recorder may outlive the session recorder.
       base::BindRepeating(
@@ -693,7 +711,6 @@ std::unique_ptr<WarcExchangeRecorder> WarcRecorder::CreateCompletionRecorder(
           weak_factory_.GetWeakPtr()),
       base::BindRepeating(&WarcRecorder::ReturnSpillFile,
                           weak_factory_.GetWeakPtr()));
-  return recorder;
 }
 
 void WarcRecorder::SetExchangeRecordedCallback(
@@ -714,28 +731,29 @@ bool WarcRecorder::ClaimRangeCompletion(const GURL& url) {
   return range_completions_.insert(url).second;
 }
 
-void WarcRecorder::SetSpillFile(base::File file) {
-  spill_file_ = std::move(file);
+void WarcRecorder::AddSpillFile(base::File file) {
+  if (file.IsValid()) {
+    spill_files_.push_back(std::move(file));
+  }
 }
 
 std::unique_ptr<warc::WarcBodySpill> WarcRecorder::TakeBodySpill() {
-  if (!spill_file_.IsValid()) {
+  if (spill_files_.empty() || !writer_) {
     return nullptr;
   }
-  // Start from an empty file: what a previous completion left behind is not
-  // part of this one's block.
-  if (!spill_file_.SetLength(0)) {
+  base::File file = std::move(spill_files_.back());
+  spill_files_.pop_back();
+  // Start from an empty file: what a previous body left behind is not part
+  // of this one's block. A file that can't be emptied leaves the pool.
+  if (!file.SetLength(0)) {
     return nullptr;
   }
-  spill_file_.Seek(base::File::FROM_BEGIN, 0);
-  if (!writer_) {
-    return nullptr;
-  }
-  return writer_->CreateBodySpill(std::move(spill_file_));
+  file.Seek(base::File::FROM_BEGIN, 0);
+  return writer_->CreateBodySpill(std::move(file));
 }
 
 void WarcRecorder::ReturnSpillFile(base::File file) {
-  spill_file_ = std::move(file);
+  AddSpillFile(std::move(file));
 }
 
 void WarcRecorder::WriteWarcinfo(const std::string& filename) {

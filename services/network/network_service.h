@@ -179,7 +179,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
   void StartWarcRecording(base::File file,
                           const std::string& filename,
                           bool compress_records,
-                          base::File spill_file,
+                          std::vector<base::File> spill_files,
                           bool redact_credentials) override;
   void RotateWarcOutput(base::File file,
                         const std::string& filename,
@@ -191,7 +191,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
                         base::File file,
                         const std::string& filename,
                         bool compress_records,
-                        base::File spill_file,
+                        std::vector<base::File> spill_files,
                         bool redact_credentials,
                         mojo::PendingRemote<mojom::WarcCaptureObserver> observer,
                         StartWarcCaptureCallback callback) override;

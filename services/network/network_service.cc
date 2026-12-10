@@ -1371,7 +1371,7 @@ void NetworkService::GetVrpFlags(GetVrpFlagsCallback callback) {
 void NetworkService::StartWarcRecording(base::File file,
                                         const std::string& filename,
                                         bool compress_records,
-                                        base::File spill_file,
+                                        std::vector<base::File> spill_files,
                                         bool redact_credentials) {
   if (!file.IsValid()) {
     LOG(ERROR) << "WARC recording not started: file is not open for writing.";
@@ -1403,9 +1403,12 @@ void NetworkService::StartWarcRecording(base::File file,
                     "every site visited while it is recording.";
   }
 
-  if (spill_file.IsValid()) {
-    warc_recorder_->SetSpillFile(std::move(spill_file));
-  } else {
+  bool any_spill_file = false;
+  for (base::File& spill_file : spill_files) {
+    any_spill_file |= spill_file.IsValid();
+    warc_recorder_->AddSpillFile(std::move(spill_file));
+  }
+  if (!any_spill_file) {
     LOG(WARNING) << "WARC recording: no spill file, so a resource larger than "
                     "the in-memory cap will be truncated rather than archived "
                     "whole.";
@@ -1467,7 +1470,7 @@ void NetworkService::StartWarcCapture(const base::UnguessableToken& capture_id,
                                       base::File file,
                                       const std::string& filename,
                                       bool compress_records,
-                                      base::File spill_file,
+                                      std::vector<base::File> spill_files,
                                       bool redact_credentials,
                                       mojo::PendingRemote<
                                           mojom::WarcCaptureObserver> observer,
@@ -1489,8 +1492,8 @@ void NetworkService::StartWarcCapture(const base::UnguessableToken& capture_id,
       compress_records ? warc::WarcWriter::Compression::kGzipPerRecord
                        : warc::WarcWriter::Compression::kNone,
       redact_credentials);
-  if (spill_file.IsValid()) {
-    recorder->SetSpillFile(std::move(spill_file));
+  for (base::File& spill_file : spill_files) {
+    recorder->AddSpillFile(std::move(spill_file));
   }
   if (observer) {
     // Owned by the callback, which the recorder and each exchange it hands out
@@ -1502,7 +1505,8 @@ void NetworkService::StartWarcCapture(const base::UnguessableToken& capture_id,
           (*observer)->OnExchangeRecorded(mojom::WarcRecordedExchange::New(
               summary.url, summary.method, summary.status_code,
               summary.mime_type, summary.body_bytes, summary.truncated,
-              summary.time, summary.browsing_context));
+              summary.truncated_reason, summary.dropped, summary.time,
+              summary.browsing_context));
         },
         base::Owned(std::make_unique<mojo::Remote<mojom::WarcCaptureObserver>>(
             std::move(observer)))));

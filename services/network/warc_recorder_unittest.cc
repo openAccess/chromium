@@ -730,7 +730,7 @@ TEST_F(WarcRecorderTest, SpilledBodyIsArchivedWholeWithCorrectDigests) {
 
   const base::FilePath spill_path =
       temp_dir_.GetPath().AppendASCII("spill.bin");
-  recorder->SetSpillFile(base::File(spill_path, base::File::FLAG_CREATE_ALWAYS |
+  recorder->AddSpillFile(base::File(spill_path, base::File::FLAG_CREATE_ALWAYS |
                                                     base::File::FLAG_READ |
                                                     base::File::FLAG_WRITE));
 
@@ -787,7 +787,7 @@ TEST_F(WarcRecorderTest, SpilledBodyIsArchivedWholeWithCorrectDigests) {
 TEST_F(WarcRecorderTest, WithoutASpillFileTheBodyStaysCapped) {
   WarcRecorder::Limits limits;
   limits.max_body_bytes = 4096;
-  // Deliberately no SetSpillFile: the browser may have failed to open one.
+  // Deliberately no AddSpillFile: the browser may have failed to open any.
   auto recorder = MakeRecorder(limits);
 
   {
@@ -1377,6 +1377,224 @@ TEST_F(WarcRecorderTest, DecliningTheNextFileStopsRecording) {
   const std::string old_file = ReadAt(ArchivePath());
   EXPECT_NE(old_file.find("https://a.example/1"), std::string::npos);
   EXPECT_EQ(old_file.find("https://b.example/1"), std::string::npos);
+}
+
+// A spill file in `dir`, as the browser opens one for a capture.
+base::File OpenSpillFile(const base::FilePath& dir, std::string_view name) {
+  return base::File(dir.AppendASCII(name), base::File::FLAG_CREATE_ALWAYS |
+                                               base::File::FLAG_READ |
+                                               base::File::FLAG_WRITE);
+}
+
+// A body distinctive at both ends, so a truncated or misordered spill shows.
+std::string DistinctiveBody(size_t size, char fill) {
+  std::string body(size, fill);
+  body.replace(0, 6, "FIRST!");
+  body.replace(body.size() - 5, 5, "LAST!");
+  return body;
+}
+
+// Starts a response whose body will be added in pieces.
+std::unique_ptr<WarcExchangeRecorder> StartResponse(WarcRecorder& recorder,
+                                                    const GURL& url,
+                                                    std::string_view head,
+                                                    bool wire_format) {
+  auto exchange = recorder.CreateExchangeRecorder("https://example.org");
+  exchange->SetTargetUrl(url);
+  exchange->SetBodyIsWireFormat(wire_format);
+  exchange->SetResponseHeaders(MakeResponseHeaders(head));
+  return exchange;
+}
+
+void AddPiece(WarcExchangeRecorder& exchange,
+              std::string_view body,
+              size_t offset) {
+  exchange.AddBodyBytes(base::as_byte_span(body.substr(offset, 4096)));
+}
+
+TEST_F(WarcRecorderTest, AnyExchangeWithNothingToDecodeSpills) {
+  WarcRecorder::Limits limits;
+  limits.max_body_bytes = 1024;
+  auto recorder = MakeRecorder(limits);
+  recorder->AddSpillFile(OpenSpillFile(temp_dir_.GetPath(), "spill"));
+  std::vector<WarcExchangeSummary> reported;
+  recorder->SetExchangeRecordedCallback(CollectInto(reported));
+
+  const std::string body = DistinctiveBody(64 * 1024, 'p');
+  {
+    // An ordinary request, not a range's completion, and decoded by the
+    // network stack as a page's are -- but it declared no encoding, so its
+    // body is as it arrived.
+    auto exchange = StartResponse(
+        *recorder, GURL("https://example.org/paper.pdf"),
+        "HTTP/1.1 200 OK\nContent-Type: application/pdf\n\n",
+        /*wire_format=*/false);
+    for (size_t offset = 0; offset < body.size(); offset += 4096) {
+      AddPiece(*exchange, body, offset);
+    }
+    EXPECT_FALSE(exchange->body_truncated());
+    exchange->Finish();
+  }
+
+  ASSERT_EQ(1u, reported.size());
+  EXPECT_FALSE(reported[0].truncated);
+  EXPECT_EQ("", reported[0].truncated_reason);
+  EXPECT_FALSE(reported[0].dropped);
+  EXPECT_EQ(body.size(), reported[0].body_bytes);
+  const std::string archive = FinishAndRead(std::move(recorder));
+  EXPECT_NE(archive.find(body), std::string::npos);
+  EXPECT_EQ(archive.find("WARC-Truncated"), std::string::npos);
+}
+
+TEST_F(WarcRecorderTest, ADecodedBodyIsStillCutOffAtTheCap) {
+  WarcRecorder::Limits limits;
+  limits.max_body_bytes = 1024;
+  auto recorder = MakeRecorder(limits);
+  recorder->AddSpillFile(OpenSpillFile(temp_dir_.GetPath(), "spill"));
+  std::vector<WarcExchangeSummary> reported;
+  recorder->SetExchangeRecordedCallback(CollectInto(reported));
+
+  {
+    // Its header block is rewritten to state the decoded length, which a
+    // digest taken as the bytes went past couldn't cover.
+    auto exchange = StartResponse(
+        *recorder, GURL("https://example.org/data.json"),
+        "HTTP/1.1 200 OK\nContent-Encoding: gzip\n\n", /*wire_format=*/false);
+    exchange->AddBodyBytes(base::as_byte_span(std::string(8 * 1024, 'j')));
+    EXPECT_TRUE(exchange->body_truncated());
+    exchange->Finish();
+  }
+
+  ASSERT_EQ(1u, reported.size());
+  EXPECT_TRUE(reported[0].truncated);
+  EXPECT_EQ("length", reported[0].truncated_reason);
+  const std::string archive = FinishAndRead(std::move(recorder));
+  EXPECT_NE(archive.find("WARC-Truncated: length"), std::string::npos);
+}
+
+TEST_F(WarcRecorderTest, LargeBodiesAtOnceEachTakeASpillFile) {
+  WarcRecorder::Limits limits;
+  limits.max_body_bytes = 1024;
+  auto recorder = MakeRecorder(limits);
+  recorder->AddSpillFile(OpenSpillFile(temp_dir_.GetPath(), "spill"));
+  recorder->AddSpillFile(OpenSpillFile(temp_dir_.GetPath(), "spill-2"));
+
+  const std::string first = DistinctiveBody(64 * 1024, 'a');
+  const std::string second = DistinctiveBody(64 * 1024, 'b');
+  {
+    auto a = StartResponse(*recorder, GURL("https://example.org/a.mp4"),
+                           "HTTP/1.1 200 OK\n\n", /*wire_format=*/false);
+    auto b = StartResponse(*recorder, GURL("https://example.org/b.mp4"),
+                           "HTTP/1.1 200 OK\n\n", /*wire_format=*/false);
+    // Interleaved, as two videos downloading at once arrive.
+    for (size_t offset = 0; offset < first.size(); offset += 4096) {
+      AddPiece(*a, first, offset);
+      AddPiece(*b, second, offset);
+    }
+    EXPECT_FALSE(a->body_truncated());
+    EXPECT_FALSE(b->body_truncated());
+    a->Finish();
+    b->Finish();
+  }
+
+  const std::string archive = FinishAndRead(std::move(recorder));
+  EXPECT_NE(archive.find(first), std::string::npos);
+  EXPECT_NE(archive.find(second), std::string::npos);
+  EXPECT_EQ(archive.find("WARC-Truncated"), std::string::npos);
+}
+
+TEST_F(WarcRecorderTest, ABodyFindingNoSpillFileFreeIsCutOffAndSaysWhy) {
+  WarcRecorder::Limits limits;
+  limits.max_body_bytes = 1024;
+  auto recorder = MakeRecorder(limits);
+  recorder->AddSpillFile(OpenSpillFile(temp_dir_.GetPath(), "spill"));
+  std::vector<WarcExchangeSummary> reported;
+  recorder->SetExchangeRecordedCallback(CollectInto(reported));
+
+  const std::string body = DistinctiveBody(64 * 1024, 'c');
+  {
+    auto a = StartResponse(*recorder, GURL("https://example.org/a.mp4"),
+                           "HTTP/1.1 200 OK\n\n", /*wire_format=*/false);
+    auto b = StartResponse(*recorder, GURL("https://example.org/b.mp4"),
+                           "HTTP/1.1 200 OK\n\n", /*wire_format=*/false);
+    for (size_t offset = 0; offset < body.size(); offset += 4096) {
+      AddPiece(*a, body, offset);
+      AddPiece(*b, body, offset);
+    }
+    a->Finish();
+    b->Finish();
+  }
+
+  ASSERT_EQ(2u, reported.size());
+  EXPECT_EQ("", reported[0].truncated_reason);
+  EXPECT_EQ("length", reported[1].truncated_reason);
+  FinishAndRead(std::move(recorder));
+}
+
+TEST_F(WarcRecorderTest, ASpillFileIsUsedAgainOnceItsRecordIsWritten) {
+  WarcRecorder::Limits limits;
+  limits.max_body_bytes = 1024;
+  auto recorder = MakeRecorder(limits);
+  recorder->AddSpillFile(OpenSpillFile(temp_dir_.GetPath(), "spill"));
+
+  const std::string first = DistinctiveBody(64 * 1024, 'd');
+  const std::string second = DistinctiveBody(32 * 1024, 'e');
+  for (const std::string* body : {&first, &second}) {
+    auto exchange =
+        StartResponse(*recorder, GURL("https://example.org/next.mp4"),
+                      "HTTP/1.1 200 OK\n\n", /*wire_format=*/false);
+    for (size_t offset = 0; offset < body->size(); offset += 4096) {
+      AddPiece(*exchange, *body, offset);
+    }
+    EXPECT_FALSE(exchange->body_truncated());
+    exchange->Finish();
+    // The file comes back once the record is on disk, in a task of its own.
+    FlushWriter(*recorder);
+    task_environment_.RunUntilIdle();
+  }
+
+  // The second body overwrote the first in the one file, so both have to be
+  // whole and neither may carry the other's bytes.
+  const std::string archive = FinishAndRead(std::move(recorder));
+  EXPECT_NE(archive.find(first), std::string::npos);
+  EXPECT_NE(archive.find(second), std::string::npos);
+}
+
+TEST(WarcRecorderQueueTest, ASummarySaysWhenTheQueueHadNoRoom) {
+  // Nothing reaches the file until RunUntilIdle(), so the queue stays full.
+  base::test::TaskEnvironment task_environment(
+      base::test::TaskEnvironment::ThreadPoolExecutionMode::QUEUED);
+  base::ScopedTempDir dir;
+  ASSERT_TRUE(dir.CreateUniqueTempDir());
+  WarcRecorder::Limits limits;
+  limits.max_queued_bytes = 1;
+  auto recorder = std::make_unique<WarcRecorder>(
+      base::File(dir.GetPath().AppendASCII("out.warc"),
+                 base::File::FLAG_CREATE_ALWAYS | base::File::FLAG_WRITE),
+      limits, warc::WarcWriter::Compression::kNone,
+      /*redact_credentials=*/true);
+  std::vector<WarcExchangeSummary> reported;
+  recorder->SetExchangeRecordedCallback(CollectInto(reported));
+
+  auto record = [&](const char* url) {
+    auto exchange = StartResponse(*recorder, GURL(url), "HTTP/1.1 200 OK\n\n",
+                                  /*wire_format=*/false);
+    exchange->AddBodyBytes(base::as_byte_span(std::string_view("body")));
+    exchange->Finish();
+  };
+  // The context's first exchange also writes its warcinfo, which is enough to
+  // fill the queue; once that is on disk, the queue is empty again.
+  record("https://example.org/0");
+  task_environment.RunUntilIdle();
+  // Responses alone, one record each: the first fits, the second doesn't.
+  record("https://example.org/1");
+  record("https://example.org/2");
+
+  ASSERT_EQ(3u, reported.size());
+  EXPECT_FALSE(reported[1].dropped);
+  EXPECT_TRUE(reported[2].dropped);
+  recorder.reset();
+  task_environment.RunUntilIdle();
 }
 
 }  // namespace

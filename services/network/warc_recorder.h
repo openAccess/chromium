@@ -66,6 +66,15 @@ struct COMPONENT_EXPORT(NETWORK_SERVICE) WarcExchangeSummary {
 
   bool truncated = false;
 
+  // Why, as WARC-Truncated says: "length" for a body cut off at the in-memory
+  // cap with no spill file to take the rest, "disconnect" for one whose
+  // connection ended first, and so on. Empty when the body is whole.
+  std::string truncated_reason;
+
+  // Whether the write queue had no room for one of the exchange's records, so
+  // the archive lacks it.
+  bool dropped = false;
+
   // WARC-Date: when the exchange began.
   base::Time time;
 
@@ -85,10 +94,12 @@ using ExchangeRecordedCallback =
 //
 // A WARC record must state its block's exact length before the block itself, so
 // the response body has to be complete before anything can be written. Bodies
-// are therefore buffered, and `max_body_bytes` caps that buffer: past the cap
-// the body is truncated and the record is marked "WARC-Truncated: length", as
-// the specification requires. Without that marking a truncated response would
-// be indistinguishable from a complete one.
+// are therefore buffered, and `max_body_bytes` caps that buffer. Past the cap
+// the body moves to a spill file where one is free (see EnableBodySpilling());
+// where none is, it is truncated and the record is marked
+// "WARC-Truncated: length", as the specification requires. Without that
+// marking a truncated response would be indistinguishable from a complete
+// one.
 class COMPONENT_EXPORT(NETWORK_SERVICE) WarcExchangeRecorder {
  public:
   // `warcinfo_id` yields the record id of the warcinfo describing this
@@ -172,9 +183,11 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WarcExchangeRecorder {
   // a video cannot be.
   //
   // `spill_factory` returns nothing when no file is free, in which case the
-  // body stays in memory under the usual cap. Only meaningful for a body in
-  // wire form: a decoded body has its header block rewritten at emit time,
-  // which would invalidate a digest taken while the bytes streamed past.
+  // body stays in memory under the usual cap. Only a body stored as it
+  // arrived can spill -- one in wire form, or one that declared no encoding
+  // for the network stack to undo. A decoded body has its header block
+  // rewritten at emit time to restate its length, which would invalidate a
+  // digest taken while the bytes streamed past.
   using SpillFactory =
       base::RepeatingCallback<std::unique_ptr<warc::WarcBodySpill>()>;
   void EnableBodySpilling(
@@ -218,6 +231,9 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WarcExchangeRecorder {
 
   // Queues the response record whose body is already on disk.
   void EmitSpilledResponseRecord(const warc::RecordHeader& header);
+
+  // Whether the writer had no room for one of the records handed to it.
+  bool dropped_ = false;
 
   base::WeakPtr<warc::WarcWriter> writer_;
   const size_t max_body_bytes_;
@@ -309,7 +325,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WarcRecorder {
   // Returns a recorder for one exchange, or null while recording is paused.
   // `browsing_context` is the serialized top-level origin the request belongs
   // to, or empty for a request no page is responsible for -- the browser's own
-  // background traffic.
+  // background traffic. Its body spills to disk past the in-memory cap, as a
+  // completion's does, when a spill file is free.
   //
   // Each distinct context gets a warcinfo record of its own, which is how the
   // format groups records inside one file. WARC 1.1 makes WARC-Warcinfo-ID
@@ -321,17 +338,18 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WarcRecorder {
       const std::string& browsing_context);
 
   // Returns a recorder for a whole-resource fetch made to complete a resource
-  // the page only requested ranges of. Such a body goes to disk rather than
-  // memory once it grows past a threshold, so a completed video costs the
-  // archive no more memory than a page subresource. It belongs to the same
-  // browsing context as the ranged requests that prompted it.
+  // the page only requested ranges of. Like any exchange's, its body goes to
+  // disk rather than memory once it grows past a threshold, so a completed
+  // video costs the archive no more memory than a page subresource. It
+  // belongs to the same browsing context as the ranged requests that prompted
+  // it.
   std::unique_ptr<WarcExchangeRecorder> CreateCompletionRecorder(
       const std::string& browsing_context);
 
-  // Hands the network service a file to spill large bodies into. The service
-  // is sandboxed and cannot open one itself, so the browser opens it alongside
-  // the archive, exactly as it does the archive.
-  void SetSpillFile(base::File file);
+  // Adds a file to the pool large bodies spill into, one body to a file at a
+  // time. The service is sandboxed and cannot open one itself, so the browser
+  // opens them alongside the archive, exactly as it does the archive.
+  void AddSpillFile(base::File file);
 
   // Writes the warcinfo record that heads a file, naming it in WARC-Filename.
   // Called before any exchange records reach that file: once when the session
@@ -447,10 +465,15 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WarcRecorder {
   // warcinfo record the first time the context actually archives something.
   const std::string& WarcinfoIdForContext(const std::string& browsing_context);
 
-  // The single spill file, absent while a completion is using it. Completions
-  // run one at a time, so one file suffices; a completion that finds it gone
-  // keeps its body in memory under the usual cap.
-  base::File spill_file_;
+  // The spill files not in use. A body takes one when it outgrows memory and
+  // it comes back once that body's record is written, which is later than
+  // the exchange ends -- so even bodies fetched one after another can find a
+  // single file still busy. A body that finds none free stays in memory under
+  // the usual cap.
+  std::vector<base::File> spill_files_;
+
+  // Lets `recorder` spill into the pool.
+  void EnableSpilling(WarcExchangeRecorder& recorder);
 
   // URLs this capture has completed, is completing, or has queued.
   std::set<GURL> range_completions_;
