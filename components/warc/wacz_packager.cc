@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/base64.h"
 #include "base/containers/span.h"
 #include "base/files/file.h"
 #include "base/files/file_enumerator.h"
@@ -31,6 +32,7 @@
 #include "base/values.h"
 #include "components/warc/wacz_collection.h"
 #include "components/warc/wacz_reader.h"
+#include "components/warc/wacz_signer.h"
 #include "components/warc/warc_indexer.h"
 #include "crypto/hash.h"
 #include "third_party/zlib/google/compression_utils.h"
@@ -53,6 +55,14 @@ constexpr size_t kLinesPerBlock = 300;
 
 // What an archive is copied in.
 constexpr size_t kCopySize = 1024 * 1024;
+// So that every copy but the last is whole pieces.
+static_assert(kCopySize % kPieceSize == 0);
+
+// An archive's signed records, and their signed digest (PackageCapture()).
+constexpr char kRecordsDirectory[] = "records";
+constexpr char kRecordsName[] = "records/records.json";
+constexpr char kRecordsDigestName[] = "records/records-digest.json";
+constexpr char kRecordsFormat[] = "wacz-records-1.0";
 
 // The page list a capture that listed no page is given: the header alone,
 // which says what the file is, as WarcPageRecorder writes it.
@@ -134,23 +144,29 @@ class ZipWriter {
   }
 
   // Adds an entry holding the first `length` bytes of `source`, copied a piece
-  // at a time, and returns their SHA-256.
-  std::optional<std::string> AddFile(std::string_view name,
-                                     base::File& source,
-                                     uint64_t length) {
+  // at a time, and returns their SHA-256. With `piece_hashes`, the SHA-256 of
+  // each kPieceSize piece of them is appended to it.
+  std::optional<std::string> AddFile(
+      std::string_view name,
+      base::File& source,
+      uint64_t length,
+      std::vector<uint8_t>* piece_hashes = nullptr) {
     return AddPieces(
-        name, length, [&](uint64_t offset, base::span<uint8_t> piece) {
+        name, length,
+        [&](uint64_t offset, base::span<uint8_t> piece) {
           return source.ReadAndCheck(static_cast<int64_t>(offset), piece);
-        });
+        },
+        piece_hashes);
   }
 
   // Adds an entry `length` bytes long, filled a piece at a time by `read`,
   // which is asked for the bytes at an offset into the entry; returns their
-  // SHA-256.
+  // SHA-256. With `piece_hashes`, as AddFile().
   std::optional<std::string> AddPieces(
       std::string_view name,
       uint64_t length,
-      base::FunctionRef<bool(uint64_t, base::span<uint8_t>)> read) {
+      base::FunctionRef<bool(uint64_t, base::span<uint8_t>)> read,
+      std::vector<uint8_t>* piece_hashes = nullptr) {
     const uint64_t header_offset = offset_;
     // The checksum is not known until the copy is done; it goes back into the
     // header afterwards.
@@ -169,6 +185,15 @@ class ZipWriter {
       }
       hasher.Update(piece);
       crc = crc32_z(crc, piece.data(), piece.size());
+      // Every copy but the last is whole pieces (kCopySize), so a piece
+      // never straddles two.
+      for (size_t at = 0; piece_hashes && at < want; at += kPieceSize) {
+        const std::array<uint8_t, crypto::hash::kSha256Size> digest =
+            crypto::hash::Sha256(
+                piece.subspan(at, std::min<size_t>(kPieceSize, want - at)));
+        piece_hashes->insert(piece_hashes->end(), digest.begin(),
+                             digest.end());
+      }
       copied += want;
     }
     entries_.back().crc = static_cast<uint32_t>(crc);
@@ -369,6 +394,128 @@ std::string DataPackage(const std::vector<Resource>& resources,
   return package;
 }
 
+// The digest of the manifest, `hash`, as a WACZ gives it unsigned.
+std::string UnsignedDigest(std::string_view hash) {
+  return base::StrCat({"{\n  \"path\": \"datapackage.json\",\n  \"hash\": ",
+                       JsonString(hash), "\n}"});
+}
+
+// One of the files an archive's records give, and for a WARC, the SHA-256 of
+// each of its pieces, one after another.
+struct Recorded {
+  std::string path;
+  std::string hash;
+  uint64_t bytes = 0;
+  std::vector<uint8_t> pieces;
+};
+
+// An archive's records, as their maker signs them (PackageCapture()):
+//
+//   {"format": "wacz-records-1.0", "pieceSize": 262144,
+//    "archives": [{"path", "hash", "bytes", "pieces"}, ...],
+//    "indexes": [{"path", "hash", "bytes"}, ...],
+//    "created", "software", "maker": {...}}
+//
+// "pieces" is base64 of each piece's SHA-256 in turn, the last piece being
+// what is left. Written by hand, as the manifest is, for the sizes.
+std::string Records(const std::vector<Recorded>& archives,
+                    const std::vector<Recorded>& indexes,
+                    std::string_view software,
+                    std::string_view created,
+                    const base::DictValue& maker) {
+  const auto list = [](const std::vector<Recorded>& files, bool pieces) {
+    std::vector<std::string> entries;
+    for (const Recorded& file : files) {
+      std::string entry = base::StrCat(
+          {"    {\n      \"path\": ", JsonString(file.path),
+           ",\n      \"hash\": ", JsonString(file.hash),
+           ",\n      \"bytes\": ", base::NumberToString(file.bytes)});
+      if (pieces) {
+        base::StrAppend(&entry, {",\n      \"pieces\": ",
+                                 JsonString(base::Base64Encode(file.pieces))});
+      }
+      entry += "\n    }";
+      entries.push_back(std::move(entry));
+    }
+    return base::JoinString(entries, ",\n");
+  };
+  return base::StrCat(
+      {"{\n  \"format\": ", JsonString(kRecordsFormat),
+       ",\n  \"pieceSize\": ", base::NumberToString(kPieceSize),
+       ",\n  \"archives\": [\n", list(archives, true),
+       "\n  ],\n  \"indexes\": [\n", list(indexes, false),
+       "\n  ],\n  \"created\": ", JsonString(created),
+       ",\n  \"software\": ", JsonString(software),
+       ",\n  \"maker\": ", base::WriteJson(maker).value_or("{}"), "\n}"});
+}
+
+// Whether the WACZ `reader` reads has records signed by `signer` -- read
+// back, and the signature checked -- that give the archives and index files
+// `resources` lists, as they were copied: every archive, and no other.
+bool RecordsSignedBy(WaczReader& reader,
+                     const ArchiveSigner& signer,
+                     const std::vector<Resource>& resources) {
+  const WaczReader::Entry* records_entry = reader.Find(kRecordsName);
+  const WaczReader::Entry* digest_entry = reader.Find(kRecordsDigestName);
+  std::optional<std::vector<uint8_t>> records_bytes =
+      records_entry ? reader.ReadEntry(*records_entry) : std::nullopt;
+  std::optional<std::vector<uint8_t>> digest_bytes =
+      digest_entry ? reader.ReadEntry(*digest_entry) : std::nullopt;
+  if (!records_bytes || !digest_bytes) {
+    return false;
+  }
+  std::optional<base::DictValue> digest = base::JSONReader::ReadDict(
+      base::as_string_view(*digest_bytes), base::JSON_PARSE_RFC);
+  const base::DictValue* signed_data =
+      digest ? digest->FindDict("signedData") : nullptr;
+  const std::string* hash =
+      signed_data ? signed_data->FindString("hash") : nullptr;
+  const std::string* signature =
+      signed_data ? signed_data->FindString("signature") : nullptr;
+  const std::string* public_key =
+      signed_data ? signed_data->FindString("publicKey") : nullptr;
+  if (!hash || !signature || !public_key ||
+      *public_key != signer.public_key() ||
+      *hash != Sha256Label(base::as_string_view(*records_bytes)) ||
+      !VerifyArchiveSignature(*public_key, *hash, *signature)) {
+    return false;
+  }
+  std::optional<base::DictValue> records = base::JSONReader::ReadDict(
+      base::as_string_view(*records_bytes), base::JSON_PARSE_RFC);
+  if (!records) {
+    return false;
+  }
+  std::map<std::string, std::string> copied;
+  for (const Resource& resource : resources) {
+    copied[resource.path] = resource.hash;
+  }
+  std::set<std::string> given;
+  for (const char* key : {"archives", "indexes"}) {
+    const base::ListValue* files = records->FindList(key);
+    if (!files) {
+      return false;
+    }
+    for (const base::Value& file : *files) {
+      const base::DictValue* entry = file.GetIfDict();
+      const std::string* path = entry ? entry->FindString("path") : nullptr;
+      const std::string* file_hash =
+          entry ? entry->FindString("hash") : nullptr;
+      auto found = path ? copied.find(*path) : copied.end();
+      if (!file_hash || found == copied.end() || found->second != *file_hash) {
+        return false;
+      }
+      given.insert(*path);
+    }
+  }
+  for (const Resource& resource : resources) {
+    if (resource.path.starts_with("archive/") &&
+        !given.contains(resource.path)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // The first page `pages` names.
 std::optional<PageEntry> FirstPage(std::string_view pages) {
   for (std::string_view line : base::SplitStringPiece(
@@ -439,7 +586,8 @@ struct Archive {
 
 // The directories a WACZ is made of. A capture's subdirectory of the same name
 // would be packaged over them.
-constexpr std::string_view kWaczDirectories[] = {"archive", "indexes", "pages"};
+constexpr std::string_view kWaczDirectories[] = {"archive", "indexes", "pages",
+                                                 kRecordsDirectory};
 
 // The files the embedder left in the capture's subdirectories -- the Markdown
 // of each page, say, in "markdown/" -- each to be packaged under the same
@@ -547,8 +695,10 @@ bool WriteWacz(const base::FilePath& path,
                std::string_view software,
                std::string_view title,
                const std::vector<Archive>& extras,
+               const ArchiveSigner* signer,
                std::vector<Archive>& written,
-               std::vector<Archive>& extras_written) {
+               std::vector<Archive>& extras_written,
+               std::vector<Archive>& records_written) {
   std::optional<CompressedIndex> index = CompressIndex(lines);
   if (!index) {
     return false;
@@ -578,13 +728,21 @@ bool WriteWacz(const base::FilePath& path,
       !add("indexes/index.idx", base::as_byte_span(index->blocks))) {
     return false;
   }
+  std::vector<Recorded> recorded_indexes;
+  for (const Resource& resource : resources) {
+    recorded_indexes.push_back({resource.path, resource.hash, resource.bytes});
+  }
+  std::vector<Recorded> recorded_archives;
   for (const Archive& archive : archives) {
     base::File source(archive.path,
                       base::File::FLAG_OPEN | base::File::FLAG_READ);
     const std::string entry_path = base::StrCat({"archive/", archive.name});
+    Recorded recorded;
     std::optional<std::string> hash =
-        source.IsValid() ? zip.AddFile(entry_path, source, archive.length)
-                         : std::nullopt;
+        source.IsValid()
+            ? zip.AddFile(entry_path, source, archive.length,
+                          signer ? &recorded.pieces : nullptr)
+            : std::nullopt;
     if (!hash) {
       LOG(ERROR) << "WACZ packaging: cannot copy " << archive.path.value();
       return false;
@@ -592,6 +750,10 @@ bool WriteWacz(const base::FilePath& path,
     Archive copied = archive;
     copied.hash = *hash;
     written.push_back(std::move(copied));
+    recorded.path = entry_path;
+    recorded.hash = *hash;
+    recorded.bytes = archive.length;
+    recorded_archives.push_back(std::move(recorded));
     resources.push_back({entry_path, std::move(*hash), archive.length});
   }
   if (!add("pages/pages.jsonl", base::as_byte_span(pages))) {
@@ -616,12 +778,34 @@ bool WriteWacz(const base::FilePath& path,
     resources.push_back({extra.name, *hash, copied.length});
     extras_written.push_back(std::move(copied));
   }
+  // The records, signed once: they never change.
+  if (signer) {
+    const std::string records =
+        Records(recorded_archives, recorded_indexes, software, Rfc3339(now),
+                signer->maker());
+    const std::string records_digest = signer->SignedDigest(
+        kRecordsName, Sha256Label(records), software, now);
+    // Read back with the rest.
+    const auto add_record = [&](std::string name, const std::string& data) {
+      if (!add(name, base::as_byte_span(data))) {
+        return false;
+      }
+      records_written.push_back({base::FilePath(), std::move(name),
+                                 data.size(), resources.back().hash});
+      return true;
+    };
+    if (!add_record(kRecordsName, records) ||
+        !add_record(kRecordsDigestName, records_digest)) {
+      return false;
+    }
+  }
 
   const std::string package =
       DataPackage(resources, software, title, Rfc3339(now), FirstPage(pages));
+  const std::string hash = Sha256Label(package);
   const std::string digest =
-      base::StrCat({"{\n  \"path\": \"datapackage.json\",\n  \"hash\": ",
-                    JsonString(Sha256Label(package)), "\n}"});
+      signer ? signer->SignedDigest("datapackage.json", hash, software, now)
+             : UnsignedDigest(hash);
   if (!zip.Add("datapackage.json", base::as_byte_span(package)) ||
       !zip.Add("datapackage-digest.json", base::as_byte_span(digest))) {
     return false;
@@ -662,9 +846,11 @@ void RemovePackagedPages(const base::FilePath& wacz,
 
 }  // namespace
 
-std::optional<base::FilePath> PackageCapture(const base::FilePath& directory,
-                                             std::string_view software,
-                                             std::string_view title) {
+std::optional<base::FilePath> PackageCapture(
+    const base::FilePath& directory,
+    std::string_view software,
+    std::string_view title,
+    scoped_refptr<const ArchiveSigner> signer) {
   // The capture's archives, in the order they were written, which their
   // numbered names sort into.
   std::vector<Archive> archives;
@@ -721,9 +907,16 @@ std::optional<base::FilePath> PackageCapture(const base::FilePath& directory,
   const std::vector<Archive> extras = ExtraFiles(directory);
   std::vector<Archive> written;
   std::vector<Archive> extras_written;
+  std::vector<Archive> records_written;
   if (!WriteWacz(partial, archives, lines, pages, software, title, extras,
-                 written, extras_written) ||
-      !Verify(partial, written, lines.size(), extras_written)) {
+                 signer.get(), written, extras_written, records_written)) {
+    base::DeleteFile(partial);
+    return std::nullopt;
+  }
+  std::vector<Archive> read_back = extras_written;
+  read_back.insert(read_back.end(), records_written.begin(),
+                   records_written.end());
+  if (!Verify(partial, written, lines.size(), read_back)) {
     base::DeleteFile(partial);
     return std::nullopt;
   }
@@ -758,19 +951,23 @@ std::optional<base::FilePath> PackageCapture(const base::FilePath& directory,
   return wacz;
 }
 
-bool RetitleWacz(const base::FilePath& wacz, std::string_view title) {
-  return RewriteWacz(wacz, std::string(title), {});
+bool RetitleWacz(const base::FilePath& wacz,
+                 std::string_view title,
+                 scoped_refptr<const ArchiveSigner> signer) {
+  return RewriteWacz(wacz, std::string(title), {}, std::move(signer));
 }
 
 bool RewriteWacz(const base::FilePath& wacz,
                  std::optional<std::string> title,
-                 const std::map<std::string, std::string>& entries) {
-  // The archives and their index stay as they are: what is replaced or added
-  // is what describes them.
+                 const std::map<std::string, std::string>& entries,
+                 scoped_refptr<const ArchiveSigner> signer) {
+  // The archives, their index and their signed records stay as they are:
+  // what is replaced or added is what describes them.
   for (const auto& [name, data] : entries) {
     if (name.empty() || name == "datapackage.json" ||
         name == "datapackage-digest.json" || name.starts_with("archive/") ||
-        name.starts_with("indexes/")) {
+        name.starts_with("indexes/") ||
+        name.starts_with(base::StrCat({kRecordsDirectory, "/"}))) {
       LOG(ERROR) << "WACZ rewriting: " << name << " cannot be given";
       return false;
     }
@@ -906,9 +1103,14 @@ bool RewriteWacz(const base::FilePath& wacz,
   const std::string package = DataPackage(
       resources, software ? *software : std::string_view(), *title,
       created ? *created : Rfc3339(base::Time::Now()), FirstPage(pages));
+  // Signed again by the archive's maker alone.
+  const std::string hash = Sha256Label(package);
   const std::string digest =
-      base::StrCat({"{\n  \"path\": \"datapackage.json\",\n  \"hash\": ",
-                    JsonString(Sha256Label(package)), "\n}"});
+      signer && RecordsSignedBy(*reader, *signer, resources)
+          ? signer->SignedDigest("datapackage.json", hash,
+                                 software ? *software : std::string_view(),
+                                 base::Time::Now())
+          : UnsignedDigest(hash);
   if (!zip->Add("datapackage.json", base::as_byte_span(package)) ||
       !zip->Add("datapackage-digest.json", base::as_byte_span(digest)) ||
       !zip->Finish()) {

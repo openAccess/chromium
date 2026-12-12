@@ -4,16 +4,20 @@
 
 #include "components/warc/wacz_packager.h"
 
+#include <algorithm>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "base/base64.h"
 #include "base/files/file.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/json/json_reader.h"
+#include "base/rand_util.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/test/bind.h"
@@ -21,8 +25,10 @@
 #include "components/warc/gzip_member_writer.h"
 #include "components/warc/wacz_collection.h"
 #include "components/warc/wacz_reader.h"
+#include "components/warc/wacz_signer.h"
 #include "components/warc/warc_record.h"
 #include "crypto/hash.h"
+#include "crypto/keypair.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/zlib/google/zip.h"
 #include "url/gurl.h"
@@ -63,6 +69,50 @@ std::vector<uint8_t> Response(std::string_view url, std::string_view body) {
 std::string Sha256Label(base::span<const uint8_t> data) {
   return base::StrCat(
       {"sha256:", base::HexEncodeLower(crypto::hash::Sha256(data))});
+}
+
+scoped_refptr<const ArchiveSigner> NewSigner(
+    std::string_view maker = R"({"member": "m1"})") {
+  return ArchiveSigner::Create(
+      crypto::keypair::PrivateKey::GenerateEcP384().ToPrivateKeyInfo(), maker);
+}
+
+// The entry `name` of the WACZ at `path`, or empty if it has none.
+std::string ReadEntry(const base::FilePath& path, const std::string& name) {
+  std::optional<WaczReader> reader = WaczReader::Open(
+      base::File(path, base::File::FLAG_OPEN | base::File::FLAG_READ));
+  const WaczReader::Entry* entry = reader ? reader->Find(name) : nullptr;
+  std::optional<std::vector<uint8_t>> bytes =
+      entry ? reader->ReadEntry(*entry) : std::nullopt;
+  return bytes ? std::string(bytes->begin(), bytes->end()) : std::string();
+}
+
+base::DictValue ReadJson(const base::FilePath& path, const std::string& name) {
+  std::optional<base::DictValue> dict =
+      base::JSONReader::ReadDict(ReadEntry(path, name), base::JSON_PARSE_RFC);
+  return dict ? std::move(*dict) : base::DictValue();
+}
+
+// Who signed the manifest of the WACZ at `path`, if its signature checks
+// out; "unsigned" if it has none, "invalid" if it doesn't check out.
+std::string ManifestSigner(const base::FilePath& path) {
+  const base::DictValue digest = ReadJson(path, "datapackage-digest.json");
+  const std::string hash = Sha256Label(
+      base::as_byte_span(ReadEntry(path, "datapackage.json")));
+  if (!digest.FindString("hash") || *digest.FindString("hash") != hash) {
+    return "invalid";
+  }
+  const base::DictValue* signed_data = digest.FindDict("signedData");
+  if (!signed_data) {
+    return "unsigned";
+  }
+  const std::string* public_key = signed_data->FindString("publicKey");
+  const std::string* signature = signed_data->FindString("signature");
+  const std::string* signed_hash = signed_data->FindString("hash");
+  return public_key && signature && signed_hash && *signed_hash == hash &&
+                 VerifyArchiveSignature(*public_key, hash, *signature)
+             ? *public_key
+             : "invalid";
 }
 
 class WaczPackagerTest : public testing::Test {
@@ -430,6 +480,157 @@ TEST_F(WaczPackagerTest, ARewrittenArchiveHoldsWhatWasGivenAndKeepsTheRest) {
   ASSERT_TRUE(collection);
   EXPECT_TRUE(
       collection->Lookup(GURL("https://example.org/"), "20261118093015"));
+}
+
+// With a signer, the records -- each WARC's digest and its pieces', the
+// index's -- are signed once, and the manifest is signed as WACZ signs it.
+TEST_F(WaczPackagerTest, ASignedArchiveSignsItsRecordsAndItsManifest) {
+  // Three pieces: two whole, and what is left. Random, so that it doesn't
+  // compress to less than one.
+  const std::string body = base::RandBytesAsString(600 * 1024);
+  const std::vector<uint8_t> archive = Response("https://example.org/", body);
+  ASSERT_GT(archive.size(), 2 * kPieceSize);
+  ASSERT_LT(archive.size(), 3 * kPieceSize);
+  const std::string archive_name =
+      base::StrCat({"archive/", kCaptureName, "-00000.warc.gz"});
+  WriteArchive(base::StrCat({kCaptureName, "-00000.warc.gz"}), archive);
+  WritePages(
+      "{\"format\": \"json-pages-1.0\", \"id\": \"pages\"}\n"
+      "{\"url\": \"https://example.org/\", \"ts\": \"2026-11-18T09:30:15Z\"}"
+      "\n");
+  scoped_refptr<const ArchiveSigner> signer = NewSigner();
+  ASSERT_TRUE(signer);
+  std::optional<base::FilePath> wacz =
+      PackageCapture(capture_, kSoftware, "Signed", signer);
+  ASSERT_TRUE(wacz);
+
+  // The manifest, signed by the signer, with the fields ArchiveWeb.page
+  // writes.
+  EXPECT_EQ(signer->public_key(), ManifestSigner(*wacz));
+  const base::DictValue digest = ReadJson(*wacz, "datapackage-digest.json");
+  EXPECT_EQ(kSoftware, *digest.FindDict("signedData")->FindString("software"));
+  EXPECT_EQ(5u, digest.FindDict("signedData")->size());
+
+  // The records' digest, signed, and the records it gives.
+  const std::string records_text = ReadEntry(*wacz, "records/records.json");
+  const base::DictValue records_digest =
+      ReadJson(*wacz, "records/records-digest.json");
+  EXPECT_EQ("records/records.json", *records_digest.FindString("path"));
+  const std::string records_hash =
+      Sha256Label(base::as_byte_span(records_text));
+  EXPECT_EQ(records_hash, *records_digest.FindString("hash"));
+  const base::DictValue* signed_records =
+      records_digest.FindDict("signedData");
+  ASSERT_TRUE(signed_records);
+  EXPECT_EQ(records_hash, *signed_records->FindString("hash"));
+  EXPECT_EQ(signer->public_key(), *signed_records->FindString("publicKey"));
+  EXPECT_TRUE(VerifyArchiveSignature(signer->public_key(), records_hash,
+                                     *signed_records->FindString("signature")));
+
+  std::optional<base::DictValue> records =
+      base::JSONReader::ReadDict(records_text, base::JSON_PARSE_RFC);
+  ASSERT_TRUE(records);
+  EXPECT_EQ("wacz-records-1.0", *records->FindString("format"));
+  EXPECT_EQ(static_cast<int>(kPieceSize), *records->FindInt("pieceSize"));
+  EXPECT_EQ("m1", *records->FindDict("maker")->FindString("member"));
+  EXPECT_EQ(kSoftware, *records->FindString("software"));
+  const base::ListValue& archives = *records->FindList("archives");
+  ASSERT_EQ(1u, archives.size());
+  const base::DictValue& recorded = archives[0].GetDict();
+  EXPECT_EQ(archive_name, *recorded.FindString("path"));
+  EXPECT_EQ(Sha256Label(archive), *recorded.FindString("hash"));
+  EXPECT_EQ(static_cast<int>(archive.size()), *recorded.FindInt("bytes"));
+  std::vector<uint8_t> pieces;
+  for (size_t at = 0; at < archive.size(); at += kPieceSize) {
+    const auto digest_of_piece = crypto::hash::Sha256(
+        base::span(archive).subspan(
+            at, std::min<size_t>(kPieceSize, archive.size() - at)));
+    pieces.insert(pieces.end(), digest_of_piece.begin(),
+                  digest_of_piece.end());
+  }
+  EXPECT_EQ(3u * crypto::hash::kSha256Size, pieces.size());
+  EXPECT_EQ(base::Base64Encode(pieces), *recorded.FindString("pieces"));
+
+  // The index's files, as the manifest gives them; and the manifest lists
+  // the records too, so its signature covers them.
+  const base::DictValue package = ReadJson(*wacz, "datapackage.json");
+  std::map<std::string, std::string> listed;
+  for (const base::Value& resource : *package.FindList("resources")) {
+    listed[*resource.GetDict().FindString("path")] =
+        *resource.GetDict().FindString("hash");
+  }
+  const base::ListValue& indexes = *records->FindList("indexes");
+  ASSERT_EQ(2u, indexes.size());
+  for (const base::Value& index : indexes) {
+    const std::string path = *index.GetDict().FindString("path");
+    EXPECT_TRUE(path.starts_with("indexes/")) << path;
+    EXPECT_EQ(listed[path], *index.GetDict().FindString("hash")) << path;
+  }
+  EXPECT_EQ(records_hash, listed["records/records.json"]);
+  EXPECT_TRUE(listed.contains("records/records-digest.json"));
+}
+
+// Renamed by its maker, an archive's manifest is signed again; renamed by
+// anyone else, it's left unsigned, and either way the records stay as they
+// were, signed by the maker.
+TEST_F(WaczPackagerTest, OnlyItsMakerSignsARewrittenArchiveAgain) {
+  WriteArchive(base::StrCat({kCaptureName, "-00000.warc.gz"}),
+               Response("https://example.org/", "front page"));
+  WritePages(
+      "{\"format\": \"json-pages-1.0\", \"id\": \"pages\"}\n"
+      "{\"url\": \"https://example.org/\", \"ts\": \"2026-11-18T09:30:15Z\"}"
+      "\n");
+  scoped_refptr<const ArchiveSigner> maker = NewSigner();
+  scoped_refptr<const ArchiveSigner> someone_else = NewSigner();
+  std::optional<base::FilePath> wacz =
+      PackageCapture(capture_, kSoftware, "First", maker);
+  ASSERT_TRUE(wacz);
+  const std::string records = ReadEntry(*wacz, "records/records.json");
+  const std::string records_digest =
+      ReadEntry(*wacz, "records/records-digest.json");
+  ASSERT_FALSE(records.empty());
+
+  const auto records_kept = [&] {
+    return ReadEntry(*wacz, "records/records.json") == records &&
+           ReadEntry(*wacz, "records/records-digest.json") == records_digest;
+  };
+  ASSERT_TRUE(RetitleWacz(*wacz, "Second", maker));
+  EXPECT_EQ(maker->public_key(), ManifestSigner(*wacz));
+  EXPECT_EQ("Second", *ReadJson(*wacz, "datapackage.json").FindString("title"));
+  EXPECT_TRUE(records_kept());
+
+  ASSERT_TRUE(RetitleWacz(*wacz, "Third", someone_else));
+  EXPECT_EQ("unsigned", ManifestSigner(*wacz));
+  EXPECT_TRUE(records_kept());
+
+  ASSERT_TRUE(RetitleWacz(*wacz, "Fourth"));
+  EXPECT_EQ("unsigned", ManifestSigner(*wacz));
+
+  ASSERT_TRUE(RewriteWacz(*wacz, std::nullopt,
+                          {{"markdown/p1.md", "# Front\n"}}, maker));
+  EXPECT_EQ(maker->public_key(), ManifestSigner(*wacz));
+  EXPECT_TRUE(records_kept());
+
+  // The records can't be given.
+  EXPECT_FALSE(RewriteWacz(*wacz, std::nullopt,
+                           {{"records/records.json", "{}"}}, maker));
+  EXPECT_FALSE(RewriteWacz(*wacz, std::nullopt,
+                           {{"records/other.json", "{}"}}, maker));
+  EXPECT_TRUE(records_kept());
+}
+
+// An archive made unsigned isn't signed when it's rewritten: nothing says
+// who made it.
+TEST_F(WaczPackagerTest, AnUnsignedArchiveStaysUnsigned) {
+  WriteArchive(base::StrCat({kCaptureName, "-00000.warc.gz"}),
+               Response("https://example.org/", "front page"));
+  std::optional<base::FilePath> wacz = PackageCapture(capture_, kSoftware);
+  ASSERT_TRUE(wacz);
+  EXPECT_EQ("unsigned", ManifestSigner(*wacz));
+  EXPECT_TRUE(ReadEntry(*wacz, "records/records.json").empty());
+  ASSERT_TRUE(RetitleWacz(*wacz, "Mine now?", NewSigner()));
+  EXPECT_EQ("unsigned", ManifestSigner(*wacz));
+  EXPECT_TRUE(ReadEntry(*wacz, "records/records.json").empty());
 }
 
 // Once its files are packaged, a subdirectory left empty is removed.
