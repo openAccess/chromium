@@ -6,10 +6,13 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "base/base64.h"
 #include "base/command_line.h"
@@ -32,6 +35,7 @@
 #include "components/os_crypt/async/browser/test_utils.h"
 #include "components/warc/warc_record_parser.h"
 #include "components/webrtc/features.h"
+#include "mojo/public/cpp/bindings/receiver.h"
 #include "net/base/features.h"
 #include "net/base/ip_address.h"
 #include "net/base/ip_endpoint.h"
@@ -1864,6 +1868,34 @@ std::vector<warc::ParsedRecord> ParseArchive(const std::string& archive) {
   return records;
 }
 
+// Hands a capture the files it rotates into, as the browser does: numbered
+// segments of one archive, in `directory`.
+class TestWarcOutputProvider : public mojom::WarcOutputProvider {
+ public:
+  explicit TestWarcOutputProvider(base::FilePath directory)
+      : directory_(std::move(directory)) {}
+
+  mojo::PendingRemote<mojom::WarcOutputProvider> BindNewPipeAndPassRemote() {
+    return receiver_.BindNewPipeAndPassRemote();
+  }
+
+  void Disconnect() { receiver_.reset(); }
+
+  size_t provided() const { return provided_; }
+
+  // mojom::WarcOutputProvider:
+  void ProvideNextFile(ProvideNextFileCallback callback) override {
+    const std::string name = base::StringPrintf("tab-%05zu.warc", ++provided_);
+    std::move(callback).Run(OpenWarcForWriting(directory_.AppendASCII(name)),
+                            name);
+  }
+
+ private:
+  const base::FilePath directory_;
+  size_t provided_ = 0;
+  mojo::Receiver<mojom::WarcOutputProvider> receiver_{this};
+};
+
 // A capture records the DNS lookups made for it (WarcDnsRecorder): an answer
 // from the system's resolver as a metadata record "dns:<name>", and an
 // exchange with a DNS-over-HTTPS server as request and response, with its
@@ -2210,6 +2242,114 @@ TEST_F(NetworkServiceTestWithService, WarcCaptureLeavesOtherTabsUnrecorded) {
 
 // Stopping a capture that is not running still answers, so a caller waiting on
 // the reply is never left waiting.
+// A capture with a rotation policy goes on in a new file, from its provider,
+// once the one it is writing passes the threshold. Each file begins with a
+// warcinfo naming itself, and every exchange is wholly in one of them: its
+// request and its response in the same file.
+TEST_F(NetworkServiceTestWithService, WarcCaptureRotatesPastItsThreshold) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const auto tab = base::UnguessableToken::Create();
+  TestWarcOutputProvider provider(temp_dir.GetPath());
+
+  StartWarcCaptureAndWait(service(), tab,
+                          temp_dir.GetPath().AppendASCII("tab-00000.warc"));
+  service()->SetWarcCaptureRotationPolicy(
+      tab, provider.BindNewPipeAndPassRemote(), /*max_file_bytes=*/2000);
+  CreateNetworkContext();
+
+  // The size is read as each exchange begins, from a count that lags what is
+  // queued, so load until it has been seen past the threshold.
+  int loads = 0;
+  for (; loads < 50 && provider.provided() == 0; ++loads) {
+    LoadForWarcCapture(
+        context(),
+        test_server()->GetURL(base::StringPrintf("/echoquery?n-%d", loads)),
+        tab);
+    task_environment_.RunUntilIdle();
+  }
+  ASSERT_GE(provider.provided(), 1u);
+  LoadForWarcCapture(context(), test_server()->GetURL("/echoquery?after"), tab);
+  StopWarcCaptureAndWait(service(), tab);
+
+  // Where each exchange's request and response went.
+  std::map<std::string, std::vector<std::pair<size_t, std::string>>> found;
+  for (size_t i = 0; i <= provider.provided(); ++i) {
+    const std::string name = base::StringPrintf("tab-%05zu.warc", i);
+    const std::string archive =
+        ReadArchive(temp_dir.GetPath().AppendASCII(name));
+    const std::vector<warc::ParsedRecord> records = ParseArchive(archive);
+    ASSERT_FALSE(records.empty()) << name;
+    EXPECT_EQ(records[0].Field("WARC-Type"), "warcinfo") << name;
+    EXPECT_EQ(records[0].Field("WARC-Filename"), name);
+    for (const warc::ParsedRecord& record : records) {
+      const std::string_view type = record.Field("WARC-Type");
+      if (type == "request" || type == "response") {
+        found[std::string(record.Field("WARC-Target-URI"))].emplace_back(
+            i, std::string(type));
+      }
+    }
+  }
+  for (int n = 0; n < loads; ++n) {
+    const auto& where =
+        found[test_server()
+                  ->GetURL(base::StringPrintf("/echoquery?n-%d", n))
+                  .spec()];
+    ASSERT_EQ(where.size(), 2u) << n;
+    EXPECT_EQ(where[0].first, where[1].first) << n;
+  }
+  const auto& first = found[test_server()->GetURL("/echoquery?n-0").spec()];
+  EXPECT_EQ(first[0].first, 0u);
+  const auto& after = found[test_server()->GetURL("/echoquery?after").spec()];
+  ASSERT_EQ(after.size(), 2u);
+  EXPECT_EQ(after[0].first, after[1].first);
+  EXPECT_GE(after[0].first, 1u);
+}
+
+// A capture whose provider has gone away writes on into the file it has:
+// losing the next file is no reason to lose what comes next.
+TEST_F(NetworkServiceTestWithService, WarcCaptureWithoutItsProviderWritesOn) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath first = temp_dir.GetPath().AppendASCII("tab-00000.warc");
+  const auto tab = base::UnguessableToken::Create();
+  TestWarcOutputProvider provider(temp_dir.GetPath());
+
+  StartWarcCaptureAndWait(service(), tab, first);
+  service()->SetWarcCaptureRotationPolicy(
+      tab, provider.BindNewPipeAndPassRemote(), /*max_file_bytes=*/1);
+  provider.Disconnect();
+  CreateNetworkContext();
+  task_environment_.RunUntilIdle();
+
+  for (int i = 0; i < 3; ++i) {
+    LoadForWarcCapture(
+        context(),
+        test_server()->GetURL(base::StringPrintf("/echoquery?n-%d", i)), tab);
+    task_environment_.RunUntilIdle();
+  }
+  StopWarcCaptureAndWait(service(), tab);
+
+  EXPECT_EQ(provider.provided(), 0u);
+  const std::string a = ReadArchive(first);
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_NE(a.find(base::StringPrintf("GET /echoquery?n-%d ", i)),
+              std::string::npos);
+  }
+}
+
+// Rotating a capture that is not running is ignored.
+TEST_F(NetworkServiceTestWithService, RotatingUnknownWarcCaptureIsIgnored) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  TestWarcOutputProvider provider(temp_dir.GetPath());
+  service()->SetWarcCaptureRotationPolicy(base::UnguessableToken::Create(),
+                                          provider.BindNewPipeAndPassRemote(),
+                                          /*max_file_bytes=*/1);
+  task_environment_.RunUntilIdle();
+  EXPECT_EQ(provider.provided(), 0u);
+}
+
 TEST_F(NetworkServiceTestWithService, StopUnknownWarcCaptureReplies) {
   StopWarcCaptureAndWait(service(), base::UnguessableToken::Create());
 }

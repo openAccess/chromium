@@ -430,6 +430,20 @@ interface NetworkService {
   SetWarcCapturePaused(mojo_base.mojom.UnguessableToken capture_id,
                        bool paused);
 
+  // Rotates the capture StartWarcCapture began under |capture_id| into a new
+  // file once the one being written passes |max_file_bytes|, asking |provider|
+  // for each, as SetWarcRotationPolicy does for the session-wide recording and
+  // with the same soft threshold: no exchange is ever split across two files,
+  // so one larger than the threshold still goes whole into a single file.
+  // Zero turns rotation off. The files are segments of one archive, each with
+  // its own warcinfo, numbered by whoever provides them; packaging takes them
+  // all. A provider that goes away leaves the capture writing on in the file
+  // it has. Sent on the pipe StartWarcCapture was, so it applies from the
+  // capture's first exchange. Does nothing if no such capture is running.
+  SetWarcCaptureRotationPolicy(mojo_base.mojom.UnguessableToken capture_id,
+                               pending_remote<WarcOutputProvider> provider,
+                               uint64 max_file_bytes);
+
   // Creates a new network context with the given parameters.
   // This method is not used on Desktop (excluding Android Desktop) when the
   // CreateNetworkContextNonBlocking feature is enabled. In those environments,

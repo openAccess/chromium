@@ -1552,6 +1552,33 @@ void NetworkService::StopWarcCapture(const base::UnguessableToken& capture_id,
                   std::move(recorder), std::move(callback)));
 }
 
+void NetworkService::SetWarcCaptureRotationPolicy(
+    const base::UnguessableToken& capture_id,
+    mojo::PendingRemote<mojom::WarcOutputProvider> provider,
+    uint64_t max_file_bytes) {
+  auto it = warc_captures_.find(capture_id);
+  if (it == warc_captures_.end()) {
+    return;
+  }
+  // The provider's remote goes with the policy, so it lives as long as the
+  // capture's recorder and closes when the capture stops. A provider that has
+  // gone away never answers, which leaves the recorder writing on into the
+  // file it has rather than stopping: a capture's own records matter more
+  // than the size of the file they land in.
+  it->second->SetRotationPolicy(
+      max_file_bytes,
+      base::BindRepeating(
+          [](mojo::Remote<mojom::WarcOutputProvider>* provider,
+             WarcRecorder::NextFileCallback reply) {
+            if (!provider->is_connected()) {
+              return;
+            }
+            (*provider)->ProvideNextFile(std::move(reply));
+          },
+          base::Owned(std::make_unique<mojo::Remote<mojom::WarcOutputProvider>>(
+              std::move(provider)))));
+}
+
 void NetworkService::SetWarcCapturePaused(
     const base::UnguessableToken& capture_id,
     bool paused) {
