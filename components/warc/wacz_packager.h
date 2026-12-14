@@ -44,7 +44,8 @@ namespace warc {
 // - Its records, which never change: "records/records.json" gives each
 //   WARC's SHA-256 and size, the SHA-256 of each kPieceSize piece of it, the
 //   index's files' SHA-256s, and the signer's maker(); and
-//   "records/records-digest.json" its SHA-256, signed. Both are listed in the
+//   "records/records-digest.json" its SHA-256, signed, naming it as "file"
+//   rather than "path" (ArchiveSigner::SignedDigest). Both are listed in the
 //   manifest. Renaming the archive, or adding text to it, leaves them as they
 //   are, so they stay signed whoever does that.
 // - Its manifest: "datapackage-digest.json" is signed as WACZ signs it, which

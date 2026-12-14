@@ -74,12 +74,14 @@ std::string ArchiveSigner::Sign(std::string_view data) const {
   return base::Base64Encode(*raw);
 }
 
-std::string ArchiveSigner::SignedDigest(std::string_view path,
+std::string ArchiveSigner::SignedDigest(std::string_view name_field,
+                                        std::string_view path,
                                         std::string_view hash,
                                         std::string_view software,
                                         base::Time now) const {
   return base::StrCat(
-      {"{\n  \"path\": ", JsonString(path), ",\n  \"hash\": ", JsonString(hash),
+      {"{\n  ", JsonString(name_field), ": ", JsonString(path),
+       ",\n  \"hash\": ", JsonString(hash),
        ",\n  \"signedData\": {\n    \"hash\": ", JsonString(hash),
        ",\n    \"signature\": ", JsonString(Sign(hash)),
        ",\n    \"publicKey\": ", JsonString(public_key_),

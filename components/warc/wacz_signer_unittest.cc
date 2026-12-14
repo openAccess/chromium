@@ -84,9 +84,9 @@ TEST(ArchiveSignerTest, SignsAsWebCryptoChecks) {
 // others: the WACZ signing spec allows no others in "signedData".
 TEST(ArchiveSignerTest, ASignedDigestHasArchiveWebPagesFields) {
   scoped_refptr<ArchiveSigner> signer = NewSigner();
-  const std::string digest = signer->SignedDigest(
-      "datapackage.json", kHash, "Chromium test",
-      base::Time::UnixEpoch() + base::Seconds(1794994215));
+  const std::string digest =
+      signer->SignedDigest("path", "datapackage.json", kHash, "Chromium test",
+                           base::Time::UnixEpoch() + base::Seconds(1794994215));
   std::optional<base::DictValue> dict =
       base::JSONReader::ReadDict(digest, base::JSON_PARSE_RFC);
   ASSERT_TRUE(dict);

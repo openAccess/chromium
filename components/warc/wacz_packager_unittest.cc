@@ -515,7 +515,10 @@ TEST_F(WaczPackagerTest, ASignedArchiveSignsItsRecordsAndItsManifest) {
   const std::string records_text = ReadEntry(*wacz, "records/records.json");
   const base::DictValue records_digest =
       ReadJson(*wacz, "records/records-digest.json");
-  EXPECT_EQ("records/records.json", *records_digest.FindString("path"));
+  // Named as "file": a listed JSON file with a "path" reads as a Data
+  // Package resource, and the archive then fails `wacz validate`.
+  EXPECT_EQ("records/records.json", *records_digest.FindString("file"));
+  EXPECT_FALSE(records_digest.contains("path"));
   const std::string records_hash =
       Sha256Label(base::as_byte_span(records_text));
   EXPECT_EQ(records_hash, *records_digest.FindString("hash"));

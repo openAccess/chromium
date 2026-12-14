@@ -783,8 +783,10 @@ bool WriteWacz(const base::FilePath& path,
     const std::string records =
         Records(recorded_archives, recorded_indexes, software, Rfc3339(now),
                 signer->maker());
+    // Its digest names it as "file", not "path": the manifest lists the
+    // digest, and a listed JSON file with a "path" reads as a resource.
     const std::string records_digest = signer->SignedDigest(
-        kRecordsName, Sha256Label(records), software, now);
+        "file", kRecordsName, Sha256Label(records), software, now);
     // Read back with the rest.
     const auto add_record = [&](std::string name, const std::string& data) {
       if (!add(name, base::as_byte_span(data))) {
@@ -804,7 +806,8 @@ bool WriteWacz(const base::FilePath& path,
       DataPackage(resources, software, title, Rfc3339(now), FirstPage(pages));
   const std::string hash = Sha256Label(package);
   const std::string digest =
-      signer ? signer->SignedDigest("datapackage.json", hash, software, now)
+      signer ? signer->SignedDigest("path", "datapackage.json", hash, software,
+                                    now)
              : UnsignedDigest(hash);
   if (!zip.Add("datapackage.json", base::as_byte_span(package)) ||
       !zip.Add("datapackage-digest.json", base::as_byte_span(digest))) {
@@ -1107,7 +1110,7 @@ bool RewriteWacz(const base::FilePath& wacz,
   const std::string hash = Sha256Label(package);
   const std::string digest =
       signer && RecordsSignedBy(*reader, *signer, resources)
-          ? signer->SignedDigest("datapackage.json", hash,
+          ? signer->SignedDigest("path", "datapackage.json", hash,
                                  software ? *software : std::string_view(),
                                  base::Time::Now())
           : UnsignedDigest(hash);

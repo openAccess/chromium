@@ -63,8 +63,13 @@ class ArchiveSigner : public base::RefCountedThreadSafe<ArchiveSigner> {
   //    "signedData": {"hash", "signature", "publicKey", "created",
   //                   "software"}}
   //
-  // the fields ArchiveWeb.page writes for a key of its own.
-  std::string SignedDigest(std::string_view path,
+  // the fields ArchiveWeb.page writes for a key of its own. `name_field` is
+  // the field that names the file: "path", as WACZ names it for the
+  // manifest, or another for a digest the manifest lists. A Data Package
+  // reader takes a listed JSON file with a "path" of its own for a resource
+  // descriptor, and `wacz validate` then fails the archive.
+  std::string SignedDigest(std::string_view name_field,
+                           std::string_view path,
                            std::string_view hash,
                            std::string_view software,
                            base::Time now) const;
