@@ -749,6 +749,18 @@ void WarcRecorder::SetExchangeRecordedCallback(
   exchange_recorded_ = std::move(exchange_recorded);
 }
 
+void WarcRecorder::SetRangeCompletionCallback(
+    RangeCompletionCallback range_completion) {
+  range_completion_ = std::move(range_completion);
+}
+
+void WarcRecorder::ReportRangeCompletion(
+    const WarcRangeCompletionStatus& status) {
+  if (range_completion_) {
+    range_completion_.Run(status);
+  }
+}
+
 void WarcRecorder::SetPaused(bool paused) {
   paused_ = paused;
 }

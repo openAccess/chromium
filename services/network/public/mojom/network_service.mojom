@@ -252,6 +252,36 @@ struct WarcRecordedExchange {
   string browsing_context;
 };
 
+// Where a range completion is: a whole file a WARC capture fetches because a
+// page asked for only parts of it, as a video player reads one. The network
+// service fetches each such file once per capture, behind the page's own
+// loads, and records it as an exchange of its own.
+enum WarcRangeCompletionState {
+  // Claimed for the capture, waiting its turn: only a few run at once.
+  kQueued,
+  // Under way.
+  kFetching,
+  // Over, and its records handed to the writer.
+  kDone,
+};
+
+struct WarcRangeCompletion {
+  url.mojom.Url url;
+  WarcRangeCompletionState state;
+
+  // Body bytes received so far; all of them once kDone.
+  uint64 received_bytes;
+
+  // The body's size as the response declared it, or -1 when it declared
+  // none or has not arrived yet.
+  int64 expected_bytes;
+
+  // Once kDone, WARC-Truncated's reason when the recorded body ends early --
+  // "time" for a server that stopped sending, "unspecified" for a fetch that
+  // failed -- and empty when the file is whole.
+  string truncated_reason;
+};
+
 // Told about each exchange a WARC capture writes. Implemented in the browser
 // process by whoever started the capture.
 interface WarcCaptureObserver {
@@ -259,6 +289,13 @@ interface WarcCaptureObserver {
   // they were handed over. One the write queue had no room for is reported
   // here too, with |dropped| set.
   OnExchangeRecorded(WarcRecordedExchange exchange);
+
+  // Sent as a range completion is claimed for the capture, as its fetch
+  // begins, about once a second while it runs, and when it is over -- after
+  // its exchange's OnExchangeRecorded(). A capture that stops first hears no
+  // more of it: the fetch is abandoned, and the archive lacks the file. So
+  // whoever wants the file whole waits for kDone before stopping.
+  OnRangeCompletion(WarcRangeCompletion completion);
 };
 
 // Implemented by the network service. The browser process sends messages to

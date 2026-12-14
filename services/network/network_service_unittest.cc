@@ -1755,7 +1755,8 @@ void LoadForWarcCapture(
     mojom::NetworkContext* context,
     const GURL& url,
     std::optional<base::UnguessableToken> factory_capture_id,
-    std::optional<base::UnguessableToken> request_capture_id = std::nullopt) {
+    std::optional<base::UnguessableToken> request_capture_id = std::nullopt,
+    const std::string& range = std::string()) {
   mojom::URLLoaderFactoryParamsPtr params =
       mojom::URLLoaderFactoryParams::New();
   params->process_id = OriginatingProcessId::browser();
@@ -1770,6 +1771,9 @@ void LoadForWarcCapture(
   request.url = url;
   request.method = "GET";
   request.request_initiator = url::Origin();
+  if (!range.empty()) {
+    request.headers.SetHeader(net::HttpRequestHeaders::kRange, range);
+  }
   if (request_capture_id) {
     request.trusted_params = ResourceRequest::TrustedParams();
     request.trusted_params->warc_capture_id = request_capture_id;
@@ -1825,6 +1829,10 @@ class RecordingWarcCaptureObserver : public mojom::WarcCaptureObserver {
     return exchanges_;
   }
 
+  const std::vector<mojom::WarcRangeCompletionPtr>& range_completions() const {
+    return range_completions_;
+  }
+
   // mojom::WarcCaptureObserver:
   void OnExchangeRecorded(mojom::WarcRecordedExchangePtr exchange) override {
     exchanges_.push_back(std::move(exchange));
@@ -1832,10 +1840,41 @@ class RecordingWarcCaptureObserver : public mojom::WarcCaptureObserver {
       std::move(quit_).Run();
     }
   }
+  void OnRangeCompletion(mojom::WarcRangeCompletionPtr completion) override {
+    if (completion->state == mojom::WarcRangeCompletionState::kDone) {
+      // Whether the whole file's own exchange came first, as it must for a
+      // capture stopped on hearing this to hold the file.
+      whole_recorded_before_done_ = std::ranges::any_of(
+          exchanges_, [&](const mojom::WarcRecordedExchangePtr& exchange) {
+            return exchange->url == completion->url &&
+                   exchange->status_code == 200;
+          });
+    }
+    range_completions_.push_back(std::move(completion));
+    if (quit_) {
+      std::move(quit_).Run();
+    }
+  }
+
+  void WaitForRangeCompletionDone() {
+    while (range_completions_.empty() ||
+           range_completions_.back()->state !=
+               mojom::WarcRangeCompletionState::kDone) {
+      base::RunLoop run_loop;
+      quit_ = run_loop.QuitClosure();
+      run_loop.Run();
+    }
+  }
+
+  bool whole_recorded_before_done() const {
+    return whole_recorded_before_done_;
+  }
 
  private:
   mojo::Receiver<mojom::WarcCaptureObserver> receiver_{this};
   std::vector<mojom::WarcRecordedExchangePtr> exchanges_;
+  std::vector<mojom::WarcRangeCompletionPtr> range_completions_;
+  bool whole_recorded_before_done_ = false;
   base::OnceClosure quit_;
 };
 
@@ -2114,6 +2153,55 @@ TEST_F(NetworkServiceTestWithService, WarcCaptureReportsWhatItRecords) {
   EXPECT_EQ("text/html", exchange->mime_type);
   EXPECT_EQ(std::string("Echo").size(), exchange->body_bytes);
   EXPECT_FALSE(exchange->truncated);
+}
+
+// Whoever started a capture hears how each whole file it fetches is going --
+// claimed, under way, done -- and hears "done" only after the file's own
+// exchange, so that a capture stopped on hearing it holds the file.
+TEST_F(NetworkServiceTestWithService, WarcCaptureReportsRangeCompletions) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath tab_path = temp_dir.GetPath().AppendASCII("tab.warc");
+  const auto tab = base::UnguessableToken::Create();
+  RecordingWarcCaptureObserver observer;
+
+  StartWarcCaptureAndWait(service(), tab, tab_path,
+                          observer.BindNewPipeAndPassRemote());
+  CreateNetworkContext();
+
+  // A page reads the start of a file, as a player reads a video's header.
+  const GURL url = test_server()->GetURL("/face_pose.png");
+  LoadForWarcCapture(context(), url, tab, /*request_capture_id=*/std::nullopt,
+                     "bytes=0-63");
+  observer.WaitForRangeCompletionDone();
+  StopWarcCaptureAndWait(service(), tab);
+  task_environment_.RunUntilIdle();
+
+  std::optional<int64_t> file_size = base::GetFileSize(
+      base::PathService::CheckedGet(base::DIR_SRC_TEST_DATA_ROOT)
+          .Append(base::FilePath(kServicesTestData))
+          .AppendASCII("face_pose.png"));
+  ASSERT_TRUE(file_size.has_value());
+
+  const std::vector<mojom::WarcRangeCompletionPtr>& reports =
+      observer.range_completions();
+  ASSERT_GE(reports.size(), 3u);
+  EXPECT_EQ(mojom::WarcRangeCompletionState::kQueued, reports[0]->state);
+  EXPECT_EQ(url, reports[0]->url);
+  EXPECT_EQ(mojom::WarcRangeCompletionState::kFetching, reports[1]->state);
+  EXPECT_EQ(*file_size, reports[1]->expected_bytes);
+  const mojom::WarcRangeCompletionPtr& done = reports.back();
+  EXPECT_EQ(mojom::WarcRangeCompletionState::kDone, done->state);
+  EXPECT_EQ(url, done->url);
+  EXPECT_EQ(static_cast<uint64_t>(*file_size), done->received_bytes);
+  EXPECT_EQ(*file_size, done->expected_bytes);
+  EXPECT_TRUE(done->truncated_reason.empty());
+  EXPECT_TRUE(observer.whole_recorded_before_done());
+
+  const std::string archive = ReadArchive(tab_path);
+  EXPECT_NE(archive.find("HTTP/1.1 206"), std::string::npos);
+  EXPECT_NE(archive.find("HTTP/1.1 200"), std::string::npos)
+      << "the capture stopped on hearing done, without the whole file";
 }
 
 // A navigation is marked on the request rather than the factory, since the

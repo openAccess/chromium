@@ -89,6 +89,35 @@ struct COMPONENT_EXPORT(NETWORK_SERVICE) WarcExchangeSummary {
 using ExchangeRecordedCallback =
     base::RepeatingCallback<void(const WarcExchangeSummary&)>;
 
+// Where one of a capture's range completions is: a whole file fetched because
+// a page asked for only parts of it (see WarcRangeCompleter).
+struct COMPONENT_EXPORT(NETWORK_SERVICE) WarcRangeCompletionStatus {
+  enum class State {
+    // Claimed for the capture, waiting its turn.
+    kQueued,
+    kFetching,
+    // Over, and its records handed to the writer.
+    kDone,
+  };
+
+  GURL url;
+  State state = State::kQueued;
+
+  // Body bytes received so far.
+  uint64_t received_bytes = 0;
+
+  // The body's size as the response declared it, once it has.
+  std::optional<uint64_t> expected_bytes;
+
+  // Once kDone, WARC-Truncated's reason when the recorded body ends early;
+  // empty when the file is whole.
+  std::string truncated_reason;
+};
+
+// Told where each of a capture's range completions is, from its claim on.
+using RangeCompletionCallback =
+    base::RepeatingCallback<void(const WarcRangeCompletionStatus&)>;
+
 // Accumulates a single request/response exchange and emits the resulting pair
 // of WARC records when it completes.
 //
@@ -220,6 +249,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WarcExchangeRecorder {
                      const std::string& browsing_context);
 
   bool body_truncated() const { return !truncated_reason_.empty(); }
+  const std::string& truncated_reason() const { return truncated_reason_; }
 
   // `body`, a request body of `content_type`, with the values of the fields
   // that carry credentials replaced; nullopt if it carries one that cannot
@@ -443,6 +473,12 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WarcRecorder {
   // each recorder this hands out reports through it.
   void SetExchangeRecordedCallback(ExchangeRecordedCallback exchange_recorded);
 
+  // Tells `range_completion` where each of this capture's range completions
+  // is, from now on: WarcRangeCompleter reports each one through
+  // ReportRangeCompletion() as it is claimed, as it runs and once it is over.
+  void SetRangeCompletionCallback(RangeCompletionCallback range_completion);
+  void ReportRangeCompletion(const WarcRangeCompletionStatus& status);
+
   base::WeakPtr<WarcRecorder> GetWeakPtr() {
     return weak_factory_.GetWeakPtr();
   }
@@ -504,6 +540,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WarcRecorder {
   std::set<GURL> range_completions_;
 
   ExchangeRecordedCallback exchange_recorded_;
+  RangeCompletionCallback range_completion_;
 
   std::unique_ptr<warc::WarcBodySpill> TakeBodySpill();
   void ReturnSpillFile(base::File file);

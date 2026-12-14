@@ -24,6 +24,7 @@
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/functional/function_ref.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/weak_ptr.h"
@@ -1718,6 +1719,67 @@ TEST_F(URLLoaderTest, WarcCompletesEachRangedResourceOnlyOnce) {
 
   recorder.reset();
   task_environment_.RunUntilIdle();
+}
+
+// A completion whose capture has stopped is given up, rather than fetched on
+// for an archive that can no longer take it -- even from a server that has
+// gone quiet, which no read would notice -- and the capture, gone, hears no
+// more of it.
+TEST_F(URLLoaderTest, WarcAbandonsCompletionWhoseCaptureStopped) {
+  net::EmbeddedTestServer server;
+  server.RegisterRequestHandler(base::BindLambdaForTesting(
+      [](const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        if (request.relative_url != "/quiet.mp4") {
+          return nullptr;
+        }
+        return std::make_unique<net::test_server::HungAfterHeadersHttpResponse>(
+            base::StringPairs{{"Content-Length", "1000000"}});
+      }));
+  ASSERT_TRUE(server.Start());
+
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  std::unique_ptr<WarcRecorder> recorder =
+      StartWarcRecordingWithRangeCompletion(
+          temp_dir.GetPath().AppendASCII("stopped.warc"));
+  std::vector<WarcRangeCompletionStatus> reports;
+  recorder->SetRangeCompletionCallback(base::BindLambdaForTesting(
+      [&reports](const WarcRangeCompletionStatus& status) {
+        reports.push_back(status);
+      }));
+
+  std::unique_ptr<net::URLRequest> probe = url_request_context()->CreateRequest(
+      server.GetURL("/quiet.mp4"), net::IDLE, nullptr,
+      TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle);
+  warc_range_completer_->CompleteIfNeeded(*probe, recorder.get());
+  ASSERT_EQ(1u, warc_range_completer_->started_for_testing());
+
+  auto wait_until = [](base::FunctionRef<bool()> done) {
+    const base::TimeTicks deadline =
+        base::TimeTicks::Now() + WarcRangeCompleter::kStallTimeout / 3;
+    while (!done() && base::TimeTicks::Now() < deadline) {
+      base::RunLoop loop;
+      base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+          FROM_HERE, loop.QuitClosure(), base::Milliseconds(5));
+      loop.Run();
+    }
+  };
+
+  // The response has begun, and then nothing more comes.
+  wait_until([&] { return reports.size() >= 2; });
+  ASSERT_EQ(2u, reports.size());
+  EXPECT_EQ(WarcRangeCompletionStatus::State::kQueued, reports[0].state);
+  EXPECT_EQ(WarcRangeCompletionStatus::State::kFetching, reports[1].state);
+  EXPECT_EQ(1000000u, reports[1].expected_bytes);
+
+  // The capture stops. Its fetch ends within a progress tick or so, long
+  // before the stall timeout would have ended it.
+  recorder.reset();
+  wait_until([&] { return warc_range_completer_->finished_for_testing() > 0; });
+  EXPECT_EQ(1u, warc_range_completer_->finished_for_testing())
+      << "the fetch went on after its capture stopped";
+  EXPECT_EQ(2u, reports.size());
 }
 
 // On a revalidation the server sends a bare 304 and net serves the body from

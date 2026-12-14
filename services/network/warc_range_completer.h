@@ -46,6 +46,15 @@ class WarcRecorder;
 // actually received, they cost little beside the complete copy, and dropping
 // them would discard evidence of what was served.
 //
+// Each capture hears how its completions are going (WarcRecorder::
+// ReportRangeCompletion()): claimed, under way, about once a second while
+// they run, and done. A file can take far longer than the page did -- a
+// meeting's video is a gigabyte -- so whoever stops the capture can wait for
+// them; one that does not leaves the archive without the file, since the
+// record of a whole fetch can only be written once the fetch is whole. A
+// fetch whose capture has stopped is abandoned, so it does not go on
+// downloading for nothing.
+//
 // Everything here runs on the network sequence.
 class COMPONENT_EXPORT(NETWORK_SERVICE) WarcRangeCompleter {
  public:
@@ -58,6 +67,10 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WarcRangeCompleter {
   // Completions run behind the page's own loads and compete with them for
   // bandwidth, so only a few are allowed to run at once; the rest wait.
   static constexpr size_t kMaxConcurrentFetches = 2;
+
+  // How often a running completion reports its progress to its capture, and
+  // checks that its capture is still there to record it.
+  static constexpr base::TimeDelta kProgressInterval = base::Seconds(1);
 
   // `url_request_context` must outlive this object, which is why a
   // NetworkContext owns one of these and not the NetworkService: an in-flight

@@ -30,6 +30,8 @@
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/ref_counted.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/string_number_conversions.h"
@@ -1497,20 +1499,46 @@ void NetworkService::StartWarcCapture(
     recorder->AddSpillFile(std::move(spill_file));
   }
   if (observer) {
-    // Owned by the callback, which the recorder and each exchange it hands out
-    // hold: the observer hears from the capture for as long as any of its
+    // Shared by the callbacks, which the recorder and each exchange it hands
+    // out hold: the observer hears from the capture for as long as any of its
     // exchanges can still be written, and the pipe closes when they are gone.
+    using SharedObserver =
+        base::RefCountedData<mojo::Remote<mojom::WarcCaptureObserver>>;
+    auto shared = base::MakeRefCounted<SharedObserver>(std::in_place,
+                                                       std::move(observer));
     recorder->SetExchangeRecordedCallback(base::BindRepeating(
-        [](mojo::Remote<mojom::WarcCaptureObserver>* observer,
+        [](const scoped_refptr<SharedObserver>& observer,
            const WarcExchangeSummary& summary) {
-          (*observer)->OnExchangeRecorded(mojom::WarcRecordedExchange::New(
+          observer->data->OnExchangeRecorded(mojom::WarcRecordedExchange::New(
               summary.url, summary.method, summary.status_code,
               summary.mime_type, summary.body_bytes, summary.truncated,
               summary.truncated_reason, summary.dropped, summary.time,
               summary.browsing_context));
         },
-        base::Owned(std::make_unique<mojo::Remote<mojom::WarcCaptureObserver>>(
-            std::move(observer)))));
+        shared));
+    recorder->SetRangeCompletionCallback(base::BindRepeating(
+        [](const scoped_refptr<SharedObserver>& observer,
+           const WarcRangeCompletionStatus& status) {
+          mojom::WarcRangeCompletionState state;
+          switch (status.state) {
+            case WarcRangeCompletionStatus::State::kQueued:
+              state = mojom::WarcRangeCompletionState::kQueued;
+              break;
+            case WarcRangeCompletionStatus::State::kFetching:
+              state = mojom::WarcRangeCompletionState::kFetching;
+              break;
+            case WarcRangeCompletionStatus::State::kDone:
+              state = mojom::WarcRangeCompletionState::kDone;
+              break;
+          }
+          observer->data->OnRangeCompletion(mojom::WarcRangeCompletion::New(
+              status.url, state, status.received_bytes,
+              status.expected_bytes
+                  ? static_cast<int64_t>(*status.expected_bytes)
+                  : int64_t{-1},
+              status.truncated_reason));
+        },
+        shared));
   }
   recorder->WriteWarcinfo(filename);
   warc_captures_.emplace(capture_id, std::move(recorder));

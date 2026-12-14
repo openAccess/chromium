@@ -4,7 +4,10 @@
 
 #include "services/network/warc_range_completer.h"
 
+#include <stdint.h>
+
 #include <algorithm>
+#include <optional>
 #include <utility>
 
 #include "base/functional/bind.h"
@@ -66,7 +69,10 @@ class WarcRangeCompleter::Fetch : public net::URLRequest::Delegate {
         net::URLRequestContext* context,
         std::unique_ptr<WarcExchangeRecorder> recorder,
         base::OnceCallback<void(Fetch*)> done)
-      : recorder_(std::move(recorder)), done_(std::move(done)) {
+      : url_(queued.url),
+        capture_(queued.recorder),
+        recorder_(std::move(recorder)),
+        done_(std::move(done)) {
     request_ =
         context->CreateRequest(queued.url, net::IDLE, this, kTrafficAnnotation,
                                net::handles::kInvalidNetworkHandle);
@@ -111,6 +117,9 @@ class WarcRangeCompleter::Fetch : public net::URLRequest::Delegate {
   // possibly report itself finished.
   void Start() {
     ArmStallTimer();
+    progress_timer_.Start(
+        FROM_HERE, kProgressInterval,
+        base::BindRepeating(&Fetch::OnProgressTick, base::Unretained(this)));
     request_->Start();
   }
 
@@ -121,10 +130,21 @@ class WarcRangeCompleter::Fetch : public net::URLRequest::Delegate {
 
   // net::URLRequest::Delegate:
   void OnResponseStarted(net::URLRequest* request, int net_error) override {
+    if (!capture_) {
+      Abandon();
+      return;
+    }
     if (net_error != net::OK) {
       Finish("unspecified");
       return;
     }
+    // The body is read as it came over the wire (see the constructor), so a
+    // declared length is the length of what is read.
+    const int64_t expected = request->GetExpectedContentSize();
+    if (expected >= 0) {
+      expected_bytes_ = static_cast<uint64_t>(expected);
+    }
+    Report(WarcRangeCompletionStatus::State::kFetching);
     const net::HttpResponseInfo& info = request->response_info();
     recorder_->SetRemoteEndpoint(info.remote_endpoint);
     if (info.DidUseQuic()) {
@@ -160,6 +180,10 @@ class WarcRangeCompleter::Fetch : public net::URLRequest::Delegate {
 
   // Returns false once the fetch is over, at which point `this` is destroyed.
   bool DidRead(int bytes_read) {
+    if (!capture_) {
+      Abandon();
+      return false;
+    }
     if (bytes_read < 0) {
       Finish("unspecified");
       return false;
@@ -170,8 +194,40 @@ class WarcRangeCompleter::Fetch : public net::URLRequest::Delegate {
     }
     recorder_->AddBodyBytes(
         buffer_->span().first(static_cast<size_t>(bytes_read)));
+    received_bytes_ += static_cast<uint64_t>(bytes_read);
     ArmStallTimer();
     return true;
+  }
+
+  // Tells the capture how far the fetch has got -- if it has got anywhere
+  // since it last said -- or, if the capture has stopped, gives up: nothing
+  // would record the rest. A server that has stopped sending is caught here
+  // as well as one still sending, which a check made only on each read
+  // would miss.
+  void OnProgressTick() {
+    if (!capture_) {
+      Abandon();
+      return;
+    }
+    if (received_bytes_ != reported_bytes_) {
+      Report(WarcRangeCompletionStatus::State::kFetching);
+    }
+  }
+
+  void Report(WarcRangeCompletionStatus::State state) {
+    if (!capture_) {
+      return;
+    }
+    WarcRangeCompletionStatus status;
+    status.url = url_;
+    status.state = state;
+    status.received_bytes = received_bytes_;
+    status.expected_bytes = expected_bytes_;
+    if (state == WarcRangeCompletionStatus::State::kDone) {
+      status.truncated_reason = recorder_->truncated_reason();
+    }
+    reported_bytes_ = received_bytes_;
+    capture_->ReportRangeCompletion(status);
   }
 
   // A completion has no size limit, so a server that stops sending would
@@ -186,19 +242,41 @@ class WarcRangeCompleter::Fetch : public net::URLRequest::Delegate {
 
   void Finish(std::string_view truncated_reason) {
     stall_timer_.Stop();
+    progress_timer_.Stop();
     if (!truncated_reason.empty() && !recorder_->body_truncated()) {
       recorder_->SetTruncated(std::string(truncated_reason));
     }
+    // Hands its records to the writer, and so reports the exchange, before
+    // the capture hears it is done: whoever waits for that to stop the
+    // capture has the file in the archive.
     recorder_->Finish();
+    Report(WarcRangeCompletionStatus::State::kDone);
     request_.reset();
     // Destroys `this`.
     std::move(done_).Run(this);
   }
 
+  // Ends the fetch without recording it: its capture has stopped.
+  void Abandon() {
+    stall_timer_.Stop();
+    progress_timer_.Stop();
+    request_.reset();
+    // Destroys `this`.
+    std::move(done_).Run(this);
+  }
+
+  const GURL url_;
+  // The capture the file is fetched for. Gone once it stops.
+  const base::WeakPtr<WarcRecorder> capture_;
+  uint64_t received_bytes_ = 0;
+  uint64_t reported_bytes_ = 0;
+  std::optional<uint64_t> expected_bytes_;
+
   std::unique_ptr<net::URLRequest> request_;
   std::unique_ptr<WarcExchangeRecorder> recorder_;
   scoped_refptr<net::IOBufferWithSize> buffer_;
   base::OneShotTimer stall_timer_;
+  base::RepeatingTimer progress_timer_;
   base::OnceCallback<void(Fetch*)> done_;
 
   base::WeakPtrFactory<Fetch> weak_factory_{this};
@@ -237,6 +315,11 @@ void WarcRangeCompleter::CompleteIfNeeded(const net::URLRequest& partial,
     queued.headers.RemoveHeader(name);
   }
   queued.recorder = recorder->GetWeakPtr();
+
+  WarcRangeCompletionStatus status;
+  status.url = queued.url;
+  status.state = WarcRangeCompletionStatus::State::kQueued;
+  recorder->ReportRangeCompletion(status);
 
   pending_.push_back(std::move(queued));
   MaybeStartNext();
