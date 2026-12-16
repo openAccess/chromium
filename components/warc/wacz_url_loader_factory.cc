@@ -407,16 +407,23 @@ class WaczUrlLoader : public network::mojom::URLLoader {
       return;
     }
 
-    body_ = std::string(response.body.begin(), response.body.end());
+    // The write has its own copy of the body. It goes on, on a sequence of
+    // its own, until it hears it was cancelled -- which can be after this
+    // loader is gone, since a page that gives up on a request deletes it.
+    // YouTube's player gives up on the piece of video it was fetching
+    // whenever it is skipped.
+    auto body = std::make_unique<mojo::StringDataSource>(
+        base::as_chars(base::span(response.body)),
+        mojo::StringDataSource::AsyncWritingMode::
+            STRING_MAY_BE_INVALIDATED_BEFORE_COMPLETION);
+    body_size_ = response.body.size();
     client_->OnReceiveResponse(Head(std::move(response)), std::move(consumer),
                                std::nullopt);
 
     // The body is written after the head, and asynchronously, because a
     // response larger than the pipe cannot be handed over in one piece.
     producer_ = std::make_unique<mojo::DataPipeProducer>(std::move(producer));
-    producer_->Write(std::make_unique<mojo::StringDataSource>(
-                         body_, mojo::StringDataSource::AsyncWritingMode::
-                                    STRING_STAYS_VALID_UNTIL_COMPLETION),
+    producer_->Write(std::move(body),
                      base::BindOnce(&WaczUrlLoader::OnBodyWritten,
                                     weak_factory_.GetWeakPtr()));
   }
@@ -454,8 +461,8 @@ class WaczUrlLoader : public network::mojom::URLLoader {
       return;
     }
     network::URLLoaderCompletionStatus status(net::OK);
-    status.encoded_data_length = base::ByteSize(body_.size());
-    status.decoded_body_length = base::ByteSize(body_.size());
+    status.encoded_data_length = base::ByteSize(body_size_);
+    status.decoded_body_length = base::ByteSize(body_size_);
     client_->OnComplete(status);
     DeleteSelf();
   }
@@ -481,7 +488,7 @@ class WaczUrlLoader : public network::mojom::URLLoader {
   std::optional<net::RedirectInfo> redirect_;
   int redirects_left_ = net::URLRequest::kMaxRedirects;
 
-  std::string body_;
+  size_t body_size_ = 0;
   std::unique_ptr<mojo::DataPipeProducer> producer_;
 
   base::WeakPtrFactory<WaczUrlLoader> weak_factory_{this};
@@ -525,15 +532,23 @@ base::expected<ArchivedResponse, MissExplanation> WaczArchiveSource::Lookup(
 
 // static
 scoped_refptr<WaczArchive> WaczArchive::Open(base::FilePath path) {
-  return base::WrapRefCounted(new WaczArchive(std::move(path)));
+  return base::WrapRefCounted(new WaczArchive(
+      std::move(path), base::ThreadPool::CreateSequencedTaskRunner(
+                           {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
+                            base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN})));
 }
 
-WaczArchive::WaczArchive(base::FilePath path)
-    : path_(path),
-      source_(base::ThreadPool::CreateSequencedTaskRunner(
-                  {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
-                   base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN}),
-              std::move(path)) {}
+// static
+scoped_refptr<WaczArchive> WaczArchive::OpenOnSequenceForTesting(
+    base::FilePath path,
+    scoped_refptr<base::SequencedTaskRunner> task_runner) {
+  return base::WrapRefCounted(
+      new WaczArchive(std::move(path), std::move(task_runner)));
+}
+
+WaczArchive::WaczArchive(base::FilePath path,
+                         scoped_refptr<base::SequencedTaskRunner> task_runner)
+    : path_(path), source_(std::move(task_runner), std::move(path)) {}
 
 WaczArchive::~WaczArchive() = default;
 

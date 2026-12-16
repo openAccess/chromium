@@ -17,6 +17,7 @@
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/task_environment.h"
 #include "components/warc/cdxj.h"
@@ -25,6 +26,7 @@
 #include "components/warc/surt.h"
 #include "components/warc/warc_record.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "mojo/public/cpp/system/data_pipe.h"
 #include "mojo/public/cpp/system/data_pipe_drainer.h"
 #include "net/base/net_errors.h"
 #include "net/http/http_request_headers.h"
@@ -59,6 +61,11 @@ std::vector<uint8_t> AsMember(base::span<const uint8_t> data) {
 
 class WaczUrlLoaderFactoryTest : public testing::Test {
  protected:
+  WaczUrlLoaderFactoryTest() = default;
+  explicit WaczUrlLoaderFactoryTest(
+      base::test::TaskEnvironment::ThreadPoolExecutionMode mode)
+      : task_environment_(mode) {}
+
   void SetUp() override { ASSERT_TRUE(temp_dir_.CreateUniqueTempDir()); }
 
   void AddResponse(std::string_view url,
@@ -112,7 +119,10 @@ class WaczUrlLoaderFactoryTest : public testing::Test {
     const base::FilePath path = temp_dir_.GetPath().AppendASCII("c.wacz");
     EXPECT_TRUE(zip::Zip(content, path, /*include_hidden_files=*/false));
 
-    open_archive_ = WaczArchive::Open(path);
+    open_archive_ = lookups_on_this_thread_
+                        ? WaczArchive::OpenOnSequenceForTesting(
+                              path, base::SequencedTaskRunner::GetCurrentDefault())
+                        : WaczArchive::Open(path);
     return mojo::Remote<network::mojom::URLLoaderFactory>(
         open_archive_->CreateFactory(timestamp, std::move(reporter)));
   }
@@ -225,6 +235,10 @@ class WaczUrlLoaderFactoryTest : public testing::Test {
   scoped_refptr<WaczArchive> open_archive_;
   std::vector<ReplayOutcome> outcomes_;
 
+  // Whether the archive is read on the test's own thread rather than the
+  // thread pool's.
+  bool lookups_on_this_thread_ = false;
+
   static constexpr char kTimestamp[] = "20260101120000";
 
   base::test::TaskEnvironment task_environment_;
@@ -272,6 +286,51 @@ TEST_F(WaczUrlLoaderFactoryTest, ServesABodyLargerThanThePipe) {
   EXPECT_EQ(net::OK, client.completion_status().error_code);
   EXPECT_EQ(big.size(), body.size());
   EXPECT_EQ(big, body);
+}
+
+// The thread pool held back, so the test decides when a body's write begins.
+class WaczUrlLoaderFactoryHeldBackTest : public WaczUrlLoaderFactoryTest {
+ protected:
+  WaczUrlLoaderFactoryHeldBackTest()
+      : WaczUrlLoaderFactoryTest(
+            base::test::TaskEnvironment::ThreadPoolExecutionMode::QUEUED) {
+    lookups_on_this_thread_ = true;
+  }
+};
+
+TEST_F(WaczUrlLoaderFactoryHeldBackTest,
+       AWriteOutlivingItsCancelledRequestReadsItsOwnCopy) {
+  // A page can give up on a request while its body is still being written --
+  // YouTube's player does each time it is skipped, for the piece of video it
+  // was fetching -- and the loader is deleted then. The write goes on, on a
+  // thread of its own, until it hears; so it must not read from the loader.
+  // It did, and the browser crashed. The body is larger than the allocator
+  // keeps for reuse, so memory freed with the loader goes back to the system
+  // and reading it crashes, rather than reading whatever was left there.
+  const std::string big(8 * 1024 * 1024, 'x');
+  AddResponse("https://example.org/video",
+              "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\n\r\n", big);
+  mojo::Remote<network::mojom::URLLoaderFactory> factory = BuildFactory();
+
+  network::TestURLLoaderClient client;
+  Start(factory, "https://example.org/video", &client);
+  client.RunUntilResponseReceived();
+  mojo::ScopedDataPipeConsumerHandle body = client.response_body_release();
+  ASSERT_TRUE(body.is_valid());
+
+  // The request is cancelled, and the loader goes, before the write begins.
+  loader_.reset();
+  base::RunLoop().RunUntilIdle();
+  task_environment_.RunUntilIdle();
+
+  // The write began before it heard, and what it wrote is the body.
+  std::vector<uint8_t> read(1024 * 1024);
+  size_t bytes_read = 0;
+  ASSERT_EQ(MOJO_RESULT_OK,
+            body->ReadData(MOJO_READ_DATA_FLAG_NONE, read, bytes_read));
+  ASSERT_GT(bytes_read, 0u);
+  EXPECT_EQ(big.substr(0, bytes_read),
+            std::string(read.begin(), read.begin() + bytes_read));
 }
 
 TEST_F(WaczUrlLoaderFactoryTest, AMissFailsRatherThanGoingToTheNetwork) {

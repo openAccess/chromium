@@ -11,6 +11,7 @@
 #include "base/functional/callback.h"
 #include "base/types/expected.h"
 #include "base/memory/ref_counted.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/threading/sequence_bound.h"
 #include "base/time/time.h"
 #include "components/warc/wacz_collection.h"
@@ -126,6 +127,13 @@ class WaczArchive : public base::RefCountedThreadSafe<WaczArchive> {
  public:
   static scoped_refptr<WaczArchive> Open(base::FilePath path);
 
+  // As Open(), but read on `task_runner` rather than on a sequence of the
+  // thread pool's, so a test can hold the thread pool back and still be
+  // answered.
+  static scoped_refptr<WaczArchive> OpenOnSequenceForTesting(
+      base::FilePath path,
+      scoped_refptr<base::SequencedTaskRunner> task_runner);
+
   WaczArchive(const WaczArchive&) = delete;
   WaczArchive& operator=(const WaczArchive&) = delete;
 
@@ -163,7 +171,8 @@ class WaczArchive : public base::RefCountedThreadSafe<WaczArchive> {
  private:
   friend class base::RefCountedThreadSafe<WaczArchive>;
 
-  explicit WaczArchive(base::FilePath path);
+  WaczArchive(base::FilePath path,
+              scoped_refptr<base::SequencedTaskRunner> task_runner);
   ~WaczArchive();
 
   const base::FilePath path_;
