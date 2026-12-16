@@ -406,5 +406,43 @@ TEST_F(SabrChoiceTest, OnlyTheFormatsThePlayerPlaysCount) {
   EXPECT_EQ(20u, Choose(player));
 }
 
+// YouTube's server sends a player on to another server after its first
+// request, and the capture files the rest of the stream under that one's
+// address: so the responses answering a player there start at 0:10, and none
+// holds where it is. It holds the first 10 seconds, though, and goes on from
+// the end of them.
+TEST_F(SabrChoiceTest, APlayerWhoseStreamBeganElsewhereGoesOnFromWhatItHolds) {
+  responses_.erase(responses_.begin(), responses_.begin() + 2);
+  EXPECT_EQ(0u, Choose(Holding(3000, 0, 10)));
+  EXPECT_EQ(2u, Choose(Holding(12000, 0, 20)));
+}
+
+// The capture's server switched the video to another format at 0:20, as
+// YouTube's does when it judges the connection can take more, sending that
+// format's initialization segment with its first segments there and never
+// again.
+TEST_F(SabrChoiceTest, AFormatThePlayerHasNotBegunComesWithItsBeginning) {
+  constexpr int64_t kSharperVideo = 398;
+  for (size_t i = 4; i < responses_.size(); i += 2) {
+    for (SabrSegment& segment : responses_[i].segments) {
+      if (segment.itag == kVideo) {
+        segment.itag = kSharperVideo;
+      }
+    }
+  }
+  responses_[4].segments.insert(responses_[4].segments.begin(),
+                                Init(kSharperVideo));
+  // Skipped to 1:43 before the switch, it would be given the new format's
+  // segments there, which it cannot play without the beginning; it is given
+  // the switch.
+  EXPECT_EQ(4u, Choose(Holding(103000, 0, 20)));
+  // Having begun the format, it is given where it skipped to.
+  SabrPlayer player = Holding(103000, 0, 20);
+  player.formats.push_back(kSharperVideo);
+  EXPECT_EQ(20u, Choose(player));
+  // Playing on to the switch, it is given the switch as the capture's was.
+  EXPECT_EQ(4u, Choose(Holding(15000, 0, 20)));
+}
+
 }  // namespace
 }  // namespace warc

@@ -421,21 +421,32 @@ std::optional<size_t> ChooseSabrResponse(
       return entry.second.start_ms <= now &&
              now < entry.second.start_ms + entry.second.duration_ms;
     });
-    if (here == segments.end()) {
-      // Nothing captured covers where it is. Fine if the format has ended
-      // there, or it holds that part anyway, to its very end; otherwise it
-      // is waiting on what was never captured.
-      const auto end = ends.find(itag);
-      stranded |= !(end != ends.end() && now >= end->second) &&
-                  std::ranges::none_of(holds, [&](const auto& range) {
-                    return range.start_ms <= now &&
-                           now <= range.start_ms + range.duration_ms;
-                  });
-      continue;
+    int64_t sequence = 0;
+    if (here != segments.end()) {
+      sequence = here->first;
+    } else {
+      // Nothing captured covers where it is. If it holds that part anyway,
+      // it goes on from the end of what it holds: the capture may have filed
+      // the stream's start under another server's address, where YouTube's
+      // server sent the player after its first request. Otherwise, fine if
+      // the format has ended there; if not, it is waiting on what was never
+      // captured.
+      const auto held = std::ranges::find_if(holds, [&](const auto& range) {
+        return range.start_ms <= now &&
+               now <= range.start_ms + range.duration_ms;
+      });
+      if (held == holds.end()) {
+        const auto end = ends.find(itag);
+        stranded |= !(end != ends.end() && now >= end->second);
+        continue;
+      }
+      if (held->last == std::numeric_limits<int64_t>::max()) {
+        continue;
+      }
+      sequence = held->last + 1;
     }
     // From the segment where it is, past what it holds. Each range holds
     // a run of segments, and runs may overlap: a player reports some twice.
-    int64_t sequence = here->first;
     for (bool moved = true; moved;) {
       moved = false;
       for (const SabrBufferedRange& range : holds) {
@@ -459,8 +470,33 @@ std::optional<size_t> ChooseSabrResponse(
     }
   }
 
+  // A response holding a format the player has not begun, without that
+  // format's initialization segment, is one it cannot play: the capture's
+  // server switched its player to the format earlier, sending the
+  // initialization segment once, there. So the player is given that first,
+  // as the capture's was.
+  const auto begun = [&](size_t chosen) {
+    for (const SabrSegment& segment : responses[chosen].segments) {
+      const auto is_its_init = [&](const SabrSegment& other) {
+        return other.init && other.itag == segment.itag;
+      };
+      if (segment.init ||
+          std::ranges::find(player.formats, segment.itag) !=
+              player.formats.end() ||
+          std::ranges::any_of(responses[chosen].segments, is_its_init)) {
+        continue;
+      }
+      for (size_t i = 0; i < responses.size(); ++i) {
+        if (std::ranges::any_of(responses[i].segments, is_its_init)) {
+          return i;
+        }
+      }
+    }
+    return chosen;
+  };
+
   if (soon) {
-    return soon->second;
+    return begun(soon->second);
   }
   if (stranded) {
     return std::nullopt;
@@ -472,7 +508,7 @@ std::optional<size_t> ChooseSabrResponse(
   }
   // A capture with no such response: the next thing it lacks, early.
   if (next) {
-    return next->second;
+    return begun(next->second);
   }
   return std::nullopt;
 }

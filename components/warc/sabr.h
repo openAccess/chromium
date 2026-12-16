@@ -108,7 +108,13 @@ inline constexpr int64_t kSabrReadAheadMs = 120'000;
 // - a player beginning (holding nothing, playing no format yet), the first
 //   holding initialization segments, as a playback begins;
 // - otherwise, of the segments it lacks next where it is in each format it
-//   plays, the earliest, while less than kSabrReadAheadMs ahead of it;
+//   plays, the earliest, while less than kSabrReadAheadMs ahead of it. Where
+//   no response holds the part it is in, it lacks what comes after what it
+//   holds there: a stream's start can be filed under another server's
+//   address, where YouTube's server sent the player after its first
+//   request. And where that response holds a format the player has not
+//   begun, without the format's initialization segment, it is given the
+//   response holding that instead: where the capture's server switched it;
 // - a player holding enough, the last response holding no segments: what
 //   the server answered once a playback had settled and the player had all it
 //   wanted for now, which tells it to ask again later.
