@@ -167,6 +167,7 @@
 #include "chrome/browser/preloading/prerender/prerender_utils.h"
 #include "chrome/browser/preloading/prerender/prerender_web_contents_delegate.h"
 #include "chrome/browser/preloading/search_preload/search_preload_features.h"
+#include "chrome/browser/presentation_switches.h"
 #include "chrome/browser/privacy_sandbox/privacy_sandbox_settings_factory.h"
 #include "chrome/browser/private_verification_tokens/private_verification_tokens_service_factory.h"
 #include "chrome/browser/private_verification_tokens/private_verification_tokens_url_loader_throttle.h"
@@ -3228,6 +3229,7 @@ void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
       }
       wacz_replay::AppendRendererSwitches(*process, *command_line);
     }
+    AddPresentationSwitches(command_line);
 
 #if BUILDFLAG(IS_CHROMEOS)
     const std::string& login_profile =

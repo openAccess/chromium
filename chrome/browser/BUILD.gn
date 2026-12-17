@@ -1066,6 +1066,8 @@ source_set("core") {
     "memory_details.cc",
     "net_benchmarking.cc",
     "platform_util_internal.cc",
+    "presentation_switches.cc",
+    "presentation_switches.h",
     "process_resource_usage.cc",
     "process_singleton_internal.cc",
     "renderer_preferences_util.cc",
@@ -5069,6 +5071,7 @@ source_set("test_support") {
 source_set("warc_unit_tests") {
   testonly = true
   sources = [
+    "presentation_switches_unittest.cc",
     "tab_page_log_unittest.cc",
     "wacz_replay_unittest.cc",
     "warc_page_recorder_unittest.cc",
