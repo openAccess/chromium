@@ -54,27 +54,61 @@ static_library("replay") {
   sources = [
     "request_key.cc",
     "request_key.h",
-    "sabr.cc",
-    "sabr.h",
     "wacz_collection.cc",
     "wacz_collection.h",
     "wacz_url_loader_factory.cc",
     "wacz_url_loader_factory.h",
   ]
 
-  # The collection's index is made of the format library's entries.
-  public_deps = [ ":warc" ]
+  # The collection's index is made of the format library's entries, and it
+  # answers a YouTube stream by what its responses hold.
+  public_deps = [
+    ":warc",
+    ":youtube",
+  ]
 
   deps = [
+    ":content_coding",
     "//base",
     "//mojo/public/cpp/bindings",
     "//mojo/public/cpp/system",
     "//net",
     "//services/network/public/cpp",
     "//services/network/public/mojom",
+    "//third_party/zlib/google:compression_utils",
+    "//url",
+  ]
+}
+
+# Decoding a body stored as it travelled, for whatever reads what it says:
+# replay, and a capture reading a page for the video it played.
+static_library("content_coding") {
+  sources = [
+    "content_coding.cc",
+    "content_coding.h",
+  ]
+
+  deps = [
+    "//base",
     "//third_party/brotli:dec",
     "//third_party/zlib/google:compression_utils",
     "//third_party/zstd:decompress",
+  ]
+}
+
+# YouTube's stream: what its requests and responses say (replay answers by
+# it), and the segment maps a capture writes of it for the Wayback Machine.
+static_library("youtube") {
+  sources = [
+    "sabr.cc",
+    "sabr.h",
+    "sabr_map.cc",
+    "sabr_map.h",
+  ]
+
+  deps = [
+    ":warc",
+    "//base",
     "//url",
   ]
 }
@@ -119,10 +153,12 @@ source_set("unit_tests") {
   testonly = true
   sources = [
     "cdxj_unittest.cc",
+    "content_coding_unittest.cc",
     "dns_text_unittest.cc",
     "gzip_member_reader_unittest.cc",
     "gzip_member_writer_unittest.cc",
     "request_key_unittest.cc",
+    "sabr_map_unittest.cc",
     "sabr_unittest.cc",
     "surt_unittest.cc",
     "wacz_collection_unittest.cc",
@@ -137,11 +173,13 @@ source_set("unit_tests") {
   ]
 
   deps = [
+    ":content_coding",
     ":dns",
     ":package",
     ":replay",
     ":test_support",
     ":warc",
+    ":youtube",
     "//base",
     "//base/test:test_support",
     "//crypto",
@@ -156,5 +194,6 @@ source_set("unit_tests") {
     "//third_party/zlib/google:compression_utils",
     "//third_party/zlib/google:zip",
     "//third_party/zstd:compress",
+    "//url",
   ]
 }

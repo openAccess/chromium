@@ -23,6 +23,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
+#include "components/warc/sabr_map.h"
 #include "components/warc/warc_body_spill.h"
 #include "components/warc/warc_record.h"
 #include "components/warc/warc_writer.h"
@@ -248,6 +249,22 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WarcExchangeRecorder {
   void SetOnRecorded(ExchangeRecordedCallback on_recorded,
                      const std::string& browsing_context);
 
+  // Told about the response, with its body as stored, once its record is
+  // handed to the writer: for whoever reads what a capture's responses say
+  // -- WarcRecorder, for YouTube's segment maps. `content_coding` is the one
+  // the stored body is in, none where the network stack decoded it. Not told
+  // about a body spilled to disk, which holds no page and no stream response,
+  // nor about a record the writer had no room for.
+  using ResponseWrittenCallback =
+      base::RepeatingCallback<void(const GURL& url,
+                                   base::Time time,
+                                   const std::string& record_id,
+                                   int status_code,
+                                   std::string_view content_coding,
+                                   base::span<const uint8_t> body,
+                                   const std::string& browsing_context)>;
+  void SetOnResponseWritten(ResponseWrittenCallback on_response_written);
+
   bool body_truncated() const { return !truncated_reason_.empty(); }
   const std::string& truncated_reason() const { return truncated_reason_; }
 
@@ -293,6 +310,10 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WarcExchangeRecorder {
   std::string mime_type_;
   ExchangeRecordedCallback on_recorded_;
   std::string browsing_context_;
+  ResponseWrittenCallback on_response_written_;
+
+  // The response's Content-Encoding, lower-cased; empty where it declared none.
+  std::string content_coding_;
   std::string protocol_;
   std::string ip_address_;
   std::string truncated_reason_;
@@ -540,6 +561,28 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WarcRecorder {
   std::set<GURL> range_completions_;
 
   ExchangeRecordedCallback exchange_recorded_;
+
+  // What the capture's YouTube streams and the pages naming them hold, read
+  // from each response as it is written, for the segment maps written when
+  // the capture ends: a map for each video, saying which response holds which
+  // of its segments, so that the Wayback Machine -- which finds a capture by
+  // its URL alone -- can play it (docs/wayback-video.md). Null once written.
+  std::unique_ptr<warc::SabrMapBuilder> sabr_maps_ =
+      std::make_unique<warc::SabrMapBuilder>();
+
+  // Hands `body`, a response just written, to `sabr_maps_` where it is a
+  // page naming a stream or one of a stream's responses.
+  void OnResponseWritten(const GURL& url,
+                         base::Time time,
+                         const std::string& record_id,
+                         int status_code,
+                         std::string_view content_coding,
+                         base::span<const uint8_t> body,
+                         const std::string& browsing_context);
+
+  // Writes the maps, as `resource` records, into the file being written.
+  // Called as the archive ends, after the last response it will hold.
+  void WriteSabrMaps();
   RangeCompletionCallback range_completion_;
 
   std::unique_ptr<warc::WarcBodySpill> TakeBodySpill();

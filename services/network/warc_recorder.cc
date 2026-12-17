@@ -19,6 +19,8 @@
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/values.h"
+#include "components/warc/content_coding.h"
+#include "components/warc/sabr_map.h"
 #include "net/http/http_util.h"
 #include "third_party/zlib/google/compression_utils.h"
 
@@ -381,6 +383,8 @@ void WarcExchangeRecorder::SetResponseHeaders(
   status_code_ = headers->response_code();
   mime_type_.clear();
   headers->GetMimeType(&mime_type_);
+  content_coding_ = base::ToLowerASCII(
+      headers->GetNormalizedHeader("Content-Encoding").value_or(""));
   response_head_ =
       net::HttpUtil::ConvertHeadersBackToHTTPResponse(headers->raw_headers());
   if (redact_credentials_) {
@@ -504,6 +508,11 @@ void WarcExchangeRecorder::SetOnRecorded(ExchangeRecordedCallback on_recorded,
   browsing_context_ = browsing_context;
 }
 
+void WarcExchangeRecorder::SetOnResponseWritten(
+    ResponseWrittenCallback on_response_written) {
+  on_response_written_ = std::move(on_response_written);
+}
+
 void WarcExchangeRecorder::EmitRecords() {
   finished_ = true;
 
@@ -619,6 +628,11 @@ bool WarcExchangeRecorder::WriteRecords() {
     if (!writer_->AddRecord(warc::SerializeRecord(
             header, block, payload_offset, warc::DigestAlgorithm::kSha1))) {
       dropped_ = true;
+    } else if (on_response_written_) {
+      // A body the network stack decoded is stored decoded.
+      on_response_written_.Run(target_url_, date_, response_id, status_code_,
+                               body_is_wire_format_ ? content_coding_ : "",
+                               body_, browsing_context_);
     }
     write_concurrent_records();
   }
@@ -715,6 +729,8 @@ std::unique_ptr<WarcExchangeRecorder> WarcRecorder::CreateExchangeRecorder(
       writer_weak_factory_.GetWeakPtr(), limits_.max_body_bytes,
       WarcinfoResolver(browsing_context), redact_credentials_);
   recorder->SetOnRecorded(exchange_recorded_, browsing_context);
+  recorder->SetOnResponseWritten(base::BindRepeating(
+      &WarcRecorder::OnResponseWritten, weak_factory_.GetWeakPtr()));
   EnableSpilling(*recorder);
   return recorder;
 }
@@ -726,6 +742,8 @@ std::unique_ptr<WarcExchangeRecorder> WarcRecorder::CreateCompletionRecorder(
       writer_weak_factory_.GetWeakPtr(), limits_.max_body_bytes,
       WarcinfoResolver(browsing_context), redact_credentials_);
   recorder->SetOnRecorded(exchange_recorded_, browsing_context);
+  recorder->SetOnResponseWritten(base::BindRepeating(
+      &WarcRecorder::OnResponseWritten, weak_factory_.GetWeakPtr()));
   EnableSpilling(*recorder);
   return recorder;
 }
@@ -827,10 +845,67 @@ void WarcRecorder::WriteWarcinfo(const std::string& filename) {
                                            warc::DigestAlgorithm::kSha1));
 }
 
+void WarcRecorder::OnResponseWritten(const GURL& url,
+                                     base::Time time,
+                                     const std::string& record_id,
+                                     int status_code,
+                                     std::string_view content_coding,
+                                     base::span<const uint8_t> body,
+                                     const std::string& browsing_context) {
+  if (!sabr_maps_ || status_code != 200) {
+    return;
+  }
+  switch (warc::SabrMapBuilder::SourceOf(url)) {
+    case warc::SabrMapBuilder::Source::kNone:
+      return;
+    case warc::SabrMapBuilder::Source::kStream:
+      // The digest of the payload, as the record and an index give it, so a
+      // reader of the map can tell it was handed the record it names.
+      sabr_maps_->AddStreamResponse(
+          url, time, record_id,
+          warc::ComputeDigest(body, warc::DigestAlgorithm::kSha1), body);
+      return;
+    case warc::SabrMapBuilder::Source::kPlayer:
+      // Stored as it travelled, which for a page is compressed.
+      if (std::optional<std::string> text =
+              warc::DecodeContentCoding(content_coding, body)) {
+        sabr_maps_->AddPlayers(url, time, *text, browsing_context);
+      }
+      return;
+  }
+}
+
+void WarcRecorder::WriteSabrMaps() {
+  if (!sabr_maps_) {
+    return;
+  }
+  const std::vector<warc::SabrMapBuilder::Map> maps = sabr_maps_->Build();
+  sabr_maps_.reset();
+  for (const warc::SabrMapBuilder::Map& map : maps) {
+    warc::RecordHeader header;
+    header.type = warc::RecordType::kResource;
+    header.target_uri = warc::SabrMapUri(map.video_id);
+    header.date = base::Time::Now();
+    header.content_type = warc::kSabrMapContentType;
+    header.warcinfo_id = WarcinfoIdForContext(map.browsing_context);
+    header.record_id = warc::GenerateRecordId();
+    // Written whatever the pause: the map describes what was recorded before,
+    // and it is the archive's own, not something more of the person's.
+    writer_->AddRecord(warc::SerializeRecord(
+        header, base::as_byte_span(map.json), 0, warc::DigestAlgorithm::kSha1));
+  }
+}
+
 void WarcRecorder::Rotate(base::File file,
                           const std::string& filename,
                           base::OnceClosure on_previous_file_complete) {
   const bool recording_continues = file.IsValid();
+
+  // The archive ends here, and its last file is the one being closed: the
+  // segment maps go into it, after every response they name.
+  if (!recording_continues) {
+    WriteSabrMaps();
+  }
 
   // Handed over before anything below it, so every record that follows lands in
   // the new file. The rotation and the records travel the same queue, which

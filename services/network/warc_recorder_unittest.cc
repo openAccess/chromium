@@ -1560,6 +1560,165 @@ TEST_F(WarcRecorderTest, ASpillFileIsUsedAgainOnceItsRecordIsWritten) {
   EXPECT_NE(archive.find(second), std::string::npos);
 }
 
+// A YouTube stream's response as the server sends one: a UMP stream of parts,
+// a format's initialization segment and its first segment.
+std::string StreamResponseBody(int64_t itag) {
+  const auto varint = [](uint64_t value) {
+    std::string out;
+    do {
+      const uint8_t byte = value & 0x7f;
+      value >>= 7;
+      out.push_back(static_cast<char>(value ? byte | 0x80 : byte));
+    } while (value);
+    return out;
+  };
+  const auto field = [&](int number, uint64_t value) {
+    return varint(static_cast<uint64_t>(number) << 3) + varint(value);
+  };
+  // Every size here is under 128, which UMP writes in one byte.
+  const auto part = [](char type, const std::string& payload) {
+    return std::string(1, type) +
+           std::string(1, static_cast<char>(payload.size())) + payload;
+  };
+  const auto segment = [&](int header_id, bool init, int sequence) {
+    const std::string header =
+        field(1, header_id) + field(3, itag) + field(8, init ? 1 : 0) +
+        (init ? "" : field(9, sequence)) + field(11, 0) + field(12, 5000);
+    return part(20, header) + part(21, varint(header_id) + "media") +
+           part(22, varint(header_id));
+  };
+  return segment(1, true, 0) + segment(2, false, 1);
+}
+
+void RecordYouTubeResponse(WarcRecorder& recorder,
+                           const GURL& url,
+                           std::string_view head,
+                           std::string_view body) {
+  auto exchange = recorder.CreateExchangeRecorder("https://www.youtube.com");
+  exchange->SetTargetUrl(url);
+  net::HttpRawRequestHeaders headers;
+  headers.set_request_line("POST / HTTP/1.1\r\n");
+  exchange->SetRequestHeaders(headers, "POST");
+  exchange->SetBodyIsWireFormat(true);
+  exchange->SetResponseHeaders(MakeResponseHeaders(head));
+  exchange->AddBodyBytes(base::as_byte_span(body));
+  exchange->Finish();
+}
+
+// A visit to a video: its page, compressed as it came, naming the stream; the
+// stream's response; and an ad's, from a stream the page didn't name. As the
+// capture ends, a map of the video goes into its last file.
+TEST_F(WarcRecorderTest, EndingWritesAMapOfEachYouTubeVideoRecorded) {
+  auto recorder = MakeRecorder();
+  recorder->WriteWarcinfo("out.warc");
+
+  const std::string page =
+      "<script>var ytInitialPlayerResponse = {\"videoDetails\":{\"videoId\":"
+      "\"--55EC6w55o\"},\"streamingData\":{\"serverAbrStreamingUrl\":"
+      "\"https://rr1---sn-a.googlevideo.com/videoplayback?id=o-AB\\u0026"
+      "sabr=1\",\"adaptiveFormats\":[{\"itag\":134,\"mimeType\":\"video/mp4; "
+      "codecs=\\\"avc1.4d401e\\\"\"}]}};</script>";
+  std::string compressed;
+  ASSERT_TRUE(compression::GzipCompress(page, &compressed));
+  RecordYouTubeResponse(
+      *recorder, GURL("https://www.youtube.com/watch?v=--55EC6w55o"),
+      "HTTP/1.1 200 OK\nContent-Type: text/html\nContent-Encoding: gzip\n\n",
+      compressed);
+  const GURL stream(
+      "https://rr3---sn-b.googlevideo.com/videoplayback?id=o-AB&sabr=1&rn=1");
+  const GURL ad(
+      "https://rr3---sn-b.googlevideo.com/videoplayback?id=o-ZZ&sabr=1&rn=1");
+  RecordYouTubeResponse(
+      *recorder, stream,
+      "HTTP/1.1 200 OK\nContent-Type: application/vnd.yt-ump\n\n",
+      StreamResponseBody(134));
+  RecordYouTubeResponse(
+      *recorder, ad,
+      "HTTP/1.1 200 OK\nContent-Type: application/vnd.yt-ump\n\n",
+      StreamResponseBody(135));
+
+  base::test::TestFuture<void> stopped;
+  recorder->Rotate(base::File(), std::string(), stopped.GetCallback());
+  ASSERT_TRUE(stopped.Wait());
+  Finish(std::move(recorder));
+
+  const std::vector<ParsedRecord> records = ParseRecords(ReadAt(ArchivePath()));
+  const ParsedRecord* map = FindRecord(records, "resource");
+  ASSERT_TRUE(map);
+  EXPECT_EQ("http://wayback-fakeurl.archive.org/yt/sabr/--55EC6w55o",
+            map->Field("WARC-Target-URI"));
+  EXPECT_EQ("application/x-sabr-map+json", map->Field("Content-Type"));
+  EXPECT_NE(map->block.find("\"video_id\":\"--55EC6w55o\""), std::string::npos);
+  EXPECT_NE(map->block.find("video/mp4; codecs=\\\"avc1.4d401e\\\""),
+            std::string::npos);
+  EXPECT_NE(map->block.find(stream.spec()), std::string::npos);
+  EXPECT_EQ(map->block.find(ad.spec()), std::string::npos);
+
+  // It names the stream's response by the record's own id and payload
+  // digest, and belongs to the page's warcinfo; and comes after it.
+  const ParsedRecord* response = FindRecord(records, "response", "media");
+  ASSERT_TRUE(response);
+  ASSERT_EQ(stream.spec(), response->Field("WARC-Target-URI"));
+  const std::string id = response->Field("WARC-Record-ID");
+  EXPECT_NE(map->block.find(base::StrCat(
+                {"\"record\":\"", id.substr(1, id.size() - 2), "\""})),
+            std::string::npos);
+  EXPECT_NE(
+      map->block.find(base::StrCat(
+          {"\"digest\":\"", response->Field("WARC-Payload-Digest"), "\""})),
+      std::string::npos);
+  EXPECT_EQ(response->Field("WARC-Warcinfo-ID"),
+            map->Field("WARC-Warcinfo-ID"));
+  EXPECT_LT(response, map);
+}
+
+TEST_F(WarcRecorderTest, EndingWithoutAYouTubeStreamWritesNoMap) {
+  auto recorder = MakeRecorder();
+  recorder->WriteWarcinfo("out.warc");
+  RecordExchangeWithBody(*recorder, "https://example.org",
+                         GURL("https://example.org/watch?v=x"), "a page");
+
+  base::test::TestFuture<void> stopped;
+  recorder->Rotate(base::File(), std::string(), stopped.GetCallback());
+  ASSERT_TRUE(stopped.Wait());
+  Finish(std::move(recorder));
+
+  EXPECT_FALSE(FindRecord(ParseRecords(ReadAt(ArchivePath())), "resource"));
+}
+
+// A file rotated into goes on; only the archive's end writes the maps.
+TEST_F(WarcRecorderTest, RotatingIntoAnotherFileWritesNoMapYet) {
+  auto recorder = MakeRecorder();
+  recorder->WriteWarcinfo("out.warc");
+  RecordYouTubeResponse(
+      *recorder, GURL("https://www.youtube.com/watch?v=--55EC6w55o"),
+      "HTTP/1.1 200 OK\nContent-Type: text/html\n\n",
+      "<script>var ytInitialPlayerResponse = {\"videoDetails\":{\"videoId\":"
+      "\"--55EC6w55o\"},\"streamingData\":{\"serverAbrStreamingUrl\":"
+      "\"https://a.googlevideo.com/videoplayback?id=o-AB\"}};</script>");
+  RecordYouTubeResponse(
+      *recorder,
+      GURL("https://rr3---sn-b.googlevideo.com/videoplayback?id=o-AB&sabr=1"),
+      "HTTP/1.1 200 OK\n\n", StreamResponseBody(134));
+
+  base::test::TestFuture<void> rotated;
+  recorder->Rotate(OpenAt(PathNamed("second.warc")), "second.warc",
+                   rotated.GetCallback());
+  ASSERT_TRUE(rotated.Wait());
+  base::test::TestFuture<void> stopped;
+  recorder->Rotate(base::File(), std::string(), stopped.GetCallback());
+  ASSERT_TRUE(stopped.Wait());
+  Finish(std::move(recorder));
+
+  EXPECT_FALSE(FindRecord(ParseRecords(ReadAt(ArchivePath())), "resource"));
+  const std::vector<ParsedRecord> second =
+      ParseRecords(ReadAt(PathNamed("second.warc")));
+  const ParsedRecord* map = FindRecord(second, "resource");
+  ASSERT_TRUE(map);
+  EXPECT_EQ("http://wayback-fakeurl.archive.org/yt/sabr/--55EC6w55o",
+            map->Field("WARC-Target-URI"));
+}
+
 TEST(WarcRecorderQueueTest, ASummarySaysWhenTheQueueHadNoRoom) {
   // Nothing reaches the file until RunUntilIdle(), so the queue stays full.
   base::test::TaskEnvironment task_environment(
