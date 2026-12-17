@@ -21,8 +21,8 @@ import {AgentEventKind, Arrival, browserProxyFactory, CaptureState, MissReason} 
 // sends, and draws the latest of those that pass the filter.
 const MAX_ROWS = 2000;
 
-export type PanelState =
-    'none'|'starting'|'archiving'|'paused'|'stopped'|'replaying';
+export type PanelState = 'none'|'starting'|'archiving'|'paused'|'finishing'|
+    'stopped'|'replaying';
 
 export type PanelView = 'requests'|'assistant';
 
@@ -99,6 +99,7 @@ export class ArchiveAppElement extends CrLitElement {
       visiting_: {type: String},
       exchangeCount_: {type: Number},
       bodyBytes_: {type: Number},
+      wholeFilesPending_: {type: Number},
       missingCount_: {type: Number},
       momentMs_: {type: Number},
       exchanges_: {type: Array},
@@ -146,6 +147,7 @@ export class ArchiveAppElement extends CrLitElement {
   private accessor visiting_: string = '';
   private accessor exchangeCount_: number = 0;
   private accessor bodyBytes_: number = 0;
+  private accessor wholeFilesPending_: number = 0;
   private accessor missingCount_: number = 0;
   private accessor momentMs_: number = 0;
   private accessor exchanges_: Exchange[] = [];
@@ -296,6 +298,9 @@ export class ArchiveAppElement extends CrLitElement {
       case CaptureState.kPaused:
         this.state_ = 'paused';
         break;
+      case CaptureState.kFinishing:
+        this.state_ = 'finishing';
+        break;
       default:
         this.state_ = 'starting';
     }
@@ -310,6 +315,7 @@ export class ArchiveAppElement extends CrLitElement {
     this.visiting_ = status.visiting;
     this.exchangeCount_ = status.exchangeCount;
     this.bodyBytes_ = status.bodyBytes;
+    this.wholeFilesPending_ = status.wholeFilesPending;
     this.missingCount_ = status.missingCount;
     this.momentMs_ = status.momentMs;
   }
@@ -577,7 +583,8 @@ export class ArchiveAppElement extends CrLitElement {
   // A capture, running or saved, whose name the panel shows and can change.
   protected hasCapture_(): boolean {
     return this.state_ === 'starting' || this.state_ === 'archiving' ||
-        this.state_ === 'paused' || this.state_ === 'stopped';
+        this.state_ === 'paused' || this.state_ === 'finishing' ||
+        this.state_ === 'stopped';
   }
 
   protected canRename_(): boolean {
@@ -788,6 +795,9 @@ export class ArchiveAppElement extends CrLitElement {
         return loadTimeData.getString('archiving');
       case 'paused':
         return loadTimeData.getString('paused');
+      case 'finishing':
+        return loadTimeData.getStringF(
+            'finishing', this.wholeFilesPending_.toLocaleString());
       case 'stopped':
         return loadTimeData.getString('stopped');
       case 'replaying':
@@ -803,7 +813,13 @@ export class ArchiveAppElement extends CrLitElement {
 
   protected isCapturing_(): boolean {
     return this.state_ === 'starting' || this.state_ === 'archiving' ||
-        this.state_ === 'paused';
+        this.state_ === 'paused' || this.state_ === 'finishing';
+  }
+
+  // Stopped, and waiting for whole files: it can be stopped again, to save
+  // now, but not paused or resumed.
+  protected isFinishing_(): boolean {
+    return this.state_ === 'finishing';
   }
 
   protected isPaused_(): boolean {

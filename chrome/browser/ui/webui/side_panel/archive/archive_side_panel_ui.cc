@@ -35,6 +35,7 @@ ArchiveSidePanelUI::ArchiveSidePanelUI(content::WebUI* web_ui)
       {"startArchiving", IDS_ARCHIVE_SIDE_PANEL_START},
       {"stopArchiving", IDS_ARCHIVE_SIDE_PANEL_STOP},
       {"paused", IDS_ARCHIVE_SIDE_PANEL_PAUSED},
+      {"finishing", IDS_ARCHIVE_SIDE_PANEL_FINISHING},
       {"pauseArchiving", IDS_ARCHIVE_SIDE_PANEL_PAUSE},
       {"resumeArchiving", IDS_ARCHIVE_SIDE_PANEL_RESUME},
       {"archiveName", IDS_ARCHIVE_SIDE_PANEL_ARCHIVE_NAME},

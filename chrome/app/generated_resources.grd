@@ -11370,6 +11370,9 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Google 
       <message name="IDS_ARCHIVE_SIDE_PANEL_PAUSED" desc="State shown in the archive side panel while archiving the tab is paused: the archive is open, but nothing the tab loads is recorded until archiving resumes.">
         Paused
       </message>
+      <message name="IDS_ARCHIVE_SIDE_PANEL_FINISHING" desc="State shown in the archive side panel once archiving the tab is stopped while whole files a page asked for parts of are still downloading into the archive. The archive is saved once they are in; pressing stop again saves it at once, without them.">
+        Saving once <ph name="COUNT">$1<ex>2</ex></ph> whole files are in. Stop again to save now.
+      </message>
       <message name="IDS_ARCHIVE_SIDE_PANEL_PAUSE" desc="Tooltip and accessible name of the pause button in the archive side panel, which stops recording what the tab loads without closing its archive.">
         Pause archiving
       </message>

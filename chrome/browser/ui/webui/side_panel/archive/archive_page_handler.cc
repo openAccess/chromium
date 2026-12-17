@@ -108,9 +108,10 @@ CaptureStatusPtr CaptureStatusOf(WarcTabCapture* capture) {
     status->state = CaptureState::kNotArchiving;
     return status;
   }
-  status->state = !capture->started() ? CaptureState::kStarting
-                  : capture->paused() ? CaptureState::kPaused
-                                      : CaptureState::kArchiving;
+  status->state = capture->finishing()  ? CaptureState::kFinishing
+                  : !capture->started() ? CaptureState::kStarting
+                  : capture->paused()   ? CaptureState::kPaused
+                                        : CaptureState::kArchiving;
   status->capture_number = capture->serial();
   status->directory = capture->directory().AsUTF8Unsafe();
   status->name = capture->name();
@@ -121,6 +122,8 @@ CaptureStatusPtr CaptureStatusOf(WarcTabCapture* capture) {
   status->exchange_count =
       base::saturated_cast<uint32_t>(capture->exchange_count());
   status->body_bytes = static_cast<double>(capture->body_bytes());
+  status->whole_files_pending =
+      base::saturated_cast<uint32_t>(capture->whole_files_pending());
   return status;
 }
 
@@ -133,8 +136,7 @@ CaptureStatusPtr ReplayStatusOf(ReplayLog* log) {
   }
   status->capture_number = log->serial();
   status->directory = log->archive().AsUTF8Unsafe();
-  status->exchange_count =
-      base::saturated_cast<uint32_t>(log->request_count());
+  status->exchange_count = base::saturated_cast<uint32_t>(log->request_count());
   status->body_bytes = static_cast<double>(log->body_bytes());
   status->missing_count = base::saturated_cast<uint32_t>(log->missing_count());
   status->moment_ms = ToMs(log->moment());
@@ -389,10 +391,9 @@ ArchivePageHandler::ArchivePageHandler(
   ReplayLog::AddObserver(this);
   TabPageLog::AddObserver(this);
   if (tabs::TabInterface* tab = GetTab()) {
-    will_discard_contents_subscription_ =
-        tab->RegisterWillDiscardContents(base::BindRepeating(
-            &ArchivePageHandler::OnTabWillDiscardContents,
-            base::Unretained(this)));
+    will_discard_contents_subscription_ = tab->RegisterWillDiscardContents(
+        base::BindRepeating(&ArchivePageHandler::OnTabWillDiscardContents,
+                            base::Unretained(this)));
   }
 }
 

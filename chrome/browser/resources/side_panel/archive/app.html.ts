@@ -48,6 +48,7 @@ export function getHtml(this: ArchiveAppElement) {
           ` : html`
             <button class="transport" id="pause" title="$i18n{pauseArchiving}"
                 aria-label="$i18n{pauseArchiving}"
+                ?disabled="${this.isFinishing_()}"
                 @click="${this.onPauseClick_}">
               <svg viewBox="0 0 20 20" aria-hidden="true">
                 <path

@@ -128,6 +128,9 @@ enum CaptureState {
   kArchiving,
   // Archiving, but recording nothing until resumed.
   kPaused,
+  // Stopped, and waiting for the whole files it is fetching before it is
+  // saved; stopping again saves it at once.
+  kFinishing,
   // The tab is answered out of an archive rather than the web.
   kReplaying,
 };
@@ -155,6 +158,8 @@ struct CaptureStatus {
   // replay, every request answered or not.
   uint32 exchange_count;
   double body_bytes;
+  // Whole files being fetched for the archive, not in yet.
+  uint32 whole_files_pending;
   // For a replay: the requests the archive held nothing for, and the moment
   // replayed, in milliseconds since the Unix epoch -- 0 when each URL is
   // answered by its earliest capture.

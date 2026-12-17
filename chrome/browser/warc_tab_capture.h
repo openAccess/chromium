@@ -32,6 +32,10 @@
 
 class ScopedKeepAlive;
 
+namespace base {
+class CommandLine;
+}  // namespace base
+
 namespace network {
 class SimpleURLLoader;
 }  // namespace network
@@ -71,9 +75,14 @@ class SimpleURLLoader;
 //
 // The network service reports each exchange it writes, and the capture keeps
 // them, so that what is going into the archive can be shown as it happens.
+//
+// An archive goes on in a new WARC file once the one it is writing passes
+// --warc-max-file-size bytes (kDefaultMaxWarcBytes when not given), all of
+// them packaged into its one WACZ.
 class WarcTabCapture : public content::WebContentsObserver,
                        public content::WebContentsUserData<WarcTabCapture>,
-                       public network::mojom::WarcCaptureObserver {
+                       public network::mojom::WarcCaptureObserver,
+                       public network::mojom::WarcOutputProvider {
  public:
   // One exchange the capture wrote, as the network service reported it.
   struct Exchange {
@@ -89,11 +98,41 @@ class WarcTabCapture : public content::WebContentsObserver,
     std::string mime_type;
     uint64_t body_bytes = 0;
     bool truncated = false;
+    // WARC-Truncated's reason, empty when the body is whole.
+    std::string truncated_reason;
+    // Whether the write queue had no room for one of its records.
+    bool dropped = false;
     base::Time time;
     // The origin of the page it was made for (see
     // network::mojom::WarcRecordedExchange).
     std::string browsing_context;
   };
+
+  // A whole file fetched because a page read only parts of it, and how far
+  // that has got (network::mojom::WarcRangeCompletion).
+  struct WholeFile {
+    WholeFile();
+    WholeFile(const WholeFile&);
+    WholeFile& operator=(const WholeFile&);
+    ~WholeFile();
+
+    GURL url;
+    // Over, and in the archive -- whole unless `truncated_reason` says why
+    // not.
+    bool done = false;
+    uint64_t received_bytes = 0;
+    // As the response declared it; unknown until it has.
+    std::optional<uint64_t> expected_bytes;
+    std::string truncated_reason;
+  };
+
+  // The size past which an archive goes on in a new WARC file, when
+  // --warc-max-file-size does not say.
+  static constexpr uint64_t kDefaultMaxWarcBytes = 1'000'000'000;
+
+  // The size past which an archive goes on in a new WARC file:
+  // --warc-max-file-size, in bytes, or kDefaultMaxWarcBytes. 0 is one file.
+  static uint64_t MaxWarcBytes(const base::CommandLine& command_line);
 
   // Told about every tab's capture, on the UI thread. A tab's WebContents is
   // replaced when it starts archiving, so an observer of one tab compares
@@ -168,7 +207,10 @@ class WarcTabCapture : public content::WebContentsObserver,
       bool signed_in = false);
 
   // Stops archiving `web_contents` and closes its archive, if it is being
-  // archived.
+  // archived. A whole file still being fetched for it (WholeFile) is waited
+  // for first, with the capture paused, so that the archive holds it:
+  // finishing() meanwhile. Stopping it again, or closing the tab, closes the
+  // archive at once, without what is still to come.
   static void Stop(content::WebContents* web_contents);
 
   // The capture `web_contents` records into, if it is being archived on its
@@ -225,6 +267,15 @@ class WarcTabCapture : public content::WebContentsObserver,
   void SetPaused(bool paused);
   bool paused() const { return paused_; }
 
+  // Stopped, and waiting for its whole files to be in before it closes
+  // (Stop()). Paused meanwhile; SetPaused() does nothing.
+  bool finishing() const { return finishing_; }
+
+  // The whole files it has fetched, is fetching or has queued, in the order
+  // the pages first read them; and how many of them are not in yet.
+  const std::vector<WholeFile>& whole_files() const { return whole_files_; }
+  size_t whole_files_pending() const;
+
   // Visits `urls` in turn, after any it was given before, as a reader would:
   // loads each, waits for it to finish loading -- or kVisitLoadTimeout --
   // scrolls down it a screen at a time to its end, so that what a page loads
@@ -250,9 +301,7 @@ class WarcTabCapture : public content::WebContentsObserver,
   const std::string& name() const { return name_; }
 
   // The most recent exchanges, oldest first.
-  const base::circular_deque<Exchange>& exchanges() const {
-    return exchanges_;
-  }
+  const base::circular_deque<Exchange>& exchanges() const { return exchanges_; }
   size_t exchange_count() const { return exchange_count_; }
   uint64_t body_bytes() const { return body_bytes_; }
 
@@ -308,6 +357,10 @@ class WarcTabCapture : public content::WebContentsObserver,
   // it once it is closed.
   void Finish();
 
+  // Stop() with whole files still to come: pauses the capture and the tab's
+  // page list, and waits. OnRangeCompletion() stops it once the last is in.
+  void WaitForWholeFiles();
+
   // Fetches the document of the page at `address`, reached within the
   // document, if the tab is still on it (see kDocumentFetchDelay).
   void FetchDocument(const GURL& address);
@@ -322,17 +375,34 @@ class WarcTabCapture : public content::WebContentsObserver,
   // network::mojom::WarcCaptureObserver:
   void OnExchangeRecorded(
       network::mojom::WarcRecordedExchangePtr exchange) override;
+  void OnRangeCompletion(
+      network::mojom::WarcRangeCompletionPtr completion) override;
+
+  // network::mojom::WarcOutputProvider: the capture's next WARC file, once
+  // the one it is writing has passed MaxWarcBytes().
+  void ProvideNextFile(ProvideNextFileCallback callback) override;
 
   static void NotifyCaptureChanged(content::WebContents* web_contents);
+
+  // Stops `web_contents`'s capture, if it is still the one numbered `serial`:
+  // from a task of its own, for what the capture itself calls.
+  static void StopSoon(content::WebContents* web_contents, int serial);
 
   const base::UnguessableToken capture_id_;
   const int serial_;
 
   // Empty until the capture's files are open.
   base::FilePath directory_;
+  // What its WARC files are named for, and how many it has opened after the
+  // first.
+  std::string archive_stem_;
+  int archives_rotated_ = 0;
 
   bool started_ = false;
   bool finished_ = false;
+  // Stopped, and waiting for its whole files (Stop()).
+  bool finishing_ = false;
+  std::vector<WholeFile> whole_files_;
   bool signed_in_ = false;
   // Started signed in, and the sign-ins are still being given to the tab.
   bool awaiting_signins_ = false;
@@ -350,6 +420,8 @@ class WarcTabCapture : public content::WebContentsObserver,
 
   // Hears from the network service until the capture stops.
   mojo::Receiver<network::mojom::WarcCaptureObserver> observer_receiver_{this};
+  // Asked for the next WARC file, while the capture runs.
+  mojo::Receiver<network::mojom::WarcOutputProvider> output_receiver_{this};
 
   // The page the tab is to load, which it does not until its requests will be
   // recorded. Empty for a tab that had nothing to show.

@@ -4,6 +4,7 @@
 
 #include "chrome/browser/warc_tab_capture.h"
 
+#include "base/command_line.h"
 #include "base/strings/string_util.h"
 #include "base/test/scoped_command_line.h"
 #include "base/unguessable_token.h"
@@ -13,6 +14,7 @@
 #include "chrome/test/base/testing_profile.h"
 #include "content/public/browser/storage_partition_config.h"
 #include "content/public/test/browser_task_environment.h"
+#include "services/network/public/cpp/network_switches.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace {
@@ -47,9 +49,9 @@ TEST_F(WarcTabCaptureTest, CapturePartitionNamesItsCapture) {
 
   // And it is the browser's answer for what the partition loads.
   ChromeContentBrowserClient client;
-  EXPECT_EQ(capture,
-            client.GetWarcCaptureIdForPartition(
-                &profile_, WarcTabCapture::CapturePartition(&profile_, capture)));
+  EXPECT_EQ(capture, client.GetWarcCaptureIdForPartition(
+                         &profile_,
+                         WarcTabCapture::CapturePartition(&profile_, capture)));
 }
 
 TEST_F(WarcTabCaptureTest, OnlyACapturePartitionNamesACapture) {
@@ -67,8 +69,8 @@ TEST_F(WarcTabCaptureTest, OnlyACapturePartitionNamesACapture) {
 
   // Nor is a replay's, though it too is separate and in memory.
   base::test::ScopedCommandLine command_line;
-  command_line.GetProcessCommandLine()->AppendSwitchASCII(
-      switches::kWaczReplay, "/tmp/capture.wacz");
+  command_line.GetProcessCommandLine()->AppendSwitchASCII(switches::kWaczReplay,
+                                                          "/tmp/capture.wacz");
   EXPECT_EQ(std::nullopt,
             WarcTabCapture::CaptureIdOfPartition(wacz_replay::ReplayPartition(
                 &profile_, "20260301120000", token)));
@@ -110,6 +112,26 @@ TEST_F(WarcTabCaptureTest, ANameBecomesAFileNameThatStaysPut) {
   const std::string cut = WarcTabCapture::FileNameForName(long_name);
   EXPECT_LE(cut.size(), 120u);
   EXPECT_TRUE(base::IsStringUTF8(cut));
+}
+
+TEST(WarcTabCaptureFileSizeTest, AnArchiveGoesOnInANewFilePastItsSize) {
+  base::CommandLine none(base::CommandLine::NO_PROGRAM);
+  EXPECT_EQ(WarcTabCapture::kDefaultMaxWarcBytes,
+            WarcTabCapture::MaxWarcBytes(none));
+
+  base::CommandLine given(base::CommandLine::NO_PROGRAM);
+  given.AppendSwitchASCII(network::switches::kWarcMaxFileSize, "5000000");
+  EXPECT_EQ(5000000u, WarcTabCapture::MaxWarcBytes(given));
+
+  // Zero is one file.
+  base::CommandLine zero(base::CommandLine::NO_PROGRAM);
+  zero.AppendSwitchASCII(network::switches::kWarcMaxFileSize, "0");
+  EXPECT_EQ(0u, WarcTabCapture::MaxWarcBytes(zero));
+
+  base::CommandLine bad(base::CommandLine::NO_PROGRAM);
+  bad.AppendSwitchASCII(network::switches::kWarcMaxFileSize, "1GB");
+  EXPECT_EQ(WarcTabCapture::kDefaultMaxWarcBytes,
+            WarcTabCapture::MaxWarcBytes(bad));
 }
 
 }  // namespace

@@ -39,6 +39,8 @@ extern const char kWarcIncludeCredentials[];
 COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
 extern const char kWarcMaxFileSize[];
 COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
+extern const char kWarcDnsOverHttps[];
+COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
 extern const char kTestThirdPartyCookiePhaseout[];
 COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
 extern const char kUnsafelyTreatInsecureOriginAsSecure[];

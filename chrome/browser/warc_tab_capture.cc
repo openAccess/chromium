@@ -4,6 +4,7 @@
 
 #include "chrome/browser/warc_tab_capture.h"
 
+#include <algorithm>
 #include <string>
 #include <utility>
 
@@ -237,9 +238,10 @@ void WarcTabCapture::RenameSaved(const base::FilePath& directory,
 
 struct WarcTabCapture::OpenedCapture {
   base::FilePath directory;
+  std::string stem;
   base::File archive;
   std::string archive_name;
-  base::File spill;
+  std::vector<base::File> spills;
 };
 
 namespace {
@@ -266,7 +268,8 @@ std::optional<WarcTabCapture::OpenedCapture> OpenCapture(
   const std::string stem = base::StrCat({kWarcCapturePrefix, "-", timestamp});
   base::FilePath directory = parent.AppendASCII(stem);
   for (int n = 2; base::PathExists(directory); ++n) {
-    directory = parent.AppendASCII(base::StringPrintf("%s-%d", stem.c_str(), n));
+    directory =
+        parent.AppendASCII(base::StringPrintf("%s-%d", stem.c_str(), n));
   }
   if (!base::CreateDirectory(directory)) {
     LOG(ERROR) << "WARC tab capture: failed creating " << directory.value();
@@ -275,6 +278,7 @@ std::optional<WarcTabCapture::OpenedCapture> OpenCapture(
 
   WarcTabCapture::OpenedCapture opened;
   opened.directory = directory;
+  opened.stem = stem;
   opened.archive_name = base::StrCat({stem, "-00000.warc.gz"});
   const base::FilePath archive_path =
       directory.AppendASCII(opened.archive_name);
@@ -284,12 +288,20 @@ std::optional<WarcTabCapture::OpenedCapture> OpenCapture(
     LOG(ERROR) << "WARC tab capture: failed opening " << archive_path.value();
     return std::nullopt;
   }
-  // Scratch space for resources too large to assemble in memory, as for
-  // --warc-output. Deleted on close; nothing in it outlives the capture.
-  opened.spill = base::File(
-      archive_path.AddExtensionASCII(".spill"),
-      base::File::FLAG_CREATE_ALWAYS | base::File::FLAG_READ |
-          base::File::FLAG_WRITE | base::File::FLAG_DELETE_ON_CLOSE);
+  // Scratch space for resources too large to assemble in memory, one to a
+  // file at a time, as for --warc-output. Deleted on close; nothing in them
+  // outlives the capture.
+  for (int i = 1; i <= network::mojom::kWarcSpillFiles; ++i) {
+    base::File spill(archive_path.AddExtensionASCII(
+                         i == 1 ? std::string(".spill")
+                                : base::StringPrintf(".spill-%d", i)),
+                     base::File::FLAG_CREATE_ALWAYS | base::File::FLAG_READ |
+                         base::File::FLAG_WRITE |
+                         base::File::FLAG_DELETE_ON_CLOSE);
+    if (spill.IsValid()) {
+      opened.spills.push_back(std::move(spill));
+    }
+  }
   return opened;
 }
 
@@ -297,9 +309,31 @@ std::optional<WarcTabCapture::OpenedCapture> OpenCapture(
 
 WarcTabCapture::Exchange::Exchange() = default;
 WarcTabCapture::Exchange::Exchange(const Exchange&) = default;
-WarcTabCapture::Exchange& WarcTabCapture::Exchange::operator=(
-    const Exchange&) = default;
+WarcTabCapture::Exchange& WarcTabCapture::Exchange::operator=(const Exchange&) =
+    default;
 WarcTabCapture::Exchange::~Exchange() = default;
+
+WarcTabCapture::WholeFile::WholeFile() = default;
+WarcTabCapture::WholeFile::WholeFile(const WholeFile&) = default;
+WarcTabCapture::WholeFile& WarcTabCapture::WholeFile::operator=(
+    const WholeFile&) = default;
+WarcTabCapture::WholeFile::~WholeFile() = default;
+
+// static
+uint64_t WarcTabCapture::MaxWarcBytes(const base::CommandLine& command_line) {
+  if (!command_line.HasSwitch(network::switches::kWarcMaxFileSize)) {
+    return kDefaultMaxWarcBytes;
+  }
+  const std::string value =
+      command_line.GetSwitchValueASCII(network::switches::kWarcMaxFileSize);
+  uint64_t max_bytes = 0;
+  if (!base::StringToUint64(value, &max_bytes)) {
+    LOG(ERROR) << "WARC tab capture: ignoring --warc-max-file-size: " << value
+               << " is not a number of bytes.";
+    return kDefaultMaxWarcBytes;
+  }
+  return max_bytes;
+}
 
 WarcTabCapture::WarcTabCapture(content::WebContents* web_contents,
                                const base::UnguessableToken& capture_id)
@@ -404,11 +438,11 @@ std::unique_ptr<content::WebContents> WarcTabCapture::MakeCaptureTab(
   // next page would be loaded in the profile's own. An empty URL is given a
   // site of its own, which holds the partition until a page replaces it.
   content::WebContents::CreateParams params(
-      profile, content::SiteInstance::CreateForFixedStoragePartition(
-                   profile,
-                   content::SiteInstance::ShouldAssignSiteForURL(url) ? url
-                                                                      : GURL(),
-                   CapturePartition(profile, capture_id)));
+      profile,
+      content::SiteInstance::CreateForFixedStoragePartition(
+          profile,
+          content::SiteInstance::ShouldAssignSiteForURL(url) ? url : GURL(),
+          CapturePartition(profile, capture_id)));
   params.initially_hidden =
       web_contents->GetVisibility() == content::Visibility::HIDDEN;
   std::unique_ptr<content::WebContents> fresh =
@@ -449,9 +483,31 @@ void WarcTabCapture::Stop(content::WebContents* web_contents) {
   // Stopped before its capture began, a tab made to archive a page has still
   // not shown it. It is not left empty for that.
   capture->LoadInitialUrl();
+  // The whole files under way are waited for, unless it is already waiting:
+  // asked again, it closes without them. OnRangeCompletion() comes back here
+  // once the last is in.
+  if (!capture->finishing_ && capture->whole_files_pending()) {
+    capture->WaitForWholeFiles();
+    return;
+  }
   capture->Finish();
   web_contents->RemoveUserData(UserDataKey());
   NotifyCaptureChanged(web_contents);
+}
+
+// static
+void WarcTabCapture::StopSoon(content::WebContents* web_contents, int serial) {
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](base::WeakPtr<content::WebContents> contents, int serial) {
+            WarcTabCapture* capture =
+                contents ? FromWebContents(contents.get()) : nullptr;
+            if (capture && capture->serial() == serial) {
+              Stop(contents.get());
+            }
+          },
+          web_contents->GetWeakPtr(), serial));
 }
 
 // static
@@ -480,8 +536,7 @@ std::optional<base::UnguessableToken> WarcTabCapture::CaptureIdOfPartition(
   if (config.partition_domain() != kCapturePartitionDomain) {
     return std::nullopt;
   }
-  return base::UnguessableToken::DeserializeFromString(
-      config.partition_name());
+  return base::UnguessableToken::DeserializeFromString(config.partition_name());
 }
 
 // static
@@ -518,15 +573,26 @@ void WarcTabCapture::OnCaptureOpened(base::WeakPtr<WarcTabCapture> self,
   // Paused while its files were opening.
   pages->SetPaused(self->paused_);
 
+  const base::CommandLine& command_line =
+      *base::CommandLine::ForCurrentProcess();
+  const uint64_t max_warc_bytes = MaxWarcBytes(command_line);
   LOG(WARNING) << "WARC tab capture: archiving into "
-               << self->directory_.value();
+               << self->directory_.value() << ", a new WARC file every "
+               << max_warc_bytes << " bytes";
   content::GetNetworkService()->StartWarcCapture(
       self->capture_id_, std::move(opened->archive), opened->archive_name,
-      /*compress_records=*/true, std::move(opened->spill),
-      !base::CommandLine::ForCurrentProcess()->HasSwitch(
-          network::switches::kWarcIncludeCredentials),
+      /*compress_records=*/true, std::move(opened->spills),
+      !command_line.HasSwitch(network::switches::kWarcIncludeCredentials),
+      command_line.HasSwitch(network::switches::kWarcDnsOverHttps),
       self->observer_receiver_.BindNewPipeAndPassRemote(),
       base::BindOnce(&WarcTabCapture::OnCaptureStarted, self));
+  // On the same pipe, so it applies from the capture's first exchange.
+  self->archive_stem_ = opened->stem;
+  if (max_warc_bytes > 0) {
+    content::GetNetworkService()->SetWarcCaptureRotationPolicy(
+        self->capture_id_, self->output_receiver_.BindNewPipeAndPassRemote(),
+        max_warc_bytes);
+  }
   // Paused while its files were opening: the pause went to a capture the
   // network service did not have yet.
   if (self->paused_) {
@@ -535,7 +601,7 @@ void WarcTabCapture::OnCaptureOpened(base::WeakPtr<WarcTabCapture> self,
 }
 
 void WarcTabCapture::SetPaused(bool paused) {
-  if (paused == paused_ || finished_) {
+  if (paused == paused_ || finished_ || finishing_) {
     return;
   }
   paused_ = paused;
@@ -576,7 +642,7 @@ void WarcTabCapture::OnCaptureStarted() {
 }
 
 void WarcTabCapture::Visit(std::vector<GURL> urls) {
-  if (finished_ || urls.empty()) {
+  if (finished_ || finishing_ || urls.empty()) {
     return;
   }
   visit_total_ += urls.size();
@@ -594,6 +660,10 @@ void WarcTabCapture::Visit(std::vector<GURL> urls) {
 
 void WarcTabCapture::VisitNext() {
   visit_timer_.Stop();
+  if (finishing_) {
+    // Stopped: it goes on to no other page while its whole files come in.
+    return;
+  }
   if (visiting_.is_valid()) {
     ++visits_done_;
     visiting_ = GURL();
@@ -604,17 +674,7 @@ void WarcTabCapture::VisitNext() {
     if (stop_when_visited_) {
       // Stopping ends the capture, and this with it: from a task of its own
       // rather than from inside one of its own timers.
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE,
-          base::BindOnce(
-              [](base::WeakPtr<content::WebContents> contents, int serial) {
-                WarcTabCapture* capture =
-                    contents ? FromWebContents(contents.get()) : nullptr;
-                if (capture && capture->serial() == serial) {
-                  Stop(contents.get());
-                }
-              },
-              web_contents()->GetWeakPtr(), serial_));
+      StopSoon(web_contents(), serial_);
     }
     return;
   }
@@ -659,7 +719,8 @@ void WarcTabCapture::DidFinishNavigation(content::NavigationHandle* handle) {
 }
 
 void WarcTabCapture::FetchDocument(const GURL& address) {
-  if (!started_ || finished_ || paused_ || address != current_address_ ||
+  if (!started_ || finished_ || finishing_ || paused_ ||
+      address != current_address_ ||
       documents_fetched_.size() >= kMaxDocumentFetches ||
       !documents_fetched_.insert(address).second) {
     return;
@@ -723,8 +784,8 @@ void WarcTabCapture::FetchDocument(const GURL& address) {
           ->GetStoragePartition()
           ->GetURLLoaderFactoryForBrowserProcess()
           .get(),
-      base::BindOnce(&WarcTabCapture::OnDocumentFetched,
-                     base::Unretained(this), raw),
+      base::BindOnce(&WarcTabCapture::OnDocumentFetched, base::Unretained(this),
+                     raw),
       network::SimpleURLLoader::kMaxBoundedStringDownloadSize);
 }
 
@@ -770,6 +831,8 @@ void WarcTabCapture::OnExchangeRecorded(
   exchange.mime_type = std::move(recorded->mime_type);
   exchange.body_bytes = recorded->body_bytes;
   exchange.truncated = recorded->truncated;
+  exchange.truncated_reason = std::move(recorded->truncated_reason);
+  exchange.dropped = recorded->dropped;
   exchange.time = recorded->time;
   exchange.browsing_context = std::move(recorded->browsing_context);
 
@@ -783,6 +846,85 @@ void WarcTabCapture::OnExchangeRecorded(
   for (Observer& observer : Observers()) {
     observer.OnExchangeRecorded(web_contents(), exchange);
   }
+}
+
+void WarcTabCapture::OnRangeCompletion(
+    network::mojom::WarcRangeCompletionPtr completion) {
+  auto it = std::ranges::find(whole_files_, completion->url, &WholeFile::url);
+  if (it == whole_files_.end()) {
+    whole_files_.emplace_back();
+    whole_files_.back().url = completion->url;
+    it = whole_files_.end() - 1;
+  }
+  it->done =
+      completion->state == network::mojom::WarcRangeCompletionState::kDone;
+  it->received_bytes = completion->received_bytes;
+  if (completion->expected_bytes >= 0) {
+    it->expected_bytes = static_cast<uint64_t>(completion->expected_bytes);
+  }
+  it->truncated_reason = std::move(completion->truncated_reason);
+  NotifyCaptureChanged(web_contents());
+  // The last it was waiting for is in. Stopping ends this capture, so not
+  // from inside its own call.
+  if (finishing_ && !whole_files_pending()) {
+    StopSoon(web_contents(), serial_);
+  }
+}
+
+size_t WarcTabCapture::whole_files_pending() const {
+  return std::ranges::count_if(
+      whole_files_, [](const WholeFile& file) { return !file.done; });
+}
+
+void WarcTabCapture::WaitForWholeFiles() {
+  finishing_ = true;
+  // Nothing more goes in while it waits: what the tab loads from now on comes
+  // after the stop. A whole file already claimed is still fetched and
+  // written, which is what it waits for.
+  content::GetNetworkService()->SetWarcCapturePaused(capture_id_, true);
+  if (WarcPageRecorder* pages =
+          WarcPageRecorder::FromWebContents(web_contents())) {
+    pages->SetPaused(true);
+  }
+  if (TabPageLog* pages = TabPageLog::FromWebContents(web_contents())) {
+    pages->Stop();
+  }
+  document_fetch_timer_.Stop();
+  LOG(WARNING) << "WARC tab capture: waiting for " << whole_files_pending()
+               << " whole files before closing " << directory_.value();
+  NotifyCaptureChanged(web_contents());
+}
+
+void WarcTabCapture::ProvideNextFile(ProvideNextFileCallback callback) {
+  if (directory_.empty() || finished_) {
+    // Declining stops the recording, which is already stopping.
+    std::move(callback).Run(base::File(), std::string());
+    return;
+  }
+  const std::string name = base::StringPrintf(
+      "%s-%05d.warc.gz", archive_stem_.c_str(), ++archives_rotated_);
+  LOG(WARNING) << "WARC tab capture: continuing in " << name;
+  // Opening blocks, so it is done on the thread pool, as the first file was.
+  // A file that will not open stops the recording, as a full disk would
+  // have anyway.
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
+      base::BindOnce(
+          [](const base::FilePath& path) {
+            base::File file(
+                path, base::File::FLAG_CREATE_ALWAYS | base::File::FLAG_WRITE);
+            if (!file.IsValid()) {
+              LOG(ERROR) << "WARC tab capture: failed opening " << path.value();
+            }
+            return file;
+          },
+          directory_.AppendASCII(name)),
+      base::BindOnce(
+          [](ProvideNextFileCallback callback, const std::string& name,
+             base::File file) {
+            std::move(callback).Run(std::move(file), name);
+          },
+          std::move(callback), name));
 }
 
 void WarcTabCapture::LoadInitialUrl() {
@@ -811,6 +953,17 @@ void WarcTabCapture::Finish() {
   // The pages gone to from here on are not in the archive.
   if (TabPageLog* pages = TabPageLog::FromWebContents(web_contents())) {
     pages->Stop();
+  }
+
+  // The whole files it closes without: saved before they were in -- stopped
+  // twice, or its tab closed -- or ended early.
+  for (const WholeFile& file : whole_files_) {
+    if (!file.done || !file.truncated_reason.empty()) {
+      LOG(WARNING) << "WARC tab capture: closed without the whole of "
+                   << file.url.possibly_invalid_spec() << " ("
+                   << (file.done ? file.truncated_reason : "not in yet") << ", "
+                   << file.received_bytes << " bytes)";
+    }
   }
 
   // Sent on the same pipe as StartWarcCapture, so it arrives after it even if

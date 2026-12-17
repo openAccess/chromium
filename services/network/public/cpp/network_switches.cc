@@ -128,9 +128,19 @@ const char kWarcIncludeCredentials[] = "warc-include-credentials";
 // fixed when recording starts, so a later capture writes a set of its own
 // rather than over the top of this one.
 //
-// Ignored without --warc-output. Absent or zero, the session records into the
+// Without --warc-output it still sets where an archived tab goes on in a new
+// file (chrome/browser/warc_tab_capture.h): 1,000,000,000 bytes when absent,
+// and zero for one file. For the session, absent or zero, it records into the
 // single file it was given, at exactly the path it was given.
 const char kWarcMaxFileSize[] = "warc-max-file-size";
+
+// An archived tab looks names up over DNS over HTTPS, from the server the
+// browser's secure DNS setting names, while nothing else need; each exchange
+// with the server is archived as it went, and its answer again as a `dns:`
+// record, the form Heritrix writes. Without it -- or with no server named --
+// a tab's lookups go through the system as always, and each is archived as a
+// metadata record.
+const char kWarcDnsOverHttps[] = "warc-dns-over-https";
 
 const char kTestThirdPartyCookiePhaseout[] = "test-third-party-cookie-phaseout";
 
@@ -160,7 +170,6 @@ const char kUnsafelyTreatInsecureOriginAsSecure[] =
 // runs.
 const char kAdditionalTrustTokenKeyCommitments[] =
     "additional-private-state-token-key-commitments";
-
 
 // Specifies manual overrides to the IP endpoint -> IP address space mapping.
 // This allows running local tests against "public" and "local" IP addresses.
