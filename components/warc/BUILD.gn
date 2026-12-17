@@ -2,6 +2,8 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import("//testing/test.gni")
+
 static_library("warc") {
   sources = [
     "cdxj.cc",
@@ -195,5 +197,14 @@ source_set("unit_tests") {
     "//third_party/zlib/google:zip",
     "//third_party/zstd:compress",
     "//url",
+  ]
+}
+
+# The format, replay and packaging tests on their own, without the rest of
+# components_unittests.
+test("warc_unittests") {
+  deps = [
+    ":unit_tests",
+    "//mojo/core/test:run_all_unittests",
   ]
 }
